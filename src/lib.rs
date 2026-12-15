@@ -1,3 +1,5 @@
+pub mod editor;
+pub mod project;
 pub mod app;
 pub mod self_trait;
 

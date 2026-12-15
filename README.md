@@ -1,12 +1,25 @@
 # image_sorter
-一个手动排序后根据顺序重命名的工具
+手动整理图片、嵌套分组并保存排序记录的桌面工具。
 ## 背景
 经常在网上保存一些图片，但没有经过整理。在图片浏览器中能够以特定顺序浏览图片的最好方法以某种格式重命名需要的所有图片，而网图下载的时候，名称一般没有实际意义，所以制作了这样的一个程序。
 
 ## 思路来源
 ios中app排列组合动作以及android端firefox标签页的组合动作。
 
-## 具体操作
+## 使用排序工程
+
+在 Linux X11 桌面运行 `cargo run --locked --features eframe/x11`。窗口大小为 1300 × 1040。
+
+1. 在顶部输入图片目录，点击 **Open folder**。首次打开时，图片进入 **Pending**（待排序）。再次打开时自动恢复记录，新增图片追加到 Pending。
+2. 从 Pending 拖到 **Ordered**（已排序）。拖到卡片两侧可在蓝线处插入，拖到面板空白位置可追加。每层从 0001 开始动态编号，悬停查看原名，单击预览。拖到 **Excluded**（已排除）可以保留排除记录。
+3. 拖到 Ordered 中的卡片中心可以创建组或加入已有组。单击组进入，输入名称后点击 **Rename** 改名，**Ungroup** 解散当前组。点击 **Up** 或按 Esc 返回上层。把项目拖到 **Up** 按钮可移到上层。整组仅在 Ordered 中移动。
+4. 点击 **Save order** 或按 Ctrl+S 将顺序、分组、待排序和排除列表写入已打开目录的 `.image_sorter.json`。该操作保留原始文件名，不复制图片。切换工程或关闭窗口前请保存，选择 Discard 会放弃未保存的编辑。
+5. 点击 **Refresh** 或按 F5 重新扫描目录。缺失文件显示 Missing 并保留位置，恢复同名文件后可再次刷新。Unreadable 表示预览读取失败。
+
+## 旧版复制重命名模式
+
+运行 `cargo run --locked --features eframe/x11 -- --legacy` 使用下列旧版操作。旧版独立加载图片，不读取新工程的排序记录。按工程顺序复制导出尚未接入。
+
 必须需要说明的是，下面所说的rename，实质上是建立一个新文件夹，将原有图片以新名称复制进去。因为没有考虑好到底该如何处理新命名可能存在的重名现象所以没有原地重命名。
 
 0. 在linux桌面环境下运行release文件（wayland下，指定窗口大小失败，导致软件不可使用，请使用x11桌面环境）。
@@ -23,9 +36,20 @@ ios中app排列组合动作以及android端firefox标签页的组合动作。
 
 
 
-## ui截图及演示
+## 旧版 UI 截图及演示
 ![开始时截图](/asset/ui/begin.png)
 
 ![一个演示图像](/asset/ui/output.gif)
 ## 声明：
 test_dir 以及 asset中的图片源自chatgpt的图片生成。AI (chatgpt, deepseek) 为egui的使用提供帮助。
+
+## 排序工程模型（开发接口）
+
+默认的 [工程窗口](src/editor/mod.rs) 使用独立的 [project 模块](src/project/mod.rs) 管理排序。
+
+- `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并扫描同层 JPG、JPEG、PNG 普通文件。首次打开时所有图片都进入待排序区，不写磁盘。匹配依据是区分大小写的 UTF-8 文件名，不读取图片内容。
+- `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按文件名字典序追加到待排序区。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
+- `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组仅在已排序区内移动。`group`、`ungroup` 和 `rename_group` 用于管理分组。
+- `save(dir)` 保存版本 1 的 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。遇到损坏记录时返回错误，请先保留现场并检查备份。请避免多个实例同时写入同一工程。
+
+运行 `cargo test --locked --lib project::` 验证模型，使用 `cargo test --locked --doc project` 运行模块示例。

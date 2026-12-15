@@ -229,6 +229,7 @@ impl HintInputState {
         initstate.load_dir_content();
         initstate
     }
+    #[cfg(test)]
     fn hint_str(&self) -> Vec<&str> {
         let mut vec = Vec::new();
         for i in &self.hint_indexes {
@@ -445,339 +446,39 @@ mod test_hintdirct {
     use crate::dir::{HintInputState, HintInputString, InputState};
 
     #[test]
-    fn test_hintdirct() {
-        let mut string = String::new();
+    fn directory_hints_follow_prefix_and_ignore_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in ["dir1/dir2", "dir10", "dir2", "other"] {
+            std::fs::create_dir_all(root.join(path)).unwrap();
+        }
+        std::fs::write(root.join("dir3.png"), []).unwrap();
+
+        let mut hints = HintInputState::new();
         let mut state = InputState::default();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // 空输入传返回当前目录下的情况
-        let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input.path_string.as_str(), "");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        let mut aim = vec![
-            "test_dir",
-            "target",
-            "src",
-            "asset",
-            ".git",
-            "_test_dir1",
-            "_test_dir2",
-        ];
-        aim.sort();
-        let hint_str = input_state.hint_str();
-        for i in &aim {
-            assert!(hint_str.contains(&i));
+        for (suffix, reload, warning, expected) in [
+            ("", true, false, vec!["dir1", "dir10", "dir2", "other"]),
+            ("dir", false, false, vec!["dir1", "dir10", "dir2"]),
+            ("dir1", false, false, vec!["dir1", "dir10"]),
+            ("dir2", false, false, vec!["dir2"]),
+            ("..", false, false, vec![]),
+            ("empty", false, true, vec![]),
+            ("dir1/", true, false, vec!["dir2"]),
+            ("dir1/dir", false, false, vec!["dir2"]),
+            ("missing/", true, true, vec![]),
+        ] {
+            let mut path = format!("{}/{}", root.display(), suffix);
+            let input = HintInputString::with_default_font_size_and_width(
+                &mut path, &mut state, "directory hints",
+            );
+            hints.parse_and_hint(&input);
+            assert_eq!(hints.content(), suffix.rsplit('/').next().unwrap());
+            assert_eq!(hints.flag, reload, "{suffix}");
+            assert_eq!(hints.warning, warning, "{suffix}");
+            let mut actual = hints.hint_str();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{suffix}");
         }
-        for i in &hint_str {
-            assert!(aim.contains(&i));
-        }
-
-        // 当前目录，结果应与上结果相同
-        string = "./".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        println!("input state {:?}", input_state);
-        assert_eq!(input_state.content(), "");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        let hint_str = input_state.hint_str();
-        for i in &aim {
-            assert!(hint_str.contains(&i));
-        }
-        for i in &hint_str {
-            assert!(aim.contains(&i));
-        }
-
-        // 当前目录下空头局部匹配
-        string = "test".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "test");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec!["test_dir"]);
-
-        // 当前目录头下部分匹配
-        string = "./test".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "test");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec!["test_dir"]);
-
-        //空目录头下匹配下一级目录
-        string = "test_dir/".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "test_dir/"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        let vec1 = vec![
-            "dir1", "dir2", "dir3", "dir4", "dir5", "dir6", "dir7", "dir8", "dir9", "dir10",
-            "dir11", "dir12", "dir13",
-        ];
-        let hint_str = input_state.hint_str();
-        for i in &vec1 {
-            assert!(hint_str.contains(&i));
-        }
-        for i in &hint_str {
-            assert!(vec1.contains(&i));
-        }
-
-        // 同头下复用之前的结果
-        string = "test_dir/dir".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "dir");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "test_dir/"
-        );
-        assert_eq!(input_state.flag, false);
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec1);
-
-        //当前目录头下匹配下一级目录
-        string = "./test_dir/".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec1);
-
-        //当尾部分为 .或者..的时候不提供匹配选项
-        string = "./test_dir/..".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "..");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/"
-        );
-        assert_eq!(input_state.flag, false);
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), Vec::<String>::new());
-
-        //多级匹配测试
-        string = "./test_dir/empty".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "empty");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/"
-        );
-        assert_eq!(input_state.flag, false);
-        input_state.get_hint();
-        assert_eq!(input_state.warning, true);
-        assert_eq!(input_state.hint_str(), Vec::<String>::new());
-
-        // 多级匹配测试
-        string = "./test_dir/dir1".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "dir1");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/"
-        );
-        assert_eq!(input_state.flag, false);
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(
-            input_state.hint_str(),
-            vec!["dir1", "dir10", "dir11", "dir12", "dir13"]
-        );
-
-        // 多级匹配测试
-        string = "./test_dir/dir2".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "dir2");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/"
-        );
-        assert_eq!(input_state.flag, false);
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec!["dir2"]);
-
-        //多级匹配测试
-        string = "./test_dir/dir1/".to_string();
-        let input = HintInputString::with_default_font_size_and_width(
-            &mut string,
-            &mut state,
-            "zero input",
-        );
-        // let mut input_state = HintInputState::new();
-        input_state.path_cache_refresh(&input);
-        input_state.parse_path();
-        assert_eq!(input_state.content(), "");
-        assert_eq!(
-            input_state
-                .prefix_path
-                .to_string_lossy()
-                .clone()
-                .into_owned(),
-            "./test_dir/dir1/"
-        );
-        assert_eq!(input_state.flag, true);
-        input_state.load_dir_content();
-        input_state.get_hint();
-        assert_eq!(input_state.warning, false);
-        assert_eq!(input_state.hint_str(), vec!["dir2"]);
     }
 }
 

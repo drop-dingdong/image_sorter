@@ -22,7 +22,11 @@ fn main() -> Result<(), Error> {
             visuals.extreme_bg_color = Color32::GRAY;
             cc.egui_ctx.set_visuals(visuals);
 
-            Ok(Box::new(ImageSorter::new(cc)))
+            if std::env::args_os().any(|arg| arg == "--legacy") {
+                Ok(Box::new(ImageSorter::new(cc)))
+            } else {
+                Ok(Box::new(image_sorter::editor::Editor::default()))
+            }
         }),
     )
 }
