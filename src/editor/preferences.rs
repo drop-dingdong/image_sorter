@@ -84,19 +84,23 @@ const CHOICES: [(SortBy, &str); 5] = [
     (Extension, "File type"),
 ];
 pub fn sort_controls(ui: &mut Ui, order: &mut ImportSettings) {
+    let hint = "Sort only newly discovered images on Open or Refresh. Use Sort Pending for existing files.";
     egui::ComboBox::from_id_salt("import")
         .selected_text(CHOICES.iter().find(|(k, _)| *k == order.by).unwrap().1)
         .show_ui(ui, |ui| {
             for (key, label) in CHOICES {
                 ui.selectable_value(&mut order.by, key, label);
             }
-        });
+        })
+        .response
+        .on_hover_text(hint);
     if ui
         .button(if order.descending {
             "Descending"
         } else {
             "Ascending"
         })
+        .on_hover_text(hint)
         .clicked()
     {
         order.descending = !order.descending;
@@ -123,6 +127,10 @@ pub fn pending_menu(ui: &mut Ui) -> Option<ImportSettings> {
                 ui.end_row();
             }
         });
-    });
+    })
+    .response
+    .on_hover_text(
+        "Reorder all Pending images once. Leave Import, Ordered and Excluded unchanged.",
+    );
     selected
 }

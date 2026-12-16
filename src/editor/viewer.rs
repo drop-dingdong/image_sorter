@@ -8,27 +8,39 @@ use egui::{Align2, Color32, FontId, Key, Rect, Sense, Ui, Vec2, pos2, vec2};
 struct Page {
     file: String,
     group: String,
-    // 在进入浏览的层级上，定位到图片或包含它的分组。
+    // 相对于进入预览时的层级，按下标导航，允许不同组使用相同名称。
+    path: Vec<usize>,
     index: usize,
 }
 
-fn flatten(items: &[Item], parent: &str, owner: Option<usize>, pages: &mut Vec<Page>) {
-    for (i, item) in items.iter().enumerate() {
-        let index = owner.unwrap_or(i);
+impl Page {
+    fn owner(&self) -> usize {
+        self.path.first().copied().unwrap_or(self.index)
+    }
+}
+
+fn flatten(items: &[Item], parent: &str, path: &mut Vec<usize>, pages: &mut Vec<Page>) {
+    for (index, item) in items.iter().enumerate() {
         match item {
             Item::Image { file } => pages.push(Page {
                 file: file.clone(),
                 group: parent.into(),
+                path: path.clone(),
                 index,
             }),
-            Item::Group(g) => flatten(
-                &g.children,
-                &format!("{parent} / {}", g.name),
-                Some(index),
-                pages,
-            ),
+            Item::Group(g) => {
+                path.push(index);
+                flatten(&g.children, &format!("{parent} / {}", g.name), path, pages);
+                path.pop();
+            }
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Exit {
+    Return,
+    Locate,
 }
 
 #[derive(Default)]
@@ -89,7 +101,7 @@ impl Viewer {
             } else {
                 b.group_name()
             };
-            flatten(b.current(), root, None, &mut pages);
+            flatten(b.current(), root, &mut vec![], &mut pages);
         } else {
             let files = if lane == Lane::Pending {
                 b.project.pending()
@@ -99,10 +111,11 @@ impl Viewer {
             pages.extend(files.iter().enumerate().map(|(index, file)| Page {
                 file: file.clone(),
                 group: format!("{lane:?}"),
+                path: vec![],
                 index,
             }));
         }
-        let at = pages.iter().position(|p| p.index == i).unwrap();
+        let at = pages.iter().position(|p| p.owner() == i).unwrap();
         Self {
             clicks: Clicks::default(),
             pages,
@@ -119,25 +132,36 @@ impl Viewer {
         viewer
     }
 
-    pub fn focus(&self) -> Source {
-        Source(self.lane, self.pages[self.at].index)
+    pub fn finish(&self, b: &mut Board, exit: Exit) {
+        let page = &self.pages[self.at];
+        let index = match exit {
+            Exit::Return => page.owner(),
+            Exit::Locate => {
+                b.path.extend_from_slice(&page.path);
+                page.index
+            }
+        };
+        b.focus = Some(Source(self.lane, index));
+        b.reveal = true;
     }
 
-    pub fn show(&mut self, ui: &mut Ui, b: &Board, cache: &mut Cache) -> bool {
+    pub fn show(&mut self, ui: &mut Ui, b: &Board, cache: &mut Cache) -> Option<Exit> {
         let area = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(area, 10., Color32::from_rgb(18, 26, 39));
         if !ui.is_enabled() {
-            return false;
+            return None;
         }
-        let mut close = ui.input(|i| i.key_pressed(Key::Escape));
+        let mut exit = ui
+            .input(|i| i.key_pressed(Key::Escape))
+            .then_some(Exit::Return);
         let last = self.pages.len() - 1;
         let old = self.at;
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.add_space(12.);
             if ui.button("Close  Esc").clicked() {
-                close = true;
+                exit = Some(Exit::Return);
             }
             if ui.button("Previous").clicked() || ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
                 self.at = self.at.saturating_sub(1);
@@ -151,20 +175,27 @@ impl Viewer {
             if ui.input(|i| i.key_pressed(Key::End)) {
                 self.at = last
             }
-            if ui.button("Fit").clicked() || self.at != old {
+            let fit = ui
+                .button("Fit to window")
+                .on_hover_text("Center the entire image and reset zoom to 1.0× the fitted size.");
+            if fit.clicked() || self.at != old {
                 self.clicks.picture = None;
                 self.zoom = 1.;
                 self.offset = Vec2::ZERO;
             }
-            ui.colored_label(
-                Color32::WHITE,
-                format!(
-                    "{} / {}     {}",
-                    self.at + 1,
-                    last + 1,
-                    self.pages[self.at].group
-                ),
-            );
+            let page = &self.pages[self.at];
+            if !page.path.is_empty()
+                && ui
+                    .button("Show in group")
+                    .on_hover_text("Open the containing group and highlight this image.")
+                    .clicked()
+            {
+                exit = Some(Exit::Locate);
+            }
+            let position = format!("{} / {}     {}", self.at + 1, last + 1, page.group);
+            let label = egui::RichText::new(position).color(Color32::WHITE);
+            ui.add(egui::Label::new(label).truncate())
+                .on_hover_text(&page.group);
         });
         let page = &self.pages[self.at];
         let frame = area.shrink2(vec2(38., 50.));
@@ -233,7 +264,7 @@ impl Viewer {
             });
             let bounds = (!matches!(result, State::Loading)).then(|| shown.intersect(frame));
             match self.clicks.handle(time, pos, bounds, delay, distance) {
-                Action::Close => close = true,
+                Action::Close => exit = Some(Exit::Return),
                 Action::Zoom => {
                     if let State::Ready(pic) = result {
                         let fit = (frame.size() / pic.texture.size_vec2()).min_elem();
@@ -258,13 +289,14 @@ impl Viewer {
                 cache.get(ui.ctx(), &b.dir, &other.file, true);
             }
         }
-        close
+        exit
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::Tile;
     use crate::project::Panel::*;
     #[test]
     fn thumbnail_double_click_neither_zooms_nor_closes() {
@@ -296,6 +328,30 @@ mod tests {
     }
 
     #[test]
+    fn locate_uses_relative_indices_for_same_named_groups_inside_a_group() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        for i in 0..3 {
+            b.project.move_item(Pending, 0, Ordered(&[]), i).unwrap();
+        }
+        b.project.group(&[], 0..3, "outer".into()).unwrap();
+        for i in 1..=2 {
+            b.project.group(&[0], i..i + 1, "same".into()).unwrap();
+        }
+        b.path.push(0);
+        b.save().unwrap();
+        let mut viewer = Viewer::new(&b, Source(Lane::Ordered, 0));
+        viewer.at = 2;
+        viewer.finish(&mut b, Exit::Locate);
+        assert_eq!(b.path, [0, 2]);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("c.jpg")));
+        assert!(!b.dirty && !b.can_step(false));
+    }
+
+    #[test]
     fn viewer_stays_in_scope_and_locates_group() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
@@ -318,9 +374,15 @@ mod tests {
             ["a.jpg", "b.jpg", "c.jpg"]
         );
         viewer.at = 2;
-        assert!(viewer.focus() == Source(Lane::Ordered, 1));
         assert_eq!(viewer.pages[2].group, "Ordered / outer / inner");
-        b.path = vec![1, 0];
+        viewer.finish(&mut b, Exit::Return);
+        assert!(b.path.is_empty());
+        assert!(b.focus == Some(Source(Lane::Ordered, 1)));
+        viewer.finish(&mut b, Exit::Locate);
+        assert_eq!(b.path, [1, 0]);
+        assert!(b.focus == Some(Source(Lane::Ordered, 1)) && b.reveal);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("c.jpg")));
+        assert!(!b.can_step(false));
         assert_eq!(Viewer::new(&b, Source(Lane::Ordered, 1)).pages.len(), 2);
         for lane in [Lane::Pending, Lane::Excluded] {
             assert_eq!(Viewer::new(&b, Source(lane, 0)).pages.len(), 1);

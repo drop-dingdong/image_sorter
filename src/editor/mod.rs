@@ -79,24 +79,25 @@ impl Editor {
                 rect,
             )
             .show_with_action(ui, None);
-            open = ui.button("Open folder").clicked();
+            open = ui
+                .button("Open folder")
+                .on_hover_text(
+                    "Open from disk using the saved order. Only new files use Import settings.",
+                )
+                .clicked();
             if let Some(b) = &mut self.board {
-                if ui.button("Refresh").on_hover_text("F5").clicked()
+                if ui
+                    .button("Refresh")
+                    .on_hover_text(
+                        "F5 · Scan for new and missing images. Keep unsaved edits and history.",
+                    )
+                    .clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
                 {
                     match b.refresh(self.prefs.initial) {
                         Ok(()) => {
-                            self.message = format!("{} new", b.new_files.len());
+                            self.message = format!("Refresh complete · {} new", b.new_files.len());
                             self.cache.clear();
-                            if !b.new_files.is_empty() {
-                                let index = if self.prefs.initial.prepend {
-                                    0
-                                } else {
-                                    b.project.pending().len() - b.new_files.len()
-                                };
-                                b.focus = Some(Source(Lane::Pending, index));
-                                b.reveal = true;
-                            }
                         }
                         Err(e) => self.message = format!("Refresh failed: {e}"),
                     }
@@ -129,11 +130,21 @@ impl Editor {
         ui.horizontal_wrapped(|ui| self.controls(ui, shortcut));
         ui.horizontal(|ui| {
             if let Some(b) = &self.board {
-                ui.label(egui::RichText::new(format!("{} missing", b.missing.len())).strong());
+                let mut missing =
+                    egui::RichText::new(format!("{} missing", b.missing.len())).strong();
+                if !b.missing.is_empty() {
+                    missing = missing.color(egui::Color32::DARK_RED);
+                }
+                ui.label(missing);
+            }
+            if !self.message.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(&self.message).strong()).truncate())
+                    .on_hover_text(&self.message);
+            }
+            if let Some(b) = &self.board {
                 ui.add(egui::Label::new(b.dir.display().to_string()).truncate())
                     .on_hover_text(b.dir.display().to_string());
             }
-            ui.strong(&self.message);
         });
     }
 
@@ -230,9 +241,11 @@ impl eframe::App for Editor {
             }
             self.cache.receive(ui.ctx());
             if let (Some(b), Some(viewer)) = (&mut self.board, &mut self.viewer) {
-                if viewer.show(ui, b, &mut self.cache) {
-                    b.focus = Some(viewer.focus());
-                    b.reveal = true;
+                if let Some(exit) = viewer.show(ui, b, &mut self.cache) {
+                    viewer.finish(b, exit);
+                    if exit == viewer::Exit::Locate {
+                        self.group_name = b.group_name().to_owned();
+                    }
                     self.viewer = None;
                 }
                 return;
@@ -270,10 +283,11 @@ impl eframe::App for Editor {
                 }
                 if ui.input(|i| i.pointer.any_released()) {
                     if let (Some(from), Some(to)) = (self.drag.take(), actions.target) {
+                        let depth = b.path.len();
                         match b.place(from, to) {
                             Ok(()) => {
                                 self.message.clear();
-                                if matches!(to, Target::Parent) {
+                                if b.path.len() != depth {
                                     self.group_name = b.group_name().to_owned();
                                 }
                             }

@@ -3,6 +3,7 @@ use super::{
     cache::{Cache, State},
     preferences::Preferences,
 };
+use crate::project::{Group, Item};
 use egui::{Align2, Color32, FontId, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 
 #[derive(Default)]
@@ -29,8 +30,14 @@ fn title(ui: &Ui, rect: Rect, text: &str, color: Color32) {
 }
 
 fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) {
+    let compact = rect.width() < 80.;
     if b.missing.contains(file) {
-        title(ui, rect, "Missing", Color32::DARK_RED);
+        title(
+            ui,
+            rect,
+            if compact { "?" } else { "Missing" },
+            Color32::DARK_RED,
+        );
         return;
     }
     match cache.get(ui.ctx(), &b.dir, file, false) {
@@ -43,8 +50,74 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) {
                 Color32::WHITE,
             );
         }
-        State::Loading => title(ui, rect, "Loading", ACCENT),
-        State::Failed => title(ui, rect, "Unreadable", Color32::DARK_RED),
+        State::Loading => title(ui, rect, if compact { "…" } else { "Loading" }, ACCENT),
+        State::Failed => title(
+            ui,
+            rect,
+            if compact { "!" } else { "Unreadable" },
+            Color32::DARK_RED,
+        ),
+    }
+}
+
+// 只找前三个叶节点，嵌套组不需要扫描整棵树或加载大图。
+fn cover_files<'a>(items: &'a [Item], files: &mut Vec<&'a str>) {
+    for item in items {
+        if files.len() == 3 {
+            break;
+        }
+        match item {
+            Item::Image { file } => files.push(file),
+            Item::Group(g) => cover_files(&g.children, files),
+        }
+    }
+}
+
+fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect) {
+    let mut files = Vec::with_capacity(3);
+    cover_files(&group.children, &mut files);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5., Color32::from_rgb(255, 224, 147));
+    let ink = Color32::from_rgb(119, 77, 12);
+    let count = group.children.len().to_string();
+    let x = rect.right() - 6. - 8. * count.len() as f32;
+    let y = rect.top() + 10.;
+    painter.rect_filled(
+        Rect::from_min_size(pos2(x - 18., y - 5.), vec2(7., 4.)),
+        1.,
+        ink,
+    );
+    painter.rect_filled(
+        Rect::from_min_size(pos2(x - 18., y - 3.), vec2(14., 9.)),
+        1.,
+        ink,
+    );
+    painter.text(
+        pos2(rect.right() - 5., y),
+        Align2::RIGHT_CENTER,
+        count,
+        FontId::proportional(13.),
+        ink,
+    );
+
+    let mut area = rect.shrink(3.);
+    area.min.y = rect.top() + 22.;
+    let mid = area.center();
+    for (i, file) in files.iter().enumerate() {
+        let mut cell = area;
+        if files.len() > 1 && i == 0 {
+            cell.max.x = mid.x - 1.;
+        }
+        if i > 0 {
+            cell.min.x = mid.x + 1.;
+        }
+        if files.len() == 3 && i == 1 {
+            cell.max.y = mid.y - 1.;
+        } else if i == 2 {
+            cell.min.y = mid.y + 1.;
+        }
+        painter.rect_filled(cell, 2., Color32::from_gray(250));
+        picture(ui, b, cache, file, cell);
     }
 }
 
@@ -91,10 +164,10 @@ fn badge(ui: &Ui, image: Rect, text: &str, color: Color32) {
 
 const CARD_WIDTH: f32 = 96.;
 
-fn grid(width: f32) -> (usize, f32) {
+fn grid(width: f32, count: usize) -> (usize, f32) {
     let min_gap = 8.;
     let cols = (((width + min_gap) / (CARD_WIDTH + min_gap)).floor() as usize).max(1);
-    let gap = if cols > 1 {
+    let gap = if cols > 1 && count > cols {
         ((width - cols as f32 * CARD_WIDTH) / (cols - 1) as f32).clamp(min_gap, 32.)
     } else {
         min_gap
@@ -147,7 +220,7 @@ fn panel(
         child.label("Drop images here");
         return;
     }
-    let (cols, gap) = grid(child.available_width() - 12.);
+    let (cols, gap) = grid(child.available_width() - 12., n);
     let height = 112.;
     let mut scroll = ScrollArea::vertical().id_salt((&b.dir, &b.path, lane));
     if b.reveal
@@ -225,16 +298,13 @@ fn panel(
                             response.on_hover_text(file);
                         }
                         Tile::Folder(g) => {
-                            ui.painter()
-                                .rect_filled(image, 5., Color32::from_rgb(255, 224, 147));
-                            title(
-                                ui,
-                                image,
-                                &format!("Group ({})", g.children.len()),
-                                Color32::BLACK,
-                            );
+                            group_cover(ui, b, cache, g, image);
                             caption_text(ui, caption, &g.name);
-                            response.on_hover_text(&g.name);
+                            response.on_hover_text(format!(
+                                "{}\nItems at this level · {}\nClick to open the group.",
+                                g.name,
+                                g.children.len()
+                            ));
                         }
                     }
                     if lane == Lane::Ordered && prefs.numbers {
@@ -353,7 +423,7 @@ pub(super) fn workspace(
         ui.horizontal(|ui| {
             let up = ui
                 .button("Up")
-                .on_hover_text("Return to parent or drop here to move out");
+                .on_hover_text("Click to return to the parent. Drop an item here to move it out and stay in this group while it has items.");
             let mut jump = if up.clicked()
                 || (ui.input(|i| i.key_pressed(egui::Key::Escape))
                     && ui.is_enabled()
@@ -473,13 +543,13 @@ fn middle_ellipsis_preserves_graphemes() {
 
 #[test]
 fn grid_spreads_cards_until_there_is_room_for_another_column() {
-    assert_eq!(grid(90.), (1, 8.));
-    assert_eq!(grid(512.), (5, 8.));
-    assert_eq!(grid(552.), (5, 18.));
-    assert_eq!(grid(615.), (5, 32.));
-    assert_eq!(grid(616.), (6, 8.));
+    assert_eq!(grid(90., 20), (1, 8.));
+    assert_eq!(grid(512., 20), (5, 8.));
+    assert_eq!(grid(552., 20), (5, 18.));
+    assert_eq!(grid(615., 20), (5, 32.));
+    assert_eq!(grid(616., 20), (6, 8.));
     for width in 96..2000 {
-        let (cols, gap) = grid(width as f32);
+        let (cols, gap) = grid(width as f32, 100);
         assert!((8.0..=32.0).contains(&gap));
         assert!(cols as f32 * CARD_WIDTH + (cols - 1) as f32 * gap <= width as f32 + 0.001);
     }
@@ -492,4 +562,33 @@ fn narrow_breadcrumbs_preserve_the_nearest_parent_that_fits() {
     assert_eq!(hidden_ancestors(&widths, 150.), 2);
     assert_eq!(hidden_ancestors(&widths, 149.), 3);
     assert_eq!(hidden_ancestors(&widths, 40.), 3);
+}
+
+#[test]
+fn single_row_keeps_minimum_spacing_across_column_thresholds() {
+    for width in 304..1200 {
+        assert_eq!(grid(width as f32, 3).1, 8.);
+    }
+    assert_eq!(grid(300., 3), (2, 32.));
+    assert_eq!(grid(304., 3), (3, 8.));
+    assert_eq!(grid(345., 4), (3, 28.5));
+}
+
+#[test]
+fn group_cover_uses_first_three_images_in_nested_order() {
+    let image = |name: &str| Item::Image { file: name.into() };
+    let folder = |children| {
+        Item::Group(Group {
+            name: "same".into(),
+            children,
+        })
+    };
+    let items = [
+        folder(vec![image("a"), folder(vec![image("b")])]),
+        image("c"),
+        image("d"),
+    ];
+    let mut files = vec![];
+    cover_files(&items, &mut files);
+    assert_eq!(files, ["a", "b", "c"]);
 }

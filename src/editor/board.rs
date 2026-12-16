@@ -117,7 +117,13 @@ impl Board {
                     snapshot.after.prepend(changes.added.len());
                 }
             }
-            self.focus = None;
+            let first = if order.prepend {
+                0
+            } else {
+                self.project.pending().len() - self.new_files.len()
+            };
+            self.focus = Some(Source(Lane::Pending, first));
+            self.reveal = true;
             self.changed();
         }
         Ok(())
@@ -266,8 +272,26 @@ impl Board {
         self.edit(|b| b.apply_move(source, target))
     }
 
+    // 转出最后一项前先找有其他子项的最近祖先。删除后，同一索引可能已是相邻组。
+    fn surviving_parent_depth(&self) -> usize {
+        let mut items = self.project.ordered();
+        let mut depth = 0;
+        for (level, &i) in self.path.iter().enumerate() {
+            if items.len() > 1 {
+                depth = level;
+            }
+            let Item::Group(g) = &items[i] else {
+                unreachable!("invalid group path")
+            };
+            items = &g.children;
+        }
+        depth
+    }
+
     fn apply_move(&mut self, Source(lane, i): Source, target: Target) -> Result<(), Error> {
-        let last = self.current().len() == 1;
+        let empties_group =
+            lane == Lane::Ordered && !self.path.is_empty() && self.current().len() == 1;
+        let mut focus = None;
         let from = lane.panel(&self.path);
         let ordered = Panel::Ordered(&self.path);
         match target {
@@ -276,7 +300,12 @@ impl Board {
                 if lane == to && i == at {
                     return Ok(());
                 }
+                let fallback =
+                    (empties_group && to != Lane::Ordered).then(|| self.surviving_parent_depth());
                 self.project.move_item(from, i, to.panel(&self.path), at)?;
+                if let Some(depth) = fallback {
+                    self.path.truncate(depth);
+                }
             }
             Target::Center(j) => {
                 if lane == Lane::Ordered && i == j {
@@ -307,19 +336,18 @@ impl Board {
                 let (&group, parent) = self.path.split_last().ok_or(Error::Position)?;
                 self.project
                     .move_item(from, i, Panel::Ordered(parent), group + 1)?;
-                self.path.pop();
+                // 拖到 Up 后留在原组，只有空组消失时才跟随项目返回上层。
+                if empties_group {
+                    focus = Some(Source(Lane::Ordered, group));
+                    self.path.pop();
+                }
             }
         }
-        self.focus = None;
-        // 移走最后一个子项可能连带删除多层空组，不能沿用旧下标。
-        if last
-            && lane == Lane::Ordered
-            && matches!(target, Target::Gap(Lane::Pending | Lane::Excluded, _))
-        {
-            self.path.clear();
-        }
+        self.focus = focus;
+        self.reveal = focus.is_some();
         Ok(())
     }
+
     pub fn group_names(&self) -> impl Iterator<Item = &str> {
         let mut items = self.project.ordered();
         self.path.iter().map(move |&i| {
@@ -422,6 +450,35 @@ mod tests {
     }
 
     #[test]
+    fn refresh_of_unsaved_folder_only_sorts_new_files_and_keeps_history() {
+        let (dir, mut b) = fixture();
+        b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+        let descending = ImportSettings {
+            descending: true,
+            ..Default::default()
+        };
+        b.refresh(descending).unwrap();
+        assert_eq!(b.project.pending(), ["b.jpg", "c.jpg", "d.jpg"]);
+        assert!(b.new_files.is_empty());
+        for name in ["e.jpg", "f.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        b.refresh(descending).unwrap();
+        assert_eq!(
+            b.project.pending(),
+            ["b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
+        );
+        assert!(b.focus == Some(Source(Pending, 3)) && b.reveal);
+        assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("a.jpg")));
+        b.step(false);
+        assert_eq!(
+            b.project.pending(),
+            ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
+        );
+        assert!(!dir.path().join(crate::project::RECORD).exists());
+    }
+
+    #[test]
     fn prepend_refresh_keeps_pending_focus_and_existing_exclusions() {
         let (dir, mut b) = fixture();
         b.place(Source(Pending, 0), Gap(Excluded, 0)).unwrap();
@@ -466,11 +523,57 @@ mod tests {
             Tile::File("b.jpg")
         ));
         reopened.place(Source(Ordered, 0), Parent).unwrap();
-        assert!(reopened.path.is_empty());
+        assert_eq!(reopened.path, [0]);
+        assert_eq!(reopened.current().len(), 2);
+        reopened.path.pop();
         assert!(matches!(
             reopened.tile(Source(Ordered, 1)),
             Tile::File("b.jpg")
         ));
+    }
+
+    #[test]
+    fn move_out_keeps_group_until_last_item_and_history_restores_both_levels() {
+        let (_dir, mut b) = fixture();
+        b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+        b.place(Source(Pending, 0), Center(0)).unwrap();
+        b.group_one(0).unwrap();
+        b.path = vec![0, 0];
+        b.place(Source(Ordered, 0), Parent).unwrap();
+        assert_eq!(b.path, [0, 0]);
+        assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("b.jpg")));
+        b.place(Source(Ordered, 0), Parent).unwrap();
+        assert_eq!(b.path, [0]);
+        assert!(b.focus == Some(Source(Ordered, 0)) && b.reveal);
+        assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("b.jpg")));
+        assert!(matches!(b.tile(Source(Ordered, 1)), Tile::File("a.jpg")));
+        b.step(false);
+        assert_eq!(b.path, [0, 0]);
+        b.step(true);
+        assert_eq!(b.path, [0]);
+        assert_eq!(b.current().len(), 2);
+    }
+
+    #[test]
+    fn pruning_uses_surviving_ancestor_even_if_a_sibling_takes_the_vacated_index() {
+        for lane in [Pending, Excluded] {
+            let (_dir, mut b) = fixture();
+            b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+            b.group_one(0).unwrap();
+            b.path.push(0);
+            b.group_one(0).unwrap();
+            b.group_one(0).unwrap();
+            b.place(Source(Pending, 0), Gap(Ordered, 1)).unwrap();
+            b.group_one(1).unwrap();
+            b.path.extend([0, 0]);
+            b.place(Source(Ordered, 0), Gap(lane, 0)).unwrap();
+            assert_eq!(b.path, [0]);
+            assert!(matches!(b.tile(Source(Ordered, 0)), Tile::Folder(_)));
+            assert!(matches!(b.tile(Source(lane, 0)), Tile::File("a.jpg")));
+            b.step(false);
+            assert_eq!(b.path, [0, 0, 0]);
+            assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("a.jpg")));
+        }
     }
 
     #[test]
