@@ -1,5 +1,12 @@
-use crate::project::{Error, Group, Item, Panel, Project};
-use std::collections::HashSet;
+use crate::project::{Error, Group, ImportSettings, Item, Panel, Project, storage};
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+struct Snapshot {
+    project: Project,
+    path: Vec<usize>,
+}
+
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -40,20 +47,143 @@ pub struct Board {
     pub path: Vec<usize>,
     pub missing: HashSet<String>,
     pub dirty: bool,
-    pub preview: Option<String>,
+    pub new_files: HashSet<String>,
+    pub focus: Option<Source>,
+    pub reveal: bool,
+    undo: VecDeque<Snapshot>,
+    redo: Vec<Snapshot>,
+    saved: Option<Vec<u8>>,
+    pub deadline: Option<Instant>,
 }
 
 impl Board {
-    pub fn open(dir: PathBuf) -> Result<Self, Error> {
-        let (project, changes) = Project::open(&dir)?;
+    pub fn open(
+        dir: PathBuf,
+        defaults: ImportSettings,
+        override_import: bool,
+    ) -> Result<Self, Error> {
+        let saved = storage::previous(&dir)?;
+        let mut project = match &saved {
+            Some(data) => Project::from_json(data)?,
+            None => {
+                let mut p = Project::default();
+                p.import_settings = defaults;
+                p
+            }
+        };
+        let overridden = override_import && project.import_settings != defaults;
+        if overridden {
+            project.import_settings = defaults;
+        }
+        let changes = project.refresh(&dir)?;
+        let dirty = overridden || !changes.added.is_empty();
+        let reveal = saved.is_some() && !changes.added.is_empty();
+        let first = if project.import_settings.prepend {
+            0
+        } else {
+            project.pending().len() - changes.added.len()
+        };
         Ok(Self {
             dir,
             project,
             path: vec![],
             missing: changes.missing.into_iter().collect(),
-            dirty: !changes.added.is_empty(),
-            preview: None,
+            dirty,
+            new_files: changes.added.into_iter().collect(),
+            focus: reveal.then_some(Source(Lane::Pending, first)),
+            reveal,
+            undo: VecDeque::new(),
+            redo: vec![],
+            saved,
+            deadline: dirty.then(|| Instant::now() + Duration::from_secs(3)),
         })
+    }
+
+    pub fn refresh(&mut self) -> Result<(), Error> {
+        let changes = self.project.refresh(&self.dir)?;
+        self.missing = changes.missing.into_iter().collect();
+        self.new_files = changes.added.iter().cloned().collect();
+        if !self.new_files.is_empty() {
+            // 同步本批新增项，撤销编辑时不能丢失刷新后导入的图片。
+            for snapshot in self.undo.iter_mut().chain(&mut self.redo) {
+                snapshot
+                    .project
+                    .add_pending(&changes.added, self.project.import_settings.prepend);
+            }
+            self.focus = None;
+            self.changed();
+        }
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<(), Error> {
+        self.deadline = None;
+        self.saved = Some(
+            self.project
+                .write_record(&self.dir, Some(self.saved.as_deref()))?,
+        );
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn changed(&mut self) {
+        self.dirty = true;
+        self.deadline = Some(Instant::now() + Duration::from_secs(3));
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            project: self.project.clone(),
+            path: self.path.clone(),
+        }
+    }
+
+    pub fn edit(
+        &mut self,
+        operation: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let before = self.snapshot();
+        operation(self)?;
+        if self.project != before.project {
+            if self.undo.len() >= 40 {
+                self.undo.pop_front();
+            }
+            self.undo.push_back(before);
+            self.redo.clear();
+            self.focus = None;
+            self.changed();
+        }
+        Ok(())
+    }
+
+    pub fn can_step(&self, redo: bool) -> bool {
+        if redo {
+            !self.redo.is_empty()
+        } else {
+            !self.undo.is_empty()
+        }
+    }
+
+    pub fn step(&mut self, redo: bool) {
+        let Some(mut target) = (if redo {
+            self.redo.pop()
+        } else {
+            self.undo.pop_back()
+        }) else {
+            return;
+        };
+        if redo {
+            self.undo.push_back(self.snapshot());
+        } else {
+            self.redo.push(self.snapshot());
+        }
+        target.project.import_settings = self.project.import_settings;
+        target.project.export_pattern = self.project.export_pattern.clone();
+        self.project = target.project;
+        self.path = target.path;
+        self.focus = None;
+        self.changed();
+        self.dirty = serde_json::to_vec_pretty(&self.project).ok() != self.saved;
     }
 
     pub fn current(&self) -> &[Item] {
@@ -86,7 +216,11 @@ impl Board {
         }
     }
 
-    pub fn place(&mut self, Source(lane, i): Source, target: Target) -> Result<(), Error> {
+    pub fn place(&mut self, source: Source, target: Target) -> Result<(), Error> {
+        self.edit(|b| b.apply_move(source, target))
+    }
+
+    fn apply_move(&mut self, Source(lane, i): Source, target: Target) -> Result<(), Error> {
         let last = self.current().len() == 1;
         let from = lane.panel(&self.path);
         let ordered = Panel::Ordered(&self.path);
@@ -137,7 +271,6 @@ impl Board {
         {
             self.path.clear();
         }
-        self.dirty = true;
         Ok(())
     }
 }
@@ -166,7 +299,7 @@ mod tests {
         for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(dir.path().join(name), []).unwrap();
         }
-        let board = Board::open(dir.path().into()).unwrap();
+        let board = Board::open(dir.path().into(), Default::default(), false).unwrap();
         (dir, board)
     }
 
@@ -179,7 +312,7 @@ mod tests {
         b.place(Source(Pending, 0), Gap(Excluded, 0)).unwrap();
         b.project.save(&b.dir).unwrap();
         std::fs::rename(dir.path().join("b.jpg"), dir.path().join("new.jpg")).unwrap();
-        let mut reopened = Board::open(b.dir.clone()).unwrap();
+        let mut reopened = Board::open(b.dir.clone(), Default::default(), false).unwrap();
         assert_eq!(reopened.project.ordered(), b.project.ordered());
         assert_eq!(reopened.project.excluded(), ["d.jpg"]);
         assert_eq!(reopened.project.pending(), ["new.jpg"]);
@@ -215,5 +348,74 @@ mod tests {
         assert!(b.path.is_empty());
         assert_eq!(b.project.pending(), ["b.jpg", "c.jpg"]);
         assert_eq!(b.current().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn refresh_preserves_history_and_new_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["x2.jpg", "x10.jpg"] {
+            fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        b.save().unwrap();
+        b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+            .unwrap();
+        b.step(false);
+        assert!(!b.dirty);
+        b.step(true);
+        assert_eq!(b.current().len(), 1);
+        fs::write(dir.path().join("new.png"), []).unwrap();
+        b.refresh().unwrap();
+        b.step(false);
+        assert_eq!(b.project.pending(), ["x2.jpg", "x10.jpg", "new.png"]);
+        b.step(true);
+        assert_eq!(b.project.pending(), ["x10.jpg", "new.png"]);
+        b.step(false);
+        b.edit(|b| {
+            b.project.sort_pending(&b.dir, Default::default());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!b.can_step(true));
+        b.step(false);
+        assert_eq!(b.project.pending(), ["x2.jpg", "x10.jpg", "new.png"]);
+    }
+
+    #[test]
+    fn external_change_blocks_save_and_preserves_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.png"), []).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        b.save().unwrap();
+        b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+            .unwrap();
+        Project::default().save(dir.path()).unwrap();
+        assert!(b.save().is_err());
+        assert!(b.dirty);
+        assert!(b.deadline.is_none());
+        assert_eq!(Project::load(dir.path()).unwrap(), Project::default());
+    }
+
+    #[test]
+    fn override_saved_order_once() {
+        let dir = tempfile::tempdir().unwrap();
+        Project::default().save(dir.path()).unwrap();
+        for name in ["x2.jpg", "x10.jpg"] {
+            fs::write(dir.path().join(name), []).unwrap();
+        }
+        let settings = ImportSettings {
+            descending: true,
+            ..Default::default()
+        };
+        let normal = Board::open(dir.path().into(), settings, false).unwrap();
+        let custom = Board::open(dir.path().into(), settings, true).unwrap();
+        assert_eq!(normal.project.pending(), ["x2.jpg", "x10.jpg"]);
+        assert_eq!(custom.project.pending(), ["x10.jpg", "x2.jpg"]);
     }
 }

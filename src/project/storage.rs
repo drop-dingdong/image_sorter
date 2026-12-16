@@ -8,7 +8,7 @@ use tempfile::NamedTempFile;
 
 pub const RECORD: &str = ".image_sorter.json";
 
-fn previous(dir: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn previous(dir: &Path) -> Result<Option<Vec<u8>>> {
     let path = dir.join(RECORD);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => Ok(Some(fs::read(path)?)),
@@ -35,25 +35,43 @@ impl Project {
 
     /// 首次打开时所有图片都进入待排序区，不自动写入文件。
     pub fn open(dir: &Path) -> Result<(Self, Changes)> {
-        let mut project = match previous(dir)? {
-            Some(data) => Self::from_json(&data)?,
-            None => Self::default(),
-        };
+        let mut project = Self::load(dir)?;
         let changes = project.refresh(dir)?;
         Ok((project, changes))
     }
 
+    pub(crate) fn load(dir: &Path) -> Result<Self> {
+        match previous(dir)? {
+            Some(data) => Self::from_json(&data),
+            None => Ok(Self::default()),
+        }
+    }
+
     /// 先校验旧记录，再备份、替换。调用方负责避免并发编辑同一目录。
     pub fn save(&self, dir: &Path) -> Result<()> {
+        self.write_record(dir, None).map(|_| ())
+    }
+
+    /// expected 为打开或上次保存时的记录。Some(None) 表示当时还没有记录。
+    pub(crate) fn write_record(
+        &self,
+        dir: &Path,
+        expected: Option<Option<&[u8]>>,
+    ) -> Result<Vec<u8>> {
         self.files()?;
         let data = serde_json::to_vec_pretty(self)?;
-        if let Some(old) = previous(dir)? {
+        let prior = previous(dir)?;
+        if expected.is_some_and(|bytes| bytes != prior.as_deref()) {
+            return Err(io::Error::other("Record changed on disk. Reopen before saving.").into());
+        }
+        if let Some(old) = prior {
             Self::from_json(&old)?;
             if old == data {
-                return Ok(());
+                return Ok(data);
             }
             replace(dir, ".image_sorter.json.bak", &old)?;
         }
-        replace(dir, RECORD, &data)
+        replace(dir, RECORD, &data)?;
+        Ok(data)
     }
 }

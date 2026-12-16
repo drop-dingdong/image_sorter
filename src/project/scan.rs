@@ -37,7 +37,7 @@ impl Project {
             }
             disk.insert(name);
         }
-        let changes = Changes {
+        let mut changes = Changes {
             added: disk
                 .iter()
                 .filter(|name| !known.contains(name.as_str()))
@@ -49,7 +49,19 @@ impl Project {
                 .map(String::from)
                 .collect(),
         };
-        self.pending.extend(changes.added.iter().cloned());
+        self.import_settings.sort(dir, &mut changes.added);
+        self.add_pending(&changes.added, self.import_settings.prepend);
         Ok(changes)
+    }
+
+    pub(crate) fn add_pending(&mut self, files: &[String], prepend: bool) {
+        if files.is_empty() {
+            return;
+        }
+        if prepend {
+            self.pending.splice(0..0, files.iter().cloned());
+        } else {
+            self.pending.extend(files.iter().cloned());
+        }
     }
 }

@@ -159,3 +159,77 @@ fn depth_limit_round_trips() {
         p
     );
 }
+
+#[test]
+fn import_rules_apply_only_to_new_files() {
+    use super::{ImportSettings, SortBy};
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    for file in ["image10.png", "image2.png", "image1.png", "image3.png"] {
+        fs::write(dir.join(file), []).unwrap();
+    }
+    let (mut p, changes) = Project::open(dir).unwrap();
+    assert_eq!(
+        changes.added,
+        ["image1.png", "image2.png", "image3.png", "image10.png"]
+    );
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    p.move_item(Pending, 1, Excluded, 0).unwrap();
+    p.move_item(Pending, 1, Pending, 0).unwrap();
+    p.import_settings = ImportSettings {
+        by: SortBy::Size,
+        descending: true,
+        prepend: true,
+    };
+    p.save(dir).unwrap();
+    fs::write(dir.join("a.JPG"), [0]).unwrap();
+    fs::write(dir.join("b.png"), [0; 32]).unwrap();
+    let (mut q, changes) = Project::open(dir).unwrap();
+    assert_eq!(changes.added, ["b.png", "a.JPG"]);
+    assert_eq!(q.pending(), ["b.png", "a.JPG", "image10.png", "image2.png"]);
+    assert_eq!(q.ordered(), p.ordered());
+    assert_eq!(q.excluded(), p.excluded());
+    q.sort_pending(
+        dir,
+        ImportSettings {
+            by: SortBy::Extension,
+            ..Default::default()
+        },
+    );
+    assert_eq!(q.pending(), ["a.JPG", "b.png", "image2.png", "image10.png"]);
+    assert_eq!(q.import_settings, p.import_settings);
+    assert_eq!(q.refresh(dir).unwrap(), Changes::default());
+}
+
+#[test]
+fn timestamps_have_deterministic_ties_and_missing_last() {
+    use super::{ImportSettings, SortBy};
+    use std::time::{Duration, UNIX_EPOCH};
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    for (name, seconds) in [
+        ("a.png", 200),
+        ("x2.jpg", 300),
+        ("x10.jpg", 300),
+        ("missing.png", 400),
+    ] {
+        fs::File::create(dir.join(name))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let (mut p, _) = Project::open(dir).unwrap();
+    fs::rename(dir.join("missing.png"), dir.join("hidden")).unwrap();
+    for by in [SortBy::Created, SortBy::Modified] {
+        p.sort_pending(
+            dir,
+            ImportSettings {
+                by,
+                descending: true,
+                prepend: false,
+            },
+        );
+        assert_eq!(p.pending().last().unwrap(), "missing.png");
+    }
+    assert_eq!(p.pending(), ["x2.jpg", "x10.jpg", "a.png", "missing.png"]);
+}

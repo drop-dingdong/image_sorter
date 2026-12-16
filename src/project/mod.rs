@@ -14,8 +14,11 @@
 //! assert!(changes.added.is_empty());
 //! # Ok::<(), image_sorter::project::Error>(())
 //! ```
+pub mod export;
 mod scan;
-mod storage;
+mod sort;
+pub use sort::{ImportSettings, SortBy};
+pub(crate) mod storage;
 pub use scan::Changes;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -63,6 +66,8 @@ pub struct Project {
     ordered: Vec<Item>,
     pending: Vec<String>,
     excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "ImportSettings::is_default")]
+    pub import_settings: ImportSettings,
     pub export_pattern: Option<String>,
 }
 
@@ -73,6 +78,7 @@ impl Default for Project {
             ordered: vec![],
             pending: vec![],
             excluded: vec![],
+            import_settings: ImportSettings::default(),
             export_pattern: None,
         }
     }

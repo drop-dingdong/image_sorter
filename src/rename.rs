@@ -46,18 +46,21 @@ pub mod idx_name {
         }
     }
     impl IndexName {
-        pub fn new(style: &String) -> Option<Self> {
-            let cap = RE.captures(style.as_str())?;
+        pub fn new(style: &str) -> Option<Self> {
+            let cap = RE.captures(style)?;
             let alphabet_num: u32 = (cap.get(1)?).as_str().parse::<u32>().ok()?;
             let numeric_num: u32 = (cap.get(2)?).as_str().parse::<u32>().ok()?;
-            let mut vec = Vec::with_capacity(alphabet_num as usize);
-            for _ in 0..(alphabet_num as usize) {
-                vec.push('a');
+            if alphabet_num == 0 && numeric_num == 0 {
+                return None;
             }
-            let max_num = (10 as u32).pow(numeric_num) - 1;
+            // 在分配字符数组前检查每一层的编号容量。
+            let numbers = 10u32.checked_pow(numeric_num)?;
+            let max_size = 26u32.checked_pow(alphabet_num)?.checked_mul(numbers)?;
+            let max_num = numbers - 1;
+            let vec = vec!['a'; alphabet_num as usize];
             Some(IndexName {
                 style: (alphabet_num, max_num, numeric_num),
-                max_size: (26 as u32).pow(alphabet_num) * (max_num + 1),
+                max_size,
                 now_num: 0,
                 current_index: (vec, 0),
             })

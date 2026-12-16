@@ -1807,12 +1807,14 @@ dependencies = [
  "rand 0.8.8",
  "rayon",
  "regex",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
  "thumbnailer",
  "tokio",
+ "unicode-segmentation",
 ]
 
 [[package]]
