@@ -21,6 +21,11 @@ pub(super) fn supported(path: &Path) -> bool {
 impl Project {
     /// 仅扫描当前目录的普通文件，不打开图片或递归扫描导出目录。
     pub fn refresh(&mut self, dir: &Path) -> Result<Changes> {
+        self.refresh_with(dir, self.import_settings)
+    }
+
+    /// 编辑器显式传入本次的全局导入偏好，旧工程里的历史设置不参与决策。
+    pub fn refresh_with(&mut self, dir: &Path, order: super::ImportSettings) -> Result<Changes> {
         let known = self.files()?;
         let mut disk = BTreeSet::new();
         for entry in fs::read_dir(dir)? {
@@ -49,8 +54,8 @@ impl Project {
                 .map(String::from)
                 .collect(),
         };
-        self.import_settings.sort(dir, &mut changes.added);
-        self.add_pending(&changes.added, self.import_settings.prepend);
+        order.sort(dir, &mut changes.added);
+        self.add_pending(&changes.added, order.prepend);
         Ok(changes)
     }
 

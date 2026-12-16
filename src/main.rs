@@ -30,19 +30,9 @@ fn main() -> Result<(), Error> {
             if legacy {
                 Ok(Box::new(ImageSorter::new(cc)))
             } else {
-                let mut fonts = egui::FontDefinitions::default();
-                if let Ok(data) =
-                    std::fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
-                {
-                    let mut font = egui::FontData::from_owned(data);
-                    font.index = 2;
-                    fonts.font_data.insert("CJK".into(), font.into());
-                    for list in fonts.families.values_mut() {
-                        list.push("CJK".into());
-                    }
-                    cc.egui_ctx.set_fonts(fonts);
-                }
-                Ok(Box::new(image_sorter::editor::Editor::new()))
+                Ok(Box::new(image_sorter::editor::Editor::with_fonts(
+                    &cc.egui_ctx,
+                )))
             }
         }),
     )

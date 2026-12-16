@@ -1,13 +1,27 @@
 use crate::project::{Error, Group, ImportSettings, Item, Panel, Project, storage};
 use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+// 一步只保存一份工程数据。撤销/重做时交换数据，导航端点不随之后的浏览变化。
 struct Snapshot {
     project: Project,
-    path: Vec<usize>,
+    before: Location,
+    after: Location,
 }
 
-use std::path::PathBuf;
+struct Location {
+    path: Vec<usize>,
+    focus: Option<Source>,
+}
+
+impl Location {
+    fn prepend(&mut self, count: usize) {
+        if let Some(Source(Lane::Pending, i)) = &mut self.focus {
+            *i += count;
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Lane {
@@ -53,32 +67,22 @@ pub struct Board {
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     saved: Option<Vec<u8>>,
+    baseline: Project,
     pub deadline: Option<Instant>,
 }
 
 impl Board {
-    pub fn open(
-        dir: PathBuf,
-        defaults: ImportSettings,
-        override_import: bool,
-    ) -> Result<Self, Error> {
+    pub fn open(dir: PathBuf, order: ImportSettings) -> Result<Self, Error> {
         let saved = storage::previous(&dir)?;
-        let mut project = match &saved {
+        let baseline = match &saved {
             Some(data) => Project::from_json(data)?,
-            None => {
-                let mut p = Project::default();
-                p.import_settings = defaults;
-                p
-            }
+            None => Project::default(),
         };
-        let overridden = override_import && project.import_settings != defaults;
-        if overridden {
-            project.import_settings = defaults;
-        }
-        let changes = project.refresh(&dir)?;
-        let dirty = overridden || !changes.added.is_empty();
+        let mut project = baseline.clone();
+        let changes = project.refresh_with(&dir, order)?;
+        let dirty = !changes.added.is_empty();
         let reveal = saved.is_some() && !changes.added.is_empty();
-        let first = if project.import_settings.prepend {
+        let first = if order.prepend {
             0
         } else {
             project.pending().len() - changes.added.len()
@@ -95,20 +99,23 @@ impl Board {
             undo: VecDeque::new(),
             redo: vec![],
             saved,
+            baseline,
             deadline: dirty.then(|| Instant::now() + Duration::from_secs(3)),
         })
     }
 
-    pub fn refresh(&mut self) -> Result<(), Error> {
-        let changes = self.project.refresh(&self.dir)?;
+    pub fn refresh(&mut self, order: ImportSettings) -> Result<(), Error> {
+        let changes = self.project.refresh_with(&self.dir, order)?;
         self.missing = changes.missing.into_iter().collect();
         self.new_files = changes.added.iter().cloned().collect();
         if !self.new_files.is_empty() {
             // 同步本批新增项，撤销编辑时不能丢失刷新后导入的图片。
             for snapshot in self.undo.iter_mut().chain(&mut self.redo) {
-                snapshot
-                    .project
-                    .add_pending(&changes.added, self.project.import_settings.prepend);
+                snapshot.project.add_pending(&changes.added, order.prepend);
+                if order.prepend {
+                    snapshot.before.prepend(changes.added.len());
+                    snapshot.after.prepend(changes.added.len());
+                }
             }
             self.focus = None;
             self.changed();
@@ -122,19 +129,20 @@ impl Board {
             self.project
                 .write_record(&self.dir, Some(self.saved.as_deref()))?,
         );
+        self.baseline = self.project.clone();
         self.dirty = false;
         Ok(())
     }
 
     pub fn changed(&mut self) {
-        self.dirty = true;
-        self.deadline = Some(Instant::now() + Duration::from_secs(3));
+        self.dirty = self.project != self.baseline;
+        self.deadline = self.dirty.then(|| Instant::now() + Duration::from_secs(3));
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            project: self.project.clone(),
+    fn location(&self) -> Location {
+        Location {
             path: self.path.clone(),
+            focus: self.focus,
         }
     }
 
@@ -142,15 +150,19 @@ impl Board {
         &mut self,
         operation: impl FnOnce(&mut Self) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let before = self.snapshot();
+        let before = self.location();
+        let project = self.project.clone();
         operation(self)?;
-        if self.project != before.project {
+        if self.project != project {
             if self.undo.len() >= 40 {
                 self.undo.pop_front();
             }
-            self.undo.push_back(before);
+            self.undo.push_back(Snapshot {
+                project,
+                before,
+                after: self.location(),
+            });
             self.redo.clear();
-            self.focus = None;
             self.changed();
         }
         Ok(())
@@ -172,18 +184,52 @@ impl Board {
         }) else {
             return;
         };
-        if redo {
-            self.undo.push_back(self.snapshot());
-        } else {
-            self.redo.push(self.snapshot());
-        }
-        target.project.import_settings = self.project.import_settings;
+        let location = if redo { &target.after } else { &target.before };
+        self.path.clone_from(&location.path);
+        self.focus = location.focus;
+        self.reveal = self.focus.is_some();
         target.project.export_pattern = self.project.export_pattern.clone();
-        self.project = target.project;
-        self.path = target.path;
-        self.focus = None;
+        std::mem::swap(&mut self.project, &mut target.project);
+        if redo {
+            self.undo.push_back(target);
+        } else {
+            self.redo.push(target);
+        }
         self.changed();
-        self.dirty = serde_json::to_vec_pretty(&self.project).ok() != self.saved;
+    }
+
+    pub fn ungroup(&mut self) -> Result<(), Error> {
+        self.edit(|b| {
+            let (&i, parent) = b.path.split_last().ok_or(Error::Position)?;
+            b.project.ungroup(parent, i)?;
+            b.path.pop();
+            b.focus = Some(Source(Lane::Ordered, i));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    fn next_group_name(&self) -> String {
+        let used: HashSet<_> = self
+            .current()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Group(g) => Some(g.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        (1..)
+            .map(|i| format!("Group_{i}"))
+            .find(|name| !used.contains(name.as_str()))
+            .unwrap()
+    }
+
+    pub fn group_one(&mut self, i: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            b.project.group(&b.path, i..i + 1, b.next_group_name())?;
+            b.focus = Some(Source(Lane::Ordered, i));
+            Ok(())
+        })
     }
 
     pub fn current(&self) -> &[Item] {
@@ -252,7 +298,7 @@ impl Board {
                         let mut next = self.project.clone();
                         let first = j - usize::from(lane == Lane::Ordered && i < j);
                         next.move_item(from, i, ordered, first + 1)?;
-                        next.group(&self.path, first..first + 2, format!("Group {}", j + 1))?;
+                        next.group(&self.path, first..first + 2, self.next_group_name())?;
                         self.project = next;
                     }
                 }
@@ -264,6 +310,7 @@ impl Board {
                 self.path.pop();
             }
         }
+        self.focus = None;
         // 移走最后一个子项可能连带删除多层空组，不能沿用旧下标。
         if last
             && lane == Lane::Ordered
@@ -273,18 +320,19 @@ impl Board {
         }
         Ok(())
     }
-}
-
-impl Board {
-    pub fn group_name(&self) -> &str {
+    pub fn group_names(&self) -> impl Iterator<Item = &str> {
         let mut items = self.project.ordered();
-        let mut name = "";
-        for &i in &self.path {
-            let Item::Group(g) = &items[i] else { break };
-            name = &g.name;
+        self.path.iter().map(move |&i| {
+            let Item::Group(g) = &items[i] else {
+                unreachable!("invalid group path")
+            };
             items = &g.children;
-        }
-        name
+            g.name.as_str()
+        })
+    }
+
+    pub fn group_name(&self) -> &str {
+        self.group_names().last().unwrap_or_default()
     }
 }
 
@@ -299,8 +347,103 @@ mod tests {
         for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
             std::fs::write(dir.path().join(name), []).unwrap();
         }
-        let board = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        let board = Board::open(dir.path().into(), Default::default()).unwrap();
         (dir, board)
+    }
+
+    #[test]
+    fn ungroup_history_retains_both_locations_despite_navigation() {
+        let (_dir, mut b) = fixture();
+        b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+        b.group_one(0).unwrap();
+        b.path.push(0);
+        b.place(Source(Pending, 0), Gap(Ordered, 1)).unwrap();
+        b.place(Source(Pending, 0), Center(1)).unwrap();
+        b.path.push(1);
+        b.focus = Some(Source(Ordered, 0));
+        b.save().unwrap();
+        b.ungroup().unwrap();
+        assert_eq!(b.path, [0]);
+        assert_eq!(b.current().len(), 3);
+        assert!(b.focus == Some(Source(Ordered, 1)));
+
+        // 解组后和撤销后都曾浏览其他位置，不能用当前路径覆盖编辑时的路径。
+        b.path.clear();
+        b.focus = None;
+        b.step(false);
+        assert!(!b.dirty);
+        assert_eq!(b.path, [0, 1]);
+        assert!(b.focus == Some(Source(Ordered, 0)) && b.reveal);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("b.jpg")));
+        b.path.clear();
+        b.focus = None;
+        b.step(true);
+        assert_eq!(b.path, [0]);
+        assert!(b.focus == Some(Source(Ordered, 1)) && b.reveal);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("b.jpg")));
+    }
+
+    #[test]
+    fn self_drop_is_inert_and_explicit_single_groups_have_unique_names() {
+        let (_dir, mut b) = fixture();
+        for i in 0..2 {
+            b.place(Source(Pending, 0), Gap(Ordered, i)).unwrap();
+        }
+        b.save().unwrap();
+        let steps = b.undo.len();
+        b.place(Source(Ordered, 0), Center(0)).unwrap();
+        assert_eq!(b.undo.len(), steps);
+        assert!(!b.dirty);
+        b.group_one(0).unwrap();
+        b.group_one(1).unwrap();
+        for i in 0..2 {
+            b.path = vec![i];
+            assert_eq!(b.group_name(), format!("Group_{}", i + 1));
+            assert_eq!(b.current().len(), 1);
+        }
+    }
+
+    #[test]
+    fn inverse_edits_cancel_autosave_even_with_compact_json() {
+        let (dir, original) = fixture();
+        let record = dir.path().join(crate::project::RECORD);
+        let compact = serde_json::to_vec(&original.project).unwrap();
+        std::fs::write(&record, &compact).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.place(Source(Pending, 1), Gap(Excluded, 0)).unwrap();
+        assert!(b.dirty && b.deadline.is_some());
+        b.place(Source(Excluded, 0), Gap(Pending, 1)).unwrap();
+        assert!(!b.dirty && b.deadline.is_none());
+        b.step(false);
+        assert!(b.dirty && b.deadline.is_some());
+        b.step(true);
+        assert!(!b.dirty && b.deadline.is_none());
+        assert_eq!(std::fs::read(record).unwrap(), compact);
+    }
+
+    #[test]
+    fn prepend_refresh_keeps_pending_focus_and_existing_exclusions() {
+        let (dir, mut b) = fixture();
+        b.place(Source(Pending, 0), Gap(Excluded, 0)).unwrap();
+        b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+        b.focus = Some(Source(Pending, 1));
+        b.group_one(0).unwrap();
+        b.step(false);
+        for name in ["x2.jpg", "x10.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        b.refresh(ImportSettings {
+            prepend: true,
+            descending: true,
+            ..Default::default()
+        })
+        .unwrap();
+        b.step(true);
+        assert!(b.focus == Some(Source(Ordered, 0)));
+        b.step(false);
+        assert_eq!(b.project.pending(), ["x10.jpg", "x2.jpg", "c.jpg", "d.jpg"]);
+        assert_eq!(b.project.excluded(), ["a.jpg"]);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
     }
 
     #[test]
@@ -312,7 +455,7 @@ mod tests {
         b.place(Source(Pending, 0), Gap(Excluded, 0)).unwrap();
         b.project.save(&b.dir).unwrap();
         std::fs::rename(dir.path().join("b.jpg"), dir.path().join("new.jpg")).unwrap();
-        let mut reopened = Board::open(b.dir.clone(), Default::default(), false).unwrap();
+        let mut reopened = Board::open(b.dir.clone(), Default::default()).unwrap();
         assert_eq!(reopened.project.ordered(), b.project.ordered());
         assert_eq!(reopened.project.excluded(), ["d.jpg"]);
         assert_eq!(reopened.project.pending(), ["new.jpg"]);
@@ -362,7 +505,7 @@ mod history_tests {
         for name in ["x2.jpg", "x10.jpg"] {
             fs::write(dir.path().join(name), []).unwrap();
         }
-        let mut b = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
         b.save().unwrap();
         b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
             .unwrap();
@@ -371,7 +514,7 @@ mod history_tests {
         b.step(true);
         assert_eq!(b.current().len(), 1);
         fs::write(dir.path().join("new.png"), []).unwrap();
-        b.refresh().unwrap();
+        b.refresh(Default::default()).unwrap();
         b.step(false);
         assert_eq!(b.project.pending(), ["x2.jpg", "x10.jpg", "new.png"]);
         b.step(true);
@@ -391,7 +534,7 @@ mod history_tests {
     fn external_change_blocks_save_and_preserves_disk() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("a.png"), []).unwrap();
-        let mut b = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
         b.save().unwrap();
         b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
             .unwrap();
@@ -403,9 +546,11 @@ mod history_tests {
     }
 
     #[test]
-    fn override_saved_order_once() {
+    fn import_choice_survives_discard_and_is_independent_of_old_project_rules() {
         let dir = tempfile::tempdir().unwrap();
-        Project::default().save(dir.path()).unwrap();
+        let mut old = Project::default();
+        old.import_settings.descending = true;
+        old.save(dir.path()).unwrap();
         for name in ["x2.jpg", "x10.jpg"] {
             fs::write(dir.path().join(name), []).unwrap();
         }
@@ -413,8 +558,8 @@ mod history_tests {
             descending: true,
             ..Default::default()
         };
-        let normal = Board::open(dir.path().into(), settings, false).unwrap();
-        let custom = Board::open(dir.path().into(), settings, true).unwrap();
+        let normal = Board::open(dir.path().into(), Default::default()).unwrap();
+        let custom = Board::open(dir.path().into(), settings).unwrap();
         assert_eq!(normal.project.pending(), ["x2.jpg", "x10.jpg"]);
         assert_eq!(custom.project.pending(), ["x10.jpg", "x2.jpg"]);
     }

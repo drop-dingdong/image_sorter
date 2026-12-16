@@ -31,7 +31,48 @@ fn flatten(items: &[Item], parent: &str, owner: Option<usize>, pages: &mut Vec<P
     }
 }
 
+#[derive(Default)]
+struct Clicks {
+    opening: Option<(f64, egui::Pos2)>,
+    picture: Option<(f64, egui::Pos2)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Action {
+    Ignore,
+    Zoom,
+    Close,
+}
+
+impl Clicks {
+    fn handle(
+        &mut self,
+        time: f64,
+        pos: egui::Pos2,
+        image: Option<Rect>,
+        delay: f64,
+        distance: f32,
+    ) -> Action {
+        let same = |(t, p): (f64, egui::Pos2)| time - t < delay && p.distance(pos) < distance;
+        if self.opening.take().is_some_and(same) {
+            return Action::Ignore;
+        }
+        let Some(image) = image else {
+            return Action::Ignore;
+        };
+        if !image.contains(pos) {
+            return Action::Close;
+        }
+        if self.picture.take().is_some_and(same) {
+            return Action::Zoom;
+        }
+        self.picture = Some((time, pos));
+        Action::Ignore
+    }
+}
+
 pub struct Viewer {
+    clicks: Clicks,
     pages: Vec<Page>,
     lane: Lane,
     at: usize,
@@ -63,12 +104,19 @@ impl Viewer {
         }
         let at = pages.iter().position(|p| p.index == i).unwrap();
         Self {
+            clicks: Clicks::default(),
             pages,
             lane,
             at,
             zoom: 1.,
             offset: Vec2::ZERO,
         }
+    }
+
+    pub fn opened(b: &Board, source: Source, ui: &Ui) -> Self {
+        let mut viewer = Self::new(b, source);
+        viewer.clicks.opening = ui.input(|i| i.pointer.interact_pos().map(|pos| (i.time, pos)));
+        viewer
     }
 
     pub fn focus(&self) -> Source {
@@ -104,6 +152,7 @@ impl Viewer {
                 self.at = last
             }
             if ui.button("Fit").clicked() || self.at != old {
+                self.clicks.picture = None;
                 self.zoom = 1.;
                 self.offset = Vec2::ZERO;
             }
@@ -132,13 +181,6 @@ impl Viewer {
             let fit = (frame.size() / size).min_elem();
             let scroll = ui.input(|i| i.smooth_scroll_delta().y);
             self.zoom = (self.zoom * (scroll * 0.003).exp()).clamp(1., 16.);
-            if response.double_clicked() {
-                self.zoom = if self.zoom > 1. {
-                    1.
-                } else {
-                    (1. / fit).max(2.)
-                };
-            }
             let extent = size * fit * self.zoom;
             let limit = ((extent - frame.size()) * 0.5).max(Vec2::ZERO);
             self.offset = (self.offset + response.drag_delta()).clamp(-limit, limit);
@@ -176,6 +218,36 @@ impl Viewer {
             FontId::proportional(16.),
             Color32::WHITE,
         );
+        let click = ui.input(|i| {
+            i.pointer
+                .interact_pos()
+                .filter(|p| i.pointer.primary_clicked() && area.contains(*p) && p.y >= frame.top())
+                .map(|p| (i.time, p))
+        });
+        if let Some((time, pos)) = click {
+            let (delay, distance) = ui.ctx().options(|o| {
+                (
+                    o.input_options.max_double_click_delay,
+                    o.input_options.max_click_dist,
+                )
+            });
+            let bounds = (!matches!(result, State::Loading)).then(|| shown.intersect(frame));
+            match self.clicks.handle(time, pos, bounds, delay, distance) {
+                Action::Close => close = true,
+                Action::Zoom => {
+                    if let State::Ready(pic) = result {
+                        let fit = (frame.size() / pic.texture.size_vec2()).min_elem();
+                        self.zoom = if self.zoom > 1. {
+                            1.
+                        } else {
+                            (1. / fit).clamp(2., 16.)
+                        };
+                        ui.ctx().request_repaint();
+                    }
+                }
+                Action::Ignore => {}
+            }
+        }
         for i in [self.at.checked_add(1), self.at.checked_sub(1)]
             .into_iter()
             .flatten()
@@ -187,14 +259,6 @@ impl Viewer {
             }
         }
         close
-            || ui.input(|i| {
-                i.pointer.primary_clicked()
-                    && i.pointer.interact_pos().is_some_and(|p| {
-                        area.contains(p)
-                            && p.y >= frame.top()
-                            && !shown.intersect(frame).contains(p)
-                    })
-            })
     }
 }
 
@@ -203,12 +267,41 @@ mod tests {
     use super::*;
     use crate::project::Panel::*;
     #[test]
+    fn thumbnail_double_click_neither_zooms_nor_closes() {
+        let image = Rect::from_min_max(pos2(100., 100.), pos2(200., 200.));
+        let inside = image.center();
+        let outside = pos2(30., 120.);
+        for pos in [inside, outside] {
+            for bounds in [None, Some(image)] {
+                let mut clicks = Clicks {
+                    opening: Some((0., pos)),
+                    picture: None,
+                };
+                assert_eq!(clicks.handle(0.1, pos, bounds, 0.3, 6.), Action::Ignore);
+                assert_eq!(clicks.handle(0.5, outside, None, 0.3, 6.), Action::Ignore);
+                assert_eq!(
+                    clicks.handle(1., inside, Some(image), 0.3, 6.),
+                    Action::Ignore
+                );
+                assert_eq!(
+                    clicks.handle(1.1, inside, Some(image), 0.3, 6.),
+                    Action::Zoom
+                );
+                assert_eq!(
+                    clicks.handle(1.5, outside, Some(image), 0.3, 6.),
+                    Action::Close
+                );
+            }
+        }
+    }
+
+    #[test]
     fn viewer_stays_in_scope_and_locates_group() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
             std::fs::write(dir.path().join(name), []).unwrap();
         }
-        let mut b = Board::open(dir.path().into(), Default::default(), false).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
         for i in 0..3 {
             b.project.move_item(Pending, 0, Ordered(&[]), i).unwrap();
         }

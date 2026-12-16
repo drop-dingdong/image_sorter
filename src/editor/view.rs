@@ -10,6 +10,7 @@ pub(super) struct Actions {
     pub started: Option<Source>,
     pub target: Option<Target>,
     pub clicked: Option<Source>,
+    pub group_one: Option<usize>,
     pub navigate: bool,
     pub error: Option<String>,
 }
@@ -88,6 +89,19 @@ fn badge(ui: &Ui, image: Rect, text: &str, color: Color32) {
     title(ui, rect, text, Color32::WHITE);
 }
 
+const CARD_WIDTH: f32 = 96.;
+
+fn grid(width: f32) -> (usize, f32) {
+    let min_gap = 8.;
+    let cols = (((width + min_gap) / (CARD_WIDTH + min_gap)).floor() as usize).max(1);
+    let gap = if cols > 1 {
+        ((width - cols as f32 * CARD_WIDTH) / (cols - 1) as f32).clamp(min_gap, 32.)
+    } else {
+        min_gap
+    };
+    (cols, gap)
+}
+
 fn panel(
     ui: &mut Ui,
     b: &Board,
@@ -133,7 +147,7 @@ fn panel(
         child.label("Drop images here");
         return;
     }
-    let cols = (((child.available_width() - 4.) / 104.) as usize).max(1);
+    let (cols, gap) = grid(child.available_width() - 12.);
     let height = 112.;
     let mut scroll = ScrollArea::vertical().id_salt((&b.dir, &b.path, lane));
     if b.reveal
@@ -161,10 +175,11 @@ fn panel(
         }
         for row in rows {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 for i in row * cols..((row + 1) * cols).min(n) {
                     let source = Source(lane, i);
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(96., height), Sense::click_and_drag());
+                        ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click_and_drag());
                     if response.drag_started() {
                         actions.started = Some(source);
                     }
@@ -199,6 +214,14 @@ fn panel(
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
                             }
+                            if lane == Lane::Ordered {
+                                response.context_menu(|ui| {
+                                    if ui.button("Create group").clicked() {
+                                        actions.group_one = Some(i);
+                                        ui.close();
+                                    }
+                                });
+                            }
                             response.on_hover_text(file);
                         }
                         Tile::Folder(g) => {
@@ -227,6 +250,10 @@ fn panel(
                         && rect.expand2(ui.spacing().item_spacing * 0.5).contains(p)
                         && ui.clip_rect().contains(p)
                     {
+                        if drag == Some(source) {
+                            actions.target = None;
+                            continue;
+                        }
                         let x = (p.x - rect.left()) / rect.width();
                         if lane == Lane::Ordered && (0.25..0.75).contains(&x) {
                             actions.target = Some(Target::Center(i));
@@ -245,6 +272,74 @@ fn panel(
     });
 }
 
+// 保留能放下的最长路径后缀，当前组始终可见，过长时由 shorten 缩略。
+fn hidden_ancestors(widths: &[f32], available: f32) -> usize {
+    let mut remaining = available;
+    for (i, width) in widths.iter().enumerate().rev() {
+        remaining -= width;
+        if remaining < 0. {
+            return (i + 1).min(widths.len() - 1);
+        }
+    }
+    0
+}
+
+fn breadcrumbs(ui: &mut Ui, board: &Board, width: f32) -> Option<usize> {
+    let names: Vec<_> = board.group_names().collect();
+    let full = format!("./{}/", names.join("/"));
+    let mut jump = None;
+    ui.spacing_mut().item_spacing.x = 2.;
+    if ui.link("./").on_hover_text(&full).clicked() {
+        jump = Some(0);
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let painter = ui.painter().clone();
+    let measure = |s: &str| {
+        painter
+            .layout_no_wrap(s.to_owned(), font.clone(), ACCENT)
+            .size()
+            .x
+    };
+    let widths: Vec<_> = names
+        .iter()
+        .map(|n| measure(n) + measure("/") + 2.)
+        .collect();
+    let mut available = width - measure("./") - 6.;
+    let skip = if widths.iter().sum::<f32>() > available && names.len() > 1 {
+        available -= measure("…/") + 16.;
+        hidden_ancestors(&widths, available)
+    } else {
+        0
+    };
+    if skip > 0 {
+        ui.menu_button("…/", |ui| {
+            for (i, name) in names[..skip].iter().enumerate() {
+                if ui
+                    .button(format!(
+                        "{}  {}",
+                        i + 1,
+                        shorten(name, |s| s.chars().count() <= 28)
+                    ))
+                    .on_hover_text(*name)
+                    .clicked()
+                {
+                    jump = Some(i + 1);
+                    ui.close();
+                }
+            }
+        });
+    }
+    for (i, name) in names.iter().enumerate().skip(skip) {
+        let text = shorten(name, |s| measure(s) + measure("/") + 2. <= available);
+        if i + 1 == names.len() {
+            ui.label(format!("{text}/")).on_hover_text(&full);
+        } else if ui.link(format!("{text}/")).on_hover_text(&full).clicked() {
+            jump = Some(i + 1);
+        }
+    }
+    jump
+}
+
 pub(super) fn workspace(
     ui: &mut Ui,
     b: &mut Board,
@@ -254,41 +349,50 @@ pub(super) fn workspace(
     prefs: &mut Preferences,
     cache: &mut Cache,
 ) {
-    if let Some(&index) = b.path.last() {
+    if !b.path.is_empty() {
         ui.horizontal(|ui| {
-            let up = ui.button("Up / drop here to move out");
-            if up.clicked()
+            let up = ui
+                .button("Up")
+                .on_hover_text("Return to parent or drop here to move out");
+            let mut jump = if up.clicked()
                 || (ui.input(|i| i.key_pressed(egui::Key::Escape))
                     && ui.is_enabled()
                     && !ui.ctx().egui_wants_keyboard_input()
+                    && !egui::Popup::is_any_open(ui.ctx())
                     && drag.is_none())
             {
-                actions.navigate = true;
-            }
+                Some(b.path.len() - 1)
+            } else {
+                None
+            };
             if drag.is_some() && up.contains_pointer() {
                 actions.target = Some(Target::Parent);
             }
-            ui.label(format!("Group level {}", b.path.len()));
-            ui.text_edit_singleline(name);
-            if ui.button("Rename").clicked() {
-                match b.edit(|b| b.project.rename_group(&b.path, name.clone())) {
-                    Ok(()) => (),
-                    Err(e) => actions.error = Some(e.to_string()),
-                }
+            let width = (ui.available_width() - 360.).max(120.);
+            let clicked = ui
+                .allocate_ui(vec2(width, 24.), |ui| breadcrumbs(ui, b, width))
+                .inner;
+            if clicked.is_some() {
+                jump = clicked;
+            }
+            ui.add(egui::TextEdit::singleline(name).desired_width(165.));
+            if ui.button("Rename").clicked()
+                && let Err(e) = b.edit(|b| b.project.rename_group(&b.path, name.clone()))
+            {
+                actions.error = Some(e.to_string());
             }
             if ui.button("Ungroup").clicked() {
-                match b.edit(|b| b.project.ungroup(&b.path[..b.path.len() - 1], index)) {
-                    Ok(()) => {
-                        actions.navigate = true;
-                    }
+                match b.ungroup() {
+                    Ok(()) => actions.navigate = true,
                     Err(e) => actions.error = Some(e.to_string()),
                 }
+            } else if let Some(depth) = jump {
+                b.focus = Some(Source(Lane::Ordered, b.path[depth]));
+                b.reveal = true;
+                b.path.truncate(depth);
+                actions.navigate = true;
             }
         });
-        if actions.navigate {
-            b.path.pop();
-            b.focus = None;
-        }
     } else {
         ui.label("Drag to an edge to insert, to the center to group, or to blank space to append. Click a group to open it.");
     }
@@ -348,7 +452,12 @@ pub(super) fn workspace(
     {
         let rect = Rect::from_min_size(pos + vec2(12., 12.), vec2(98., 28.));
         ui.painter().rect_filled(rect, 5., ACCENT);
-        title(ui, rect, &format!("Move #{}", src.1 + 1), Color32::WHITE);
+        let label = if actions.target.is_none() {
+            "Cancel".to_owned()
+        } else {
+            format!("Move #{}", src.1 + 1)
+        };
+        title(ui, rect, &label, Color32::WHITE);
     }
 }
 
@@ -360,4 +469,27 @@ fn middle_ellipsis_preserves_graphemes() {
     assert!(fits(&name));
     assert!(name.starts_with("👩‍🎨旅") && name.contains('…') && name.ends_with("12.png"));
     assert_eq!(shorten("短.png", fits), "短.png");
+}
+
+#[test]
+fn grid_spreads_cards_until_there_is_room_for_another_column() {
+    assert_eq!(grid(90.), (1, 8.));
+    assert_eq!(grid(512.), (5, 8.));
+    assert_eq!(grid(552.), (5, 18.));
+    assert_eq!(grid(615.), (5, 32.));
+    assert_eq!(grid(616.), (6, 8.));
+    for width in 96..2000 {
+        let (cols, gap) = grid(width as f32);
+        assert!((8.0..=32.0).contains(&gap));
+        assert!(cols as f32 * CARD_WIDTH + (cols - 1) as f32 * gap <= width as f32 + 0.001);
+    }
+}
+
+#[test]
+fn narrow_breadcrumbs_preserve_the_nearest_parent_that_fits() {
+    let widths = [140., 50., 70., 80.];
+    assert_eq!(hidden_ancestors(&widths, 340.), 0);
+    assert_eq!(hidden_ancestors(&widths, 150.), 2);
+    assert_eq!(hidden_ancestors(&widths, 149.), 3);
+    assert_eq!(hidden_ancestors(&widths, 40.), 3);
 }

@@ -2,6 +2,7 @@
 mod board;
 mod cache;
 mod export;
+mod fonts;
 mod preferences;
 mod view;
 mod viewer;
@@ -25,7 +26,6 @@ pub struct Editor {
     cache: cache::Cache,
     prefs: Preferences,
     prefs_dirty: bool,
-    override_import: bool,
     viewer: Option<viewer::Viewer>,
 }
 
@@ -42,12 +42,19 @@ impl Editor {
         }
     }
 
+    pub fn with_fonts(ctx: &egui::Context) -> Self {
+        let mut editor = Self::new();
+        if !fonts::install(ctx) {
+            editor.message =
+                "No Chinese font found. Install Noto Sans CJK or set IMAGE_SORTER_FONT.".into();
+        }
+        editor
+    }
+
     fn open(&mut self, dir: PathBuf) {
-        match Board::open(dir, self.prefs.initial, self.override_import) {
+        match Board::open(dir, self.prefs.initial) {
             Ok(b) => {
                 self.message = format!("{} new", b.new_files.len());
-                self.override_import = false;
-
                 self.board = Some(b);
                 self.drag = None;
                 self.group_name.clear();
@@ -77,12 +84,12 @@ impl Editor {
                 if ui.button("Refresh").on_hover_text("F5").clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
                 {
-                    match b.refresh() {
+                    match b.refresh(self.prefs.initial) {
                         Ok(()) => {
                             self.message = format!("{} new", b.new_files.len());
                             self.cache.clear();
                             if !b.new_files.is_empty() {
-                                let index = if b.project.import_settings.prepend {
+                                let index = if self.prefs.initial.prepend {
                                     0
                                 } else {
                                     b.project.pending().len() - b.new_files.len()
@@ -131,34 +138,18 @@ impl Editor {
     }
 
     fn controls(&mut self, ui: &mut Ui, shortcut: bool) {
-        ui.strong("Import");
-        let current = self
-            .board
-            .as_ref()
-            .filter(|b| b.dir == std::path::Path::new(&self.directory));
-        let editing_open = current.is_some();
-        let mut order = current.map_or(self.prefs.initial, |b| b.project.import_settings);
-        let before = order;
-        sort_controls(ui, &mut order);
-        ui.checkbox(&mut order.prepend, "New first");
-        if !editing_open {
-            self.prefs.initial = order;
-            if order != before {
-                self.override_import = true;
-            }
-            ui.checkbox(&mut self.override_import, "Override saved import")
-                .on_hover_text("Apply to new files on the next open.");
-        }
+        ui.strong("Import").on_hover_text(
+            "Sort new files on Open or Refresh. Use Sort Pending for existing files.",
+        );
+        sort_controls(ui, &mut self.prefs.initial);
+        ui.checkbox(&mut self.prefs.initial.prepend, "New first")
+            .on_hover_text("Import preferences apply only to new files on Open or Refresh");
         if let Some(b) = &mut self.board {
-            if editing_open && before != order {
-                b.project.import_settings = order;
-                b.changed();
-                self.message = "Applies to new files only".into();
-            }
             ui.separator();
             if let Some(order) = preferences::pending_menu(ui) {
                 let result = b.edit(|b| {
                     b.project.sort_pending(&b.dir, order);
+                    b.focus = None;
                     Ok(())
                 });
                 self.message = match result {
@@ -259,9 +250,14 @@ impl eframe::App for Editor {
                     &mut self.prefs,
                     &mut self.cache,
                 );
-                if let Some(src) = actions.clicked {
+                if let Some(index) = actions.group_one {
+                    self.message = match b.group_one(index) {
+                        Ok(()) => "Group created".into(),
+                        Err(e) => e.to_string(),
+                    };
+                } else if let Some(src) = actions.clicked {
                     match b.tile(src) {
-                        Tile::File(_) => self.viewer = Some(viewer::Viewer::new(b, src)),
+                        Tile::File(_) => self.viewer = Some(viewer::Viewer::opened(b, src, ui)),
                         Tile::Folder(g) => {
                             self.group_name = g.name.clone();
                             b.focus = None;
