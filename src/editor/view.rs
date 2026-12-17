@@ -176,9 +176,76 @@ fn grid(width: f32, count: usize) -> (usize, f32) {
     (cols, gap)
 }
 
+// 以内容区为坐标系，框选跨过滚动区域后仍包含已滚出视口的卡片。
+fn enclosed_cards(
+    rect: Rect,
+    pitch: egui::Vec2,
+    cols: usize,
+    count: usize,
+) -> impl Iterator<Item = usize> {
+    let first = (rect.top() / pitch.y).floor() as usize;
+    let last = (rect.bottom() / pitch.y).floor() as usize;
+    let start = (rect.left() / pitch.x).floor() as usize;
+    let end = (rect.right() / pitch.x).floor() as usize;
+    (first..(last + 1).min(count.div_ceil(cols))).flat_map(move |row| {
+        (start..=end.min(cols - 1)).filter_map(move |col| {
+            let index = row * cols + col;
+            let cell = Rect::from_min_size(
+                pos2(col as f32 * pitch.x, row as f32 * pitch.y),
+                vec2(CARD_WIDTH, CARD_HEIGHT),
+            );
+            (index < count && rect.intersects(cell)).then_some(index)
+        })
+    })
+}
+
+// 同一帧内还可能收到移动指针或松开 Ctrl 的事件，按鼠标释放时的状态判定。
+fn primary_release(ui: &Ui) -> Option<(egui::Pos2, egui::Modifiers)> {
+    ui.input(|input| {
+        input.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            } => Some((*pos, *modifiers)),
+            _ => None,
+        })
+    })
+}
+
+fn marquee(ui: &Ui, background: &egui::Response, origin: egui::Pos2) -> Option<Rect> {
+    use egui::PointerButton::Primary;
+    let id = background.id.with("start");
+    let ctx = &background.ctx;
+    if background.drag_started_by(Primary) {
+        let start = ctx.input(|i| i.pointer.press_origin())? - origin.to_vec2();
+        ctx.data_mut(|d| d.insert_temp(id, start));
+    }
+    if !background.dragged_by(Primary) && !background.drag_stopped_by(Primary) {
+        return None;
+    }
+    let start = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(id))?;
+    let pointer = primary_release(ui)
+        .map(|p| p.0)
+        .or_else(|| background.interact_pointer_pos())?;
+    let end = background.rect.clamp(pointer);
+    Some(Rect::from_two_pos(start, end - origin.to_vec2()))
+}
+
+fn checkmark(ui: &Ui, image: Rect) {
+    let center = image.right_bottom() - vec2(8., 8.);
+    let painter = ui.painter();
+    painter.circle_filled(center, 9., ACCENT);
+    painter.circle_stroke(center, 9., (1., Color32::WHITE));
+    let joint = center + vec2(-1., 3.);
+    painter.line_segment([center - vec2(5., 1.), joint], (2., Color32::WHITE));
+    painter.line_segment([joint, center + vec2(5., -4.)], (2., Color32::WHITE));
+}
+
 fn panel(
     ui: &mut Ui,
-    b: &Board,
+    b: &mut Board,
     lane: Lane,
     area: Rect,
     actions: &mut Actions,
@@ -217,22 +284,43 @@ fn panel(
     if active {
         actions.target = Some(Target::Gap(lane, n));
     }
+    // 背景先注册，卡片及滚动条优先响应操作。
+    let bar = child.spacing().scroll;
+    let gutter = (bar.bar_width + 2.).max(bar.allocated_width());
+    let id = child.make_persistent_id((&b.dir, &b.path, lane));
+    let viewport = child.available_rect_before_wrap();
+    let background = child.interact(
+        viewport
+            .with_min_x(area.left())
+            .with_max_x(viewport.right() - gutter),
+        id.with("marquee"),
+        Sense::click_and_drag(),
+    );
+    if background.clicked() || (n == 0 && background.drag_started()) {
+        b.selection.replace(lane, []);
+        ui.ctx().request_repaint();
+    }
     if n == 0 {
         child.label("Drop images here");
         return;
     }
-    // 始终预留滚动条宽度，避免滚动条出现时改变列数。
-    let bar = child.spacing().scroll;
-    let gutter = (bar.bar_width + 2.).max(bar.allocated_width());
     let (cols, gap) = grid(child.available_width() - gutter, n);
-    let id = child.make_persistent_id((&b.dir, &b.path, lane));
     let reveal = match b.focus {
         Some(Source(l, i)) if b.reveal && l == lane => Some(i),
         _ => None,
     };
     scroll::show_rows(&mut child, id, n, cols, reveal, |ui, rows| {
-        if active && let Some(p) = pointer {
-            let viewport = ui.clip_rect();
+        let pitch = vec2(CARD_WIDTH + gap, CARD_HEIGHT + ui.spacing().item_spacing.y);
+        let origin = ui.max_rect().min - vec2(0., rows.start as f32 * pitch.y);
+        let band = marquee(ui, &background, origin);
+        if let Some(rect) = band {
+            b.selection
+                .replace(lane, enclosed_cards(rect, pitch, cols, n));
+            ui.ctx().request_repaint();
+        }
+        if (active || background.dragged_by(egui::PointerButton::Primary))
+            && let Some(p) = pointer
+        {
             let delta = if p.y < viewport.top() + 24. {
                 8.
             } else if p.y > viewport.bottom() - 24. {
@@ -241,7 +329,10 @@ fn panel(
                 0.
             };
             if delta != 0. {
-                ui.scroll_with_delta(vec2(0., delta));
+                ui.scroll_with_delta_animation(
+                    vec2(0., delta),
+                    egui::style::ScrollAnimation::none(),
+                );
                 ui.ctx().request_repaint();
             }
         }
@@ -254,20 +345,47 @@ fn panel(
                         vec2(CARD_WIDTH, CARD_HEIGHT),
                         Sense::click_and_drag(),
                     );
-                    if response.drag_started() {
-                        actions.started = Some(source);
+                    let multiple = b.selection.len() > 1 && b.selection.contains(source);
+                    if response.drag_started_by(egui::PointerButton::Primary) {
+                        if multiple {
+                            actions.error =
+                                Some("Clear the selection to drag a single item.".into());
+                        } else {
+                            actions.started = Some(source);
+                        }
                     }
                     if response.clicked() {
-                        actions.clicked = Some(source);
+                        let modifiers =
+                            primary_release(ui).map_or_else(|| ui.input(|i| i.modifiers), |p| p.1);
+                        let additive = modifiers.command || modifiers.ctrl;
+                        if modifiers.shift || additive {
+                            b.selection.click(source, modifiers.shift, additive);
+                            ui.ctx().request_repaint();
+                        } else {
+                            actions.clicked = Some(source);
+                        }
                     }
+                    let selected = b.selection.contains(source);
                     let mut image = rect.shrink(5.);
                     image.max.y -= 22.;
                     let caption = Rect::from_min_max(
                         pos2(rect.left() + 3., image.bottom()),
                         rect.right_bottom(),
                     );
-                    ui.painter().rect_filled(rect, 6., Color32::WHITE);
+                    let fill = if selected {
+                        Color32::from_rgb(206, 230, 255)
+                    } else {
+                        Color32::WHITE
+                    };
+                    ui.painter().rect_filled(rect, 6., fill);
                     if b.focus == Some(source) {
+                        ui.painter().rect_stroke(
+                            rect,
+                            6.,
+                            (2., Color32::from_rgb(182, 91, 8)),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else if selected {
                         ui.painter()
                             .rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                     }
@@ -288,7 +406,7 @@ fn panel(
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            if lane == Lane::Ordered {
+                            if lane == Lane::Ordered && !multiple {
                                 response.context_menu(|ui| {
                                     if ui.button("Create group").clicked() {
                                         actions.group_one = Some(i);
@@ -316,6 +434,9 @@ fn panel(
                             Color32::from_black_alpha(185),
                         );
                     }
+                    if selected {
+                        checkmark(ui, image);
+                    }
                     if active
                         && let Some(p) = pointer
                         && rect.expand2(ui.spacing().item_spacing * 0.5).contains(p)
@@ -339,6 +460,14 @@ fn panel(
                     }
                 }
             });
+        }
+        if let Some(rect) = band {
+            let painter = ui
+                .painter()
+                .with_clip_rect(viewport.intersect(ui.clip_rect()));
+            let rect = rect.translate(origin.to_vec2());
+            painter.rect_filled(rect, 1., ACCENT.gamma_multiply(0.13));
+            painter.rect_stroke(rect, 1., (1., ACCENT), egui::StrokeKind::Inside);
         }
     });
 }
@@ -437,18 +566,23 @@ pub(super) fn workspace(
     prefs: &mut Preferences,
     cache: &mut Cache,
 ) {
+    let keys = ui.is_enabled()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && drag.is_none();
+    let escape = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let clear = escape && (b.selection.len() > 0 || ui.ctx().dragged_id().is_some());
+    if clear {
+        b.selection.clear();
+        ui.ctx().stop_dragging();
+        ui.ctx().request_repaint();
+    }
     if !b.path.is_empty() {
         ui.horizontal(|ui| {
             let up = ui
                 .button("Up")
                 .on_hover_text("Click to return to the parent. Drop an item here to move it out and stay in this group while it has items.");
-            let mut jump = if up.clicked()
-                || (ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    && ui.is_enabled()
-                    && !ui.ctx().egui_wants_keyboard_input()
-                    && !egui::Popup::is_any_open(ui.ctx())
-                    && drag.is_none())
-            {
+            let mut jump = if up.clicked() || (escape && !clear) {
                 Some(b.path.len() - 1)
             } else {
                 None
@@ -482,7 +616,8 @@ pub(super) fn workspace(
             }
         });
     } else {
-        ui.label("Drag to an edge to insert, to the center to group, or to blank space to append. Click a group to open it.");
+        ui.label("Ctrl-click to toggle, Shift-click for a range, or drag empty space to select. Esc clears the selection.")
+            .on_hover_text("Drag a card to an edge to insert, to the center to group, or to blank space to append.");
     }
     let area = ui.available_rect_before_wrap();
     let mut x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
@@ -519,7 +654,7 @@ pub(super) fn workspace(
             (2., Color32::GRAY),
         );
     }
-    for (lane, rect) in [
+    let panels = [
         (
             Lane::Ordered,
             Rect::from_min_max(area.min, pos2(x - 5., area.bottom())),
@@ -532,7 +667,30 @@ pub(super) fn workspace(
             Lane::Excluded,
             Rect::from_min_max(pos2(x + 5., y + 5.), area.max),
         ),
-    ] {
+    ];
+    if prefs.collapsed && b.selection.lane() == Some(Lane::Excluded) {
+        b.selection.clear();
+    }
+    if keys
+        && ui.ctx().dragged_id().is_none()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A))
+    {
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let visible = |l| l != Lane::Excluded || !prefs.collapsed;
+        let lane = panels
+            .iter()
+            .find(|(lane, rect)| visible(*lane) && pointer.is_some_and(|p| rect.contains(p)))
+            .map(|(lane, _)| *lane)
+            .or(b.selection.lane())
+            .or(b.focus.map(|s| s.0).filter(|l| visible(*l)))
+            .unwrap_or(if b.len(Lane::Ordered) > 0 {
+                Lane::Ordered
+            } else {
+                Lane::Pending
+            });
+        b.selection.replace(lane, 0..b.len(lane));
+    }
+    for (lane, rect) in panels {
         panel(ui, b, lane, rect, actions, drag, prefs, cache);
     }
     b.reveal = false;
@@ -644,4 +802,75 @@ fn divider_uses_grab_position_even_after_overshoot() {
     assert_eq!(frame(305., None), 300.);
     assert_eq!(frame(180., None), 177.);
     assert_eq!(frame(203., Some(false)), 200.);
+}
+
+#[test]
+fn marquee_excludes_blank_gaps_and_keeps_offscreen_rows_and_partial_last_row() {
+    let pitch = vec2(104., 116.);
+    let hits = |a, b| enclosed_cards(Rect::from_two_pos(a, b), pitch, 3, 11).collect::<Vec<_>>();
+    assert_eq!(hits(pos2(101., 20.), pos2(100., 500.)), Vec::<usize>::new());
+    assert_eq!(hits(pos2(105., 115.), pos2(302., 370.)), [4, 5, 7, 8, 10]);
+    assert_eq!(hits(pos2(302., 370.), pos2(105., 115.)), [4, 5, 7, 8, 10]);
+    assert_eq!(
+        hits(pos2(310., 465.), pos2(410., 510.)),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn ordinary_clicks_and_modified_clicks_have_distinct_actions() {
+    use egui::{Context, Event, Modifiers, PointerButton, RawInput};
+    let dir = tempfile::tempdir().unwrap();
+    let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+    for file in ["a.jpg", "b.jpg", "c.jpg"] {
+        std::fs::write(dir.path().join(file), []).unwrap();
+    }
+    b.refresh(Default::default()).unwrap();
+    b.save().unwrap();
+    let ctx = Context::default();
+    let mut prefs = Preferences::default();
+    let mut cache = Cache::default();
+    let mut render = |b: &mut Board, events| {
+        let mut actions = Actions::default();
+        let _ = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                panel(
+                    ui,
+                    b,
+                    Lane::Pending,
+                    Rect::from_min_size(pos2(0., 0.), vec2(400., 300.)),
+                    &mut actions,
+                    None,
+                    &mut prefs,
+                    &mut cache,
+                );
+            },
+        );
+        actions.clicked
+    };
+    render(&mut b, vec![]);
+    let mut click = |b: &mut Board, x, modifiers| {
+        let pos = pos2(x, 70.);
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        render(b, vec![Event::PointerMoved(pos), button(true)]);
+        render(b, vec![button(false)])
+    };
+    assert!(click(&mut b, 48., Modifiers::CTRL).is_none());
+    assert!(click(&mut b, 166., Modifiers::SHIFT).is_none());
+    assert_eq!(b.selection.len(), 2);
+    assert!(click(&mut b, 48., Modifiers::NONE) == Some(Source(Lane::Pending, 0)));
+    assert!(click(&mut b, 266., Modifiers::NONE) == Some(Source(Lane::Pending, 2)));
+    assert_eq!(b.selection.len(), 2);
+    assert!(click(&mut b, 355., Modifiers::NONE).is_none());
+    assert_eq!(b.selection.len(), 0);
+    assert!(!b.dirty && b.deadline.is_none() && !b.can_step(false));
 }

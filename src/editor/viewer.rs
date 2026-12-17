@@ -137,6 +137,7 @@ impl Viewer {
         let index = match exit {
             Exit::Return => page.owner(),
             Exit::Locate => {
+                b.selection.clear();
                 b.path.extend_from_slice(&page.path);
                 page.index
             }
@@ -375,10 +376,14 @@ mod tests {
         );
         viewer.at = 2;
         assert_eq!(viewer.pages[2].group, "Ordered / outer / inner");
+        b.selection.replace(Lane::Ordered, [0]);
         viewer.finish(&mut b, Exit::Return);
+        assert!(b.selection.contains(Source(Lane::Ordered, 0)));
+        assert!(!b.selection.contains(Source(Lane::Ordered, 1)));
         assert!(b.path.is_empty());
         assert!(b.focus == Some(Source(Lane::Ordered, 1)));
         viewer.finish(&mut b, Exit::Locate);
+        assert_eq!(b.selection.len(), 0);
         assert_eq!(b.path, [1, 0]);
         assert!(b.focus == Some(Source(Lane::Ordered, 1)) && b.reveal);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("c.jpg")));

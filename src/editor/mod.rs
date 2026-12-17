@@ -5,6 +5,7 @@ mod export;
 mod fonts;
 mod preferences;
 mod scroll;
+mod selection;
 mod view;
 mod viewer;
 use crate::dir::{InputState, RectHintInput};
@@ -137,6 +138,13 @@ impl Editor {
                     missing = missing.color(egui::Color32::DARK_RED);
                 }
                 ui.label(missing);
+                if b.selection.len() > 0 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(25, 96, 163),
+                        format!("{} selected", b.selection.len()),
+                    )
+                    .on_hover_text("Esc or click empty space to clear the selection.");
+                }
             }
             if !self.message.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(&self.message).strong()).truncate())
@@ -161,6 +169,9 @@ impl Editor {
             if let Some(order) = preferences::pending_menu(ui) {
                 let result = b.edit(|b| {
                     b.project.sort_pending(&b.dir, order);
+                    if b.selection.lane() == Some(Lane::Pending) {
+                        b.selection.clear();
+                    }
                     b.focus = None;
                     Ok(())
                 });
@@ -275,6 +286,7 @@ impl eframe::App for Editor {
                         Tile::Folder(g) => {
                             self.group_name = g.name.clone();
                             b.focus = None;
+                            b.selection.clear();
                             b.path.push(src.1);
                         }
                     }
@@ -303,6 +315,7 @@ impl eframe::App for Editor {
                     self.message = err;
                 }
                 if actions.navigate {
+                    b.selection.clear();
                     self.drag = None;
                     self.group_name = b.group_name().to_owned();
                 }

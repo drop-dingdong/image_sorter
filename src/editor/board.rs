@@ -1,3 +1,4 @@
+use super::selection::Selection;
 use crate::project::{Error, Group, ImportSettings, Item, Panel, Project, storage};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -11,12 +12,14 @@ struct Snapshot {
 }
 
 struct Location {
+    selection: Selection,
     path: Vec<usize>,
     focus: Option<Source>,
 }
 
 impl Location {
     fn prepend(&mut self, count: usize) {
+        self.selection.prepend_pending(count);
         if let Some(Source(Lane::Pending, i)) = &mut self.focus {
             *i += count;
         }
@@ -63,6 +66,7 @@ pub struct Board {
     pub dirty: bool,
     pub new_files: HashSet<String>,
     pub focus: Option<Source>,
+    pub selection: Selection,
     pub reveal: bool,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
@@ -91,6 +95,7 @@ impl Board {
             dir,
             project,
             path: vec![],
+            selection: Selection::default(),
             missing: changes.missing.into_iter().collect(),
             dirty,
             new_files: changes.added.into_iter().collect(),
@@ -118,6 +123,7 @@ impl Board {
                 }
             }
             let first = if order.prepend {
+                self.selection.prepend_pending(changes.added.len());
                 0
             } else {
                 self.project.pending().len() - self.new_files.len()
@@ -147,6 +153,7 @@ impl Board {
 
     fn location(&self) -> Location {
         Location {
+            selection: self.selection.clone(),
             path: self.path.clone(),
             focus: self.focus,
         }
@@ -193,6 +200,7 @@ impl Board {
         let location = if redo { &target.after } else { &target.before };
         self.path.clone_from(&location.path);
         self.focus = location.focus;
+        self.selection.clone_from(&location.selection);
         self.reveal = self.focus.is_some();
         target.project.export_pattern = self.project.export_pattern.clone();
         std::mem::swap(&mut self.project, &mut target.project);
@@ -209,6 +217,7 @@ impl Board {
             let (&i, parent) = b.path.split_last().ok_or(Error::Position)?;
             b.project.ungroup(parent, i)?;
             b.path.pop();
+            b.selection.clear();
             b.focus = Some(Source(Lane::Ordered, i));
             b.reveal = true;
             Ok(())
@@ -233,6 +242,7 @@ impl Board {
     pub fn group_one(&mut self, i: usize) -> Result<(), Error> {
         self.edit(|b| {
             b.project.group(&b.path, i..i + 1, b.next_group_name())?;
+            b.selection.clear();
             b.focus = Some(Source(Lane::Ordered, i));
             Ok(())
         })
@@ -343,6 +353,7 @@ impl Board {
                 }
             }
         }
+        self.selection.clear();
         self.focus = focus;
         self.reveal = focus.is_some();
         Ok(())
@@ -476,6 +487,31 @@ mod tests {
             ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
         );
         assert!(!dir.path().join(crate::project::RECORD).exists());
+    }
+
+    #[test]
+    fn selection_survives_prepend_and_undo_without_marking_project_dirty() {
+        let (dir, mut b) = fixture();
+        b.save().unwrap();
+        b.selection.replace(Pending, [0, 2]);
+        assert!(!b.dirty && b.deadline.is_none() && !b.can_step(false));
+        b.place(Source(Pending, 1), Gap(Ordered, 0)).unwrap();
+        b.step(false);
+        assert!(b.selection.contains(Source(Pending, 2)));
+        std::fs::write(dir.path().join("e.jpg"), []).unwrap();
+        b.refresh(ImportSettings {
+            prepend: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(b.selection.len(), 2);
+        assert!(b.selection.contains(Source(Pending, 1)));
+        assert!(b.selection.contains(Source(Pending, 3)));
+        b.step(true);
+        assert_eq!(b.selection.len(), 0);
+        b.step(false);
+        assert!(b.selection.contains(Source(Pending, 3)));
+        assert!(matches!(b.tile(Source(Pending, 3)), Tile::File("c.jpg")));
     }
 
     #[test]
