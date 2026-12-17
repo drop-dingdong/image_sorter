@@ -239,11 +239,14 @@ impl Board {
             .unwrap()
     }
 
-    pub fn group_one(&mut self, i: usize) -> Result<(), Error> {
+    pub fn group_at(&mut self, i: usize) -> Result<(), Error> {
         self.edit(|b| {
-            b.project.group(&b.path, i..i + 1, b.next_group_name())?;
-            b.selection.clear();
-            b.focus = Some(Source(Lane::Ordered, i));
+            let indices = b.selection.items_for(Source(Lane::Ordered, i));
+            b.project
+                .group_items(&b.path, &indices, b.next_group_name())?;
+            b.selection.replace(Lane::Ordered, [indices[0]]);
+            b.focus = Some(Source(Lane::Ordered, indices[0]));
+            b.reveal = true;
             Ok(())
         })
     }
@@ -298,62 +301,91 @@ impl Board {
         depth
     }
 
-    fn apply_move(&mut self, Source(lane, i): Source, target: Target) -> Result<(), Error> {
+    fn apply_move(&mut self, source: Source, target: Target) -> Result<(), Error> {
+        let Source(lane, _) = source;
+        let selected = self.selection.contains(source);
+        let indices = self.selection.items_for(source);
+        let count = indices.len();
         let empties_group =
-            lane == Lane::Ordered && !self.path.is_empty() && self.current().len() == 1;
-        let mut focus = None;
+            lane == Lane::Ordered && !self.path.is_empty() && count == self.current().len();
         let from = lane.panel(&self.path);
-        let ordered = Panel::Ordered(&self.path);
+        let mut focus = None;
+        let mut selection = Selection::default();
+
+        // 拖到选中项（包括拖动源）按该占位收拢，不能把选中项同时当作成组目标。
+        let target = match target {
+            Target::Center(j) if lane == Lane::Ordered && indices.binary_search(&j).is_ok() => {
+                Target::Gap(lane, j)
+            }
+            other => other,
+        };
         match target {
             Target::Gap(to, slot) => {
-                let at = slot - usize::from(lane == to && i < slot);
-                if lane == to && i == at {
-                    return Ok(());
+                let mut at = slot;
+                if lane == to {
+                    at -= indices.partition_point(|&i| i < slot);
+                    if at == indices[0] && indices[count - 1] == at + count - 1 {
+                        return Ok(());
+                    }
                 }
                 let fallback =
                     (empties_group && to != Lane::Ordered).then(|| self.surviving_parent_depth());
-                self.project.move_item(from, i, to.panel(&self.path), at)?;
+                self.project
+                    .move_items(from, &indices, to.panel(&self.path), at)?;
                 if let Some(depth) = fallback {
                     self.path.truncate(depth);
                 }
+                if selected {
+                    selection.replace(to, at..at + count);
+                }
             }
             Target::Center(j) => {
-                if lane == Lane::Ordered && i == j {
-                    return Ok(());
-                }
-                match &self.current()[j] {
+                let at = if lane == Lane::Ordered {
+                    j - indices.partition_point(|&i| i < j)
+                } else {
+                    j
+                };
+                match self.current().get(j).ok_or(Error::Position)? {
                     Item::Group(g) => {
                         let mut child = self.path.clone();
                         child.push(j);
-                        self.project.move_item(
+                        self.project.move_items(
                             from,
-                            i,
+                            &indices,
                             Panel::Ordered(&child),
                             g.children.len(),
                         )?;
                     }
                     Item::Image { .. } => {
-                        // 将拖入项排到目标之后。只有合并成功时才提交这两步编辑。
-                        let mut next = self.project.clone();
-                        let first = j - usize::from(lane == Lane::Ordered && i < j);
-                        next.move_item(from, i, ordered, first + 1)?;
-                        next.group(&self.path, first..first + 2, self.next_group_name())?;
-                        self.project = next;
+                        self.project.group_with_image(
+                            from,
+                            &indices,
+                            &self.path,
+                            at,
+                            self.next_group_name(),
+                        )?;
+                        if selected {
+                            selection.replace(Lane::Ordered, [at]);
+                        }
                     }
                 }
+                focus = Some(Source(Lane::Ordered, at));
             }
             Target::Parent => {
                 let (&group, parent) = self.path.split_last().ok_or(Error::Position)?;
                 self.project
-                    .move_item(from, i, Panel::Ordered(parent), group + 1)?;
-                // 拖到 Up 后留在原组，只有空组消失时才跟随项目返回上层。
+                    .move_items(from, &indices, Panel::Ordered(parent), group + 1)?;
+                // 空组删除后，刚移出的项目从该组原来的位置开始。
                 if empties_group {
                     focus = Some(Source(Lane::Ordered, group));
                     self.path.pop();
+                    if selected {
+                        selection.replace(Lane::Ordered, group..group + count);
+                    }
                 }
             }
         }
-        self.selection.clear();
+        self.selection = selection;
         self.focus = focus;
         self.reveal = focus.is_some();
         Ok(())
@@ -390,11 +422,169 @@ mod tests {
         (dir, board)
     }
 
+    fn ordered_fixture() -> (tempfile::TempDir, Board) {
+        let (dir, mut b) = fixture();
+        b.project
+            .move_items(Panel::Pending, &[0, 1, 2, 3], Panel::Ordered(&[]), 0)
+            .unwrap();
+        b.save().unwrap();
+        b.selection.click(Source(Ordered, 3), false, true);
+        b.selection.click(Source(Ordered, 1), false, true);
+        b.focus = Some(Source(Ordered, 2));
+        (dir, b)
+    }
+
+    fn names(items: &[Item]) -> Vec<&str> {
+        items
+            .iter()
+            .map(|item| match item {
+                Item::Image { file } => file.as_str(),
+                Item::Group(g) => g.name.as_str(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drag_preserves_display_order_and_gathers_at_either_selected_slot() {
+        for (target, first, expected) in [
+            (Gap(Ordered, 0), 0, ["b.jpg", "d.jpg", "a.jpg", "c.jpg"]),
+            (Gap(Ordered, 1), 1, ["a.jpg", "b.jpg", "d.jpg", "c.jpg"]),
+            (Center(1), 1, ["a.jpg", "b.jpg", "d.jpg", "c.jpg"]),
+            (Center(3), 2, ["a.jpg", "c.jpg", "b.jpg", "d.jpg"]),
+        ] {
+            let (_dir, mut b) = ordered_fixture();
+            b.place(Source(Ordered, 3), target).unwrap();
+            assert_eq!(names(b.current()), expected);
+            assert_eq!(
+                b.selection.items_for(Source(Ordered, first)),
+                [first, first + 1]
+            );
+            b.place(Source(Ordered, first), Gap(Ordered, first + 2))
+                .unwrap();
+            assert_eq!(b.undo.len(), 1);
+            b.selection.clear();
+            b.step(false);
+            assert!(!b.dirty && b.focus == Some(Source(Ordered, 2)));
+            assert_eq!(b.selection.items_for(Source(Ordered, 3)), [1, 3]);
+            b.selection.click(Source(Ordered, 2), true, false);
+            assert_eq!(b.selection.items_for(Source(Ordered, 2)), [1, 2]);
+            b.step(true);
+            assert_eq!(names(b.current()), expected);
+            assert_eq!(
+                b.selection.items_for(Source(Ordered, first)),
+                [first, first + 1]
+            );
+        }
+    }
+
+    #[test]
+    fn batch_grouping_obeys_drop_target_and_context_menu() {
+        let (_dir, mut b) = ordered_fixture();
+        b.place(Source(Ordered, 3), Center(0)).unwrap();
+        let [Item::Group(g), Item::Image { file }] = b.current() else {
+            panic!()
+        };
+        assert_eq!(file, "c.jpg");
+        assert_eq!(names(&g.children), ["a.jpg", "b.jpg", "d.jpg"]);
+        assert!(b.selection.contains(Source(Ordered, 0)));
+        b.step(false);
+        b.group_at(3).unwrap();
+        assert_eq!(names(b.current()), ["a.jpg", "Group_1", "c.jpg"]);
+        let Item::Group(g) = &b.current()[1] else {
+            panic!()
+        };
+        assert_eq!(names(&g.children), ["b.jpg", "d.jpg"]);
+        assert!(b.selection.contains(Source(Ordered, 1)));
+        assert!(!b.can_step(true));
+        b.selection.click(Source(Ordered, 0), false, true);
+        b.group_at(1).unwrap();
+        let Item::Group(g) = &b.current()[0] else {
+            panic!()
+        };
+        assert_eq!(names(&g.children), ["a.jpg", "Group_1"]);
+    }
+
+    #[test]
+    fn batch_append_targets_group_even_when_its_index_shifts() {
+        let (_dir, mut b) = ordered_fixture();
+        b.project.group(&[], 2..3, "target".into()).unwrap();
+        b.place(Source(Ordered, 3), Center(2)).unwrap();
+        let Item::Group(g) = &b.current()[1] else {
+            panic!()
+        };
+        assert_eq!(names(&g.children), ["c.jpg", "b.jpg", "d.jpg"]);
+        assert!(b.focus == Some(Source(Ordered, 1)));
+        assert_eq!(b.selection.len(), 0);
+    }
+
+    #[test]
+    fn batch_exclusion_and_prepend_refresh_preserve_both_history_endpoints() {
+        let (dir, mut b) = fixture();
+        b.selection.replace(Pending, [1, 3]);
+        b.place(Source(Pending, 3), Gap(Excluded, 0)).unwrap();
+        assert_eq!(b.project.excluded(), ["b.jpg", "d.jpg"]);
+        assert_eq!(b.project.pending(), ["a.jpg", "c.jpg"]);
+        std::fs::write(dir.path().join("e.jpg"), []).unwrap();
+        b.refresh(ImportSettings {
+            prepend: true,
+            ..Default::default()
+        })
+        .unwrap();
+        b.step(false);
+        assert_eq!(b.selection.items_for(Source(Pending, 2)), [2, 4]);
+        assert_eq!(
+            b.project.pending(),
+            ["e.jpg", "a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+        );
+        b.step(true);
+        assert_eq!(b.selection.items_for(Source(Excluded, 0)), [0, 1]);
+        b.place(Source(Excluded, 1), Gap(Ordered, 0)).unwrap();
+        assert_eq!(names(b.current()), ["b.jpg", "d.jpg"]);
+        b.selection.replace(Pending, [0, 2]);
+        b.place(Source(Pending, 0), Center(1)).unwrap();
+        let Item::Group(g) = &b.current()[1] else {
+            panic!()
+        };
+        assert_eq!(names(&g.children), ["d.jpg", "e.jpg", "c.jpg"]);
+    }
+
+    #[test]
+    fn mixed_selection_never_partially_leaves_ordered() {
+        let (_dir, mut b) = ordered_fixture();
+        b.project.group(&[], 3..4, "group".into()).unwrap();
+        b.save().unwrap();
+        for lane in [Pending, Excluded] {
+            assert!(b.place(Source(Ordered, 1), Gap(lane, 0)).is_err());
+            assert_eq!(b.project, b.baseline);
+            assert_eq!(b.selection.items_for(Source(Ordered, 1)), [1, 3]);
+            assert!(!b.dirty && !b.can_step(false));
+        }
+    }
+
+    #[test]
+    fn up_moves_batches_after_the_group_and_only_leaves_when_empty() {
+        let (_dir, mut b) = ordered_fixture();
+        b.project.group(&[], 0..4, "outer".into()).unwrap();
+        b.path.push(0);
+        b.place(Source(Ordered, 3), Parent).unwrap();
+        assert_eq!(names(b.current()), ["a.jpg", "c.jpg"]);
+        assert_eq!(names(b.project.ordered()), ["outer", "b.jpg", "d.jpg"]);
+        b.selection.replace(Ordered, [0, 1]);
+        b.place(Source(Ordered, 0), Parent).unwrap();
+        assert!(b.path.is_empty());
+        assert_eq!(names(b.current()), ["a.jpg", "c.jpg", "b.jpg", "d.jpg"]);
+        assert_eq!(b.selection.items_for(Source(Ordered, 0)), [0, 1]);
+        b.step(false);
+        assert_eq!(b.path, [0]);
+        b.step(false);
+        assert_eq!(b.selection.items_for(Source(Ordered, 1)), [1, 3]);
+    }
+
     #[test]
     fn ungroup_history_retains_both_locations_despite_navigation() {
         let (_dir, mut b) = fixture();
         b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
-        b.group_one(0).unwrap();
+        b.group_at(0).unwrap();
         b.path.push(0);
         b.place(Source(Pending, 0), Gap(Ordered, 1)).unwrap();
         b.place(Source(Pending, 0), Center(1)).unwrap();
@@ -433,8 +623,8 @@ mod tests {
         b.place(Source(Ordered, 0), Center(0)).unwrap();
         assert_eq!(b.undo.len(), steps);
         assert!(!b.dirty);
-        b.group_one(0).unwrap();
-        b.group_one(1).unwrap();
+        b.group_at(0).unwrap();
+        b.group_at(1).unwrap();
         for i in 0..2 {
             b.path = vec![i];
             assert_eq!(b.group_name(), format!("Group_{}", i + 1));
@@ -520,7 +710,7 @@ mod tests {
         b.place(Source(Pending, 0), Gap(Excluded, 0)).unwrap();
         b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
         b.focus = Some(Source(Pending, 1));
-        b.group_one(0).unwrap();
+        b.group_at(0).unwrap();
         b.step(false);
         for name in ["x2.jpg", "x10.jpg"] {
             std::fs::write(dir.path().join(name), []).unwrap();
@@ -573,7 +763,7 @@ mod tests {
         let (_dir, mut b) = fixture();
         b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
         b.place(Source(Pending, 0), Center(0)).unwrap();
-        b.group_one(0).unwrap();
+        b.group_at(0).unwrap();
         b.path = vec![0, 0];
         b.place(Source(Ordered, 0), Parent).unwrap();
         assert_eq!(b.path, [0, 0]);
@@ -595,12 +785,12 @@ mod tests {
         for lane in [Pending, Excluded] {
             let (_dir, mut b) = fixture();
             b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
-            b.group_one(0).unwrap();
+            b.group_at(0).unwrap();
             b.path.push(0);
-            b.group_one(0).unwrap();
-            b.group_one(0).unwrap();
+            b.group_at(0).unwrap();
+            b.group_at(0).unwrap();
             b.place(Source(Pending, 0), Gap(Ordered, 1)).unwrap();
-            b.group_one(1).unwrap();
+            b.group_at(1).unwrap();
             b.path.extend([0, 0]);
             b.place(Source(Ordered, 0), Gap(lane, 0)).unwrap();
             assert_eq!(b.path, [0]);

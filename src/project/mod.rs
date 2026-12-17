@@ -171,31 +171,51 @@ impl Project {
         Ok(())
     }
 
-    fn take(&mut self, from: Panel, index: usize) -> Result<Item> {
-        let list = match from {
+    // 每个来源列表只遍历一次，避免逐项 remove 引起的反复搬移及下标漂移。
+    fn take_items(&mut self, from: Panel, indices: &[usize]) -> Result<Vec<Item>> {
+        fn extract<T>(list: &mut Vec<T>, indices: &[usize]) -> Result<Vec<T>> {
+            if indices.is_empty()
+                || indices[indices.len() - 1] >= list.len()
+                || indices.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err(Error::Position);
+            }
+            let mut selected = indices.iter().copied().peekable();
+            let mut i = 0;
+            Ok(list
+                .extract_if(.., |_| {
+                    let take = selected.next_if_eq(&i).is_some();
+                    i += 1;
+                    take
+                })
+                .collect())
+        }
+        let files = match from {
+            Panel::Ordered(path) => return extract(children(&mut self.ordered, path)?, indices),
             Panel::Pending => &mut self.pending,
             Panel::Excluded => &mut self.excluded,
-            Panel::Ordered(path) => {
-                let items = children(&mut self.ordered, path)?;
-                if index >= items.len() {
-                    return Err(Error::Position);
-                }
-                return Ok(items.remove(index));
-            }
         };
-        if index >= list.len() {
-            return Err(Error::Position);
-        }
-        Ok(Item::Image {
-            file: list.remove(index),
-        })
+        Ok(extract(files, indices)?
+            .into_iter()
+            .map(|file| Item::Image { file })
+            .collect())
     }
 
-    /// 两条组路径均按移动前的树指定。目标下标为移除源项后的插入位置，
-    /// 允许等于列表长度。仅已排序区支持整组移动，空组在操作结束时清理。
+    /// 两条组路径均按移动前的树指定。目标下标为移除源项后的插入位置。
     pub fn move_item(&mut self, from: Panel, index: usize, to: Panel, at: usize) -> Result<()> {
+        self.move_items(from, &[index], to, at)
+    }
+
+    /// 按来源列表的顺序整体移动，indices 必须严格递增。非法目标会取消整次操作。
+    pub fn move_items(
+        &mut self,
+        from: Panel,
+        indices: &[usize],
+        to: Panel,
+        at: usize,
+    ) -> Result<()> {
         self.edit(|p| {
-            let item = p.take(from, index)?;
+            let moved = p.take_items(from, indices)?;
             let list = match to {
                 Panel::Ordered(path) => {
                     let mut path = path.to_vec();
@@ -203,29 +223,78 @@ impl Project {
                         && path.starts_with(parent)
                         && let Some(branch) = path.get_mut(parent.len())
                     {
-                        match (*branch).cmp(&index) {
-                            std::cmp::Ordering::Equal => return Err(Error::Position),
-                            std::cmp::Ordering::Greater => *branch -= 1,
-                            _ => {}
+                        // 目标不能是被移动的组或其后代。
+                        match indices.binary_search(branch) {
+                            Ok(_) => return Err(Error::Position),
+                            Err(before) => *branch -= before,
                         }
                     }
                     let target = children(&mut p.ordered, &path)?;
                     if at > target.len() {
                         return Err(Error::Position);
                     }
-                    target.insert(at, item);
+                    target.splice(at..at, moved);
                     return Ok(());
                 }
                 Panel::Pending => &mut p.pending,
                 Panel::Excluded => &mut p.excluded,
             };
-            let Item::Image { file } = item else {
-                return Err(Error::Position);
-            };
             if at > list.len() {
                 return Err(Error::Position);
             }
-            list.insert(at, file);
+            let files = moved
+                .into_iter()
+                .map(|item| match item {
+                    Item::Image { file } => Ok(file),
+                    Item::Group(_) => Err(Error::Position),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            list.splice(at..at, files);
+            Ok(())
+        })
+    }
+
+    /// 将同一层中不连续的项目放入一个组，新组占用首个被选项目的位置。
+    pub fn group_items(&mut self, parent: &[usize], indices: &[usize], name: String) -> Result<()> {
+        self.edit(|p| {
+            let items = p.take_items(Panel::Ordered(parent), indices)?;
+            children(&mut p.ordered, parent)?.insert(
+                indices[0],
+                Item::Group(Group {
+                    name,
+                    children: items,
+                }),
+            );
+            Ok(())
+        })
+    }
+
+    /// 将同层或其他面板的项目拖到某张图片上。目标图片排在组内第一位。
+    pub(crate) fn group_with_image(
+        &mut self,
+        from: Panel,
+        indices: &[usize],
+        parent: &[usize],
+        at: usize,
+        name: String,
+    ) -> Result<()> {
+        self.edit(|p| {
+            if matches!(from, Panel::Ordered(path) if path != parent) {
+                return Err(Error::Position);
+            }
+            let mut moved = p.take_items(from, indices)?;
+            let target = children(&mut p.ordered, parent)?;
+            if !matches!(target.get(at), Some(Item::Image { .. })) {
+                return Err(Error::Position);
+            }
+            moved.insert(0, target.remove(at));
+            target.insert(
+                at,
+                Item::Group(Group {
+                    name,
+                    children: moved,
+                }),
+            );
             Ok(())
         })
     }
@@ -246,10 +315,14 @@ impl Project {
 
     pub fn ungroup(&mut self, parent: &[usize], index: usize) -> Result<()> {
         self.edit(|p| {
-            let Item::Group(group) = p.take(Panel::Ordered(parent), index)? else {
+            let items = children(&mut p.ordered, parent)?;
+            if index >= items.len() {
+                return Err(Error::Position);
+            }
+            let Item::Group(group) = items.remove(index) else {
                 return Err(Error::Position);
             };
-            children(&mut p.ordered, parent)?.splice(index..index, group.children);
+            items.splice(index..index, group.children);
             Ok(())
         })
     }

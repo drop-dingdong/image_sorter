@@ -22,6 +22,15 @@ impl Selection {
         self.lane == Some(lane) && self.indices.contains(&index)
     }
 
+    /// 从未选中卡片开始拖动或打开菜单时，仅操作该卡片。
+    pub fn items_for(&self, source: Source) -> Vec<usize> {
+        if self.contains(source) {
+            self.indices.iter().copied().collect()
+        } else {
+            vec![source.1]
+        }
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

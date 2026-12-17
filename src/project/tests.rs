@@ -233,3 +233,26 @@ fn timestamps_have_deterministic_ties_and_missing_last() {
     }
     assert_eq!(p.pending(), ["x2.jpg", "x10.jpg", "a.png", "missing.png"]);
 }
+
+#[test]
+fn invalid_batches_and_recursive_moves_leave_the_tree_intact() {
+    let mut p = sample();
+    p.group(&[], 2..3, "target".into()).unwrap();
+    let original = p.clone();
+    for indices in [&[][..], &[1, 1], &[3, 1], &[1, 4]] {
+        assert!(p.move_items(Ordered(&[]), indices, Excluded, 0).is_err());
+        assert!(p.group_items(&[], indices, "new".into()).is_err());
+        assert_eq!(p, original);
+    }
+    assert!(
+        p.move_items(Ordered(&[]), &[0, 2], Ordered(&[2]), 0)
+            .is_err()
+    );
+    assert_eq!(p, original);
+    p.move_items(Ordered(&[]), &[0, 1], Ordered(&[2]), 1)
+        .unwrap();
+    let Item::Group(g) = &p.ordered()[0] else {
+        panic!()
+    };
+    assert_eq!(g.children, [image("c.png"), image("a.png"), image("b.png")]);
+}

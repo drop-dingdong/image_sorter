@@ -7,12 +7,40 @@ use super::{
 use crate::project::{Group, Item};
 use egui::{Align2, Color32, FontId, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    pub source: Source,
+    count: usize,
+    has_group: bool,
+}
+
+impl Drag {
+    fn new(board: &Board, source: Source) -> Self {
+        let indices = board.selection.items_for(source);
+        let has_group = source.0 == Lane::Ordered
+            && indices
+                .iter()
+                .any(|&i| matches!(board.current()[i], Item::Group(_)));
+        Self {
+            source,
+            count: indices.len(),
+            has_group,
+        }
+    }
+
+    fn accepts(self, lane: Lane) -> bool {
+        lane == Lane::Ordered || !self.has_group
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Actions {
-    pub started: Option<Source>,
+    pub started: Option<Drag>,
+    pub blocked: bool,
+    gather: bool,
     pub target: Option<Target>,
     pub clicked: Option<Source>,
-    pub group_one: Option<usize>,
+    pub group_at: Option<usize>,
     pub navigate: bool,
     pub error: Option<String>,
 }
@@ -249,7 +277,7 @@ fn panel(
     lane: Lane,
     area: Rect,
     actions: &mut Actions,
-    drag: Option<Source>,
+    drag: Option<Drag>,
     prefs: &mut Preferences,
     cache: &mut Cache,
 ) {
@@ -260,12 +288,19 @@ fn panel(
         Lane::Excluded => "Excluded",
     };
     let n = b.len(lane);
-    let pointer = ui.input(|i| i.pointer.interact_pos());
-    let active = drag.is_some() && pointer.is_some_and(|p| area.contains(p));
+    let pointer = primary_release(ui)
+        .map(|p| p.0)
+        .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+    let over = drag.is_some() && pointer.is_some_and(|p| area.contains(p));
+    let blocked = over && drag.is_some_and(|d| !d.accepts(lane));
+    let active = over && !blocked;
+    actions.blocked |= blocked;
     ui.painter().rect_filled(
         area,
         8.,
-        if active {
+        if blocked {
+            Color32::from_rgb(250, 222, 222)
+        } else if active {
             Color32::from_rgb(214, 232, 250)
         } else {
             Color32::from_gray(232)
@@ -345,14 +380,8 @@ fn panel(
                         vec2(CARD_WIDTH, CARD_HEIGHT),
                         Sense::click_and_drag(),
                     );
-                    let multiple = b.selection.len() > 1 && b.selection.contains(source);
                     if response.drag_started_by(egui::PointerButton::Primary) {
-                        if multiple {
-                            actions.error =
-                                Some("Clear the selection to drag a single item.".into());
-                        } else {
-                            actions.started = Some(source);
-                        }
+                        actions.started = Some(Drag::new(b, source));
                     }
                     if response.clicked() {
                         let modifiers =
@@ -389,6 +418,15 @@ fn panel(
                         ui.painter()
                             .rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                     }
+                    if lane == Lane::Ordered && drag.is_none() {
+                        response.context_menu(|ui| {
+                            let count = if selected { b.selection.len() } else { 1 };
+                            if ui.button(format!("Create group ({count})")).clicked() {
+                                actions.group_at = Some(i);
+                                ui.close();
+                            }
+                        });
+                    }
                     match b.tile(source) {
                         Tile::File(file) => {
                             if !prefs.names {
@@ -405,14 +443,6 @@ fn panel(
                             }
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
-                            }
-                            if lane == Lane::Ordered && !multiple {
-                                response.context_menu(|ui| {
-                                    if ui.button("Create group").clicked() {
-                                        actions.group_one = Some(i);
-                                        ui.close();
-                                    }
-                                });
                             }
                             response.on_hover_text(file);
                         }
@@ -437,12 +467,30 @@ fn panel(
                     if selected {
                         checkmark(ui, image);
                     }
+                    let placeholder = selected && drag.is_some_and(|d| d.count > 1);
+                    if placeholder {
+                        ui.painter()
+                            .rect_filled(rect, 6., Color32::from_white_alpha(175));
+                        ui.painter()
+                            .rect_stroke(rect, 6., (1., ACCENT), egui::StrokeKind::Inside);
+                    }
                     if active
                         && let Some(p) = pointer
                         && rect.expand2(ui.spacing().item_spacing * 0.5).contains(p)
                         && ui.clip_rect().contains(p)
                     {
-                        if drag == Some(source) {
+                        if placeholder {
+                            actions.target = Some(Target::Gap(lane, i));
+                            actions.gather = true;
+                            ui.painter().rect_stroke(
+                                rect,
+                                6.,
+                                (3., ACCENT),
+                                egui::StrokeKind::Inside,
+                            );
+                            continue;
+                        }
+                        if drag.is_some_and(|d| d.source == source) {
                             actions.target = None;
                             continue;
                         }
@@ -450,7 +498,11 @@ fn panel(
                         if lane == Lane::Ordered && (0.25..0.75).contains(&x) {
                             actions.target = Some(Target::Center(i));
                             ui.painter().rect_filled(image, 5., ACCENT);
-                            title(ui, image, "Group", Color32::WHITE);
+                            let label = match b.tile(source) {
+                                Tile::Folder(_) => "Append",
+                                Tile::File(_) => "Group",
+                            };
+                            title(ui, image, label, Color32::WHITE);
                         } else {
                             let right = x >= 0.5;
                             let line = if right { rect.right() } else { rect.left() };
@@ -562,7 +614,7 @@ pub(super) fn workspace(
     b: &mut Board,
     name: &mut String,
     actions: &mut Actions,
-    drag: Option<Source>,
+    drag: Option<Drag>,
     prefs: &mut Preferences,
     cache: &mut Cache,
 ) {
@@ -587,7 +639,7 @@ pub(super) fn workspace(
             } else {
                 None
             };
-            if drag.is_some() && up.contains_pointer() {
+            if drag.is_some() && (primary_release(ui).map_or_else(|| up.contains_pointer(), |p| up.rect.contains(p.0))) {
                 actions.target = Some(Target::Parent);
             }
             let width = (ui.available_width() - 360.).max(120.);
@@ -617,7 +669,7 @@ pub(super) fn workspace(
         });
     } else {
         ui.label("Ctrl-click to toggle, Shift-click for a range, or drag empty space to select. Esc clears the selection.")
-            .on_hover_text("Drag a card to an edge to insert, to the center to group, or to blank space to append.");
+            .on_hover_text("Drag a selected card to move the selection in display order.\nDrop on a selected card to gather there, or on an unselected Ordered card to group.\nDrop at an edge to insert, or on blank space to append. Esc cancels the drag.");
     }
     let area = ui.available_rect_before_wrap();
     let mut x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
@@ -694,17 +746,46 @@ pub(super) fn workspace(
         panel(ui, b, lane, rect, actions, drag, prefs, cache);
     }
     b.reveal = false;
-    if let Some(src) = drag
+    if let Some(drag) = drag
         && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
     {
-        let rect = Rect::from_min_size(pos + vec2(12., 12.), vec2(98., 28.));
-        ui.painter().rect_filled(rect, 5., ACCENT);
-        let label = if actions.target.is_none() {
-            "Cancel".to_owned()
+        let (text, color) = if actions.blocked {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
+            ("Groups need Ordered".into(), Color32::DARK_RED)
+        } else if actions.target.is_none() {
+            ("Cancel".into(), Color32::DARK_GRAY)
+        } else if actions.gather {
+            (format!("Gather {} here", drag.count), ACCENT)
+        } else if drag.count > 1 {
+            (format!("Move {} items", drag.count), ACCENT)
         } else {
-            format!("Move #{}", src.1 + 1)
+            (format!("Move #{}", drag.source.1 + 1), ACCENT)
         };
-        title(ui, rect, &label, Color32::WHITE);
+        let size = vec2(if actions.blocked { 162. } else { 128. }, 30.);
+        let x = if pos.x + size.x + 12. > ui.max_rect().right() {
+            (pos.x - size.x - 12.).max(ui.max_rect().left())
+        } else {
+            pos.x + 12.
+        };
+        let height = size.y + if drag.count > 1 { 63. } else { 0. };
+        let y = if pos.y + 12. + height > ui.max_rect().bottom() {
+            (pos.y - height - 12.).max(ui.max_rect().top())
+        } else {
+            pos.y + 12.
+        };
+        let rect = Rect::from_min_size(pos2(x, y), size);
+        ui.painter().rect_filled(rect, 5., color);
+        title(ui, rect, &text, Color32::WHITE);
+        if drag.count > 1 {
+            let thumb = Rect::from_min_size(rect.left_bottom() + vec2(0., 3.), vec2(64., 60.));
+            if ui.max_rect().contains_rect(thumb) {
+                ui.painter().rect_filled(thumb, 4., Color32::WHITE);
+                match b.tile(drag.source) {
+                    Tile::File(file) => picture(ui, b, cache, file, thumb.shrink(2.)),
+                    Tile::Folder(g) => group_cover(ui, b, cache, g, thumb),
+                }
+            }
+        }
     }
 }
 

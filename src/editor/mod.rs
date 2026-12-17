@@ -23,7 +23,7 @@ pub struct Editor {
     message: String,
     confirm: Option<Confirm>,
     export: Option<export::Dialog>,
-    drag: Option<Source>,
+    drag: Option<view::Drag>,
     group_name: String,
     cache: cache::Cache,
     prefs: Preferences,
@@ -262,6 +262,11 @@ impl eframe::App for Editor {
                 }
                 return;
             }
+            if self.drag.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.drag = None;
+                ui.ctx().stop_dragging();
+            }
             self.header(ui);
             ui.separator();
             if let Some(b) = &mut self.board {
@@ -275,8 +280,8 @@ impl eframe::App for Editor {
                     &mut self.prefs,
                     &mut self.cache,
                 );
-                if let Some(index) = actions.group_one {
-                    self.message = match b.group_one(index) {
+                if let Some(index) = actions.group_at {
+                    self.message = match b.group_at(index) {
                         Ok(()) => "Group created".into(),
                         Err(e) => e.to_string(),
                     };
@@ -291,13 +296,15 @@ impl eframe::App for Editor {
                         }
                     }
                 }
-                if let Some(src) = actions.started {
-                    self.drag = Some(src);
+                if let Some(drag) = actions.started {
+                    self.drag = Some(drag);
                 }
-                if ui.input(|i| i.pointer.any_released()) {
-                    if let (Some(from), Some(to)) = (self.drag.take(), actions.target) {
+                if ui.input(|i| i.pointer.primary_released()) {
+                    if actions.blocked {
+                        self.message = "Groups can only move within Ordered. Nothing moved.".into();
+                    } else if let (Some(drag), Some(to)) = (self.drag.take(), actions.target) {
                         let depth = b.path.len();
-                        match b.place(from, to) {
+                        match b.place(drag.source, to) {
                             Ok(()) => {
                                 self.message.clear();
                                 if b.path.len() != depth {
