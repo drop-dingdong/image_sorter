@@ -2,9 +2,10 @@ use super::{
     Board, Lane, Source, Target, Tile,
     cache::{Cache, State},
     preferences::Preferences,
+    scroll::{self, CARD_HEIGHT},
 };
 use crate::project::{Group, Item};
-use egui::{Align2, Color32, FontId, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 #[derive(Default)]
 pub(super) struct Actions {
@@ -220,18 +221,16 @@ fn panel(
         child.label("Drop images here");
         return;
     }
-    let (cols, gap) = grid(child.available_width() - 12., n);
-    let height = 112.;
-    let mut scroll = ScrollArea::vertical().id_salt((&b.dir, &b.path, lane));
-    if b.reveal
-        && let Some(Source(l, i)) = b.focus
-        && l == lane
-    {
-        let y = (i / cols) as f32 * (height + child.spacing().item_spacing.y);
-        scroll =
-            scroll.vertical_scroll_offset((y - (child.available_height() - height) / 2.).max(0.));
-    }
-    scroll.show_rows(&mut child, height, n.div_ceil(cols), |ui, rows| {
+    // 始终预留滚动条宽度，避免滚动条出现时改变列数。
+    let bar = child.spacing().scroll;
+    let gutter = (bar.bar_width + 2.).max(bar.allocated_width());
+    let (cols, gap) = grid(child.available_width() - gutter, n);
+    let id = child.make_persistent_id((&b.dir, &b.path, lane));
+    let reveal = match b.focus {
+        Some(Source(l, i)) if b.reveal && l == lane => Some(i),
+        _ => None,
+    };
+    scroll::show_rows(&mut child, id, n, cols, reveal, |ui, rows| {
         if active && let Some(p) = pointer {
             let viewport = ui.clip_rect();
             let delta = if p.y < viewport.top() + 24. {
@@ -251,8 +250,10 @@ fn panel(
                 ui.spacing_mut().item_spacing.x = gap;
                 for i in row * cols..((row + 1) * cols).min(n) {
                     let source = Source(lane, i);
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click_and_drag());
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(CARD_WIDTH, CARD_HEIGHT),
+                        Sense::click_and_drag(),
+                    );
                     if response.drag_started() {
                         actions.started = Some(source);
                     }
@@ -410,6 +411,23 @@ fn breadcrumbs(ui: &mut Ui, board: &Board, width: f32) -> Option<usize> {
     jump
 }
 
+// 保留按下时指针与分隔线的距离。按下前的移动和拖过边界的距离都不能累加。
+fn dragged_center(divider: &egui::Response) -> Option<egui::Pos2> {
+    if !divider.dragged() && !divider.drag_stopped() {
+        return None;
+    }
+    let pointer = divider.interact_pointer_pos()?;
+    if divider.drag_started() {
+        let start = divider.ctx.input(|i| i.pointer.press_origin())?;
+        let grab = start - divider.rect.center();
+        divider.ctx.data_mut(|d| d.insert_temp(divider.id, grab));
+    }
+    let grab = divider
+        .ctx
+        .data_mut(|d| d.get_temp::<egui::Vec2>(divider.id))?;
+    Some(pointer - grab)
+}
+
 pub(super) fn workspace(
     ui: &mut Ui,
     b: &mut Board,
@@ -467,8 +485,8 @@ pub(super) fn workspace(
         ui.label("Drag to an edge to insert, to the center to group, or to blank space to append. Click a group to open it.");
     }
     let area = ui.available_rect_before_wrap();
-    let x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
-    let y = if prefs.collapsed {
+    let mut x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
+    let mut y = if prefs.collapsed {
         area.bottom() - 48.
     } else {
         area.top() + area.height() * prefs.pending.clamp(0.35, 0.76)
@@ -477,8 +495,9 @@ pub(super) fn workspace(
     let divider = ui
         .interact(bar, ui.id().with("width"), Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    if divider.dragged() {
-        prefs.split = (prefs.split + divider.drag_delta().x / area.width()).clamp(0.45, 0.74);
+    if let Some(center) = dragged_center(&divider) {
+        prefs.split = ((center.x - area.left()) / area.width()).clamp(0.45, 0.74);
+        x = area.left() + area.width() * prefs.split;
     }
     ui.painter().vline(
         x,
@@ -490,9 +509,9 @@ pub(super) fn workspace(
         let divider = ui
             .interact(bar, ui.id().with("height"), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::ResizeVertical);
-        if divider.dragged() {
-            prefs.pending =
-                (prefs.pending + divider.drag_delta().y / area.height()).clamp(0.35, 0.76);
+        if let Some(center) = dragged_center(&divider) {
+            prefs.pending = ((center.y - area.top()) / area.height()).clamp(0.35, 0.76);
+            y = area.top() + area.height() * prefs.pending;
         }
         ui.painter().hline(
             bar.center().x - 18.0..=bar.center().x + 18.,
@@ -591,4 +610,38 @@ fn group_cover_uses_first_three_images_in_nested_order() {
     let mut files = vec![];
     cover_files(&items, &mut files);
     assert_eq!(files, ["a", "b", "c"]);
+}
+
+#[test]
+fn divider_uses_grab_position_even_after_overshoot() {
+    use egui::{Context, Event, PointerButton, RawInput};
+    let ctx = Context::default();
+    let mut center = 200.;
+    let mut frame = |x: f32, pressed: Option<bool>| {
+        let pos = pos2(x, 100.);
+        let mut input = RawInput::default();
+        input.events.push(Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            input.events.push(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run_ui(input, |ui| {
+            let bar = Rect::from_center_size(pos2(center, 100.), vec2(10., 100.));
+            let divider = ui.interact(bar, ui.id().with("width"), Sense::drag());
+            if let Some(p) = dragged_center(&divider) {
+                center = p.x.clamp(100., 300.);
+            }
+        });
+        center
+    };
+    frame(20., None);
+    assert_eq!(frame(203., Some(true)), 200.);
+    assert_eq!(frame(375., None), 300.);
+    assert_eq!(frame(305., None), 300.);
+    assert_eq!(frame(180., None), 177.);
+    assert_eq!(frame(203., Some(false)), 200.);
 }

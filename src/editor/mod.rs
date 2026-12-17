@@ -4,6 +4,7 @@ mod cache;
 mod export;
 mod fonts;
 mod preferences;
+mod scroll;
 mod view;
 mod viewer;
 use crate::dir::{InputState, RectHintInput};
