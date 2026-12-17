@@ -16,14 +16,20 @@ pub(super) struct Drag {
 
 impl Drag {
     fn new(board: &Board, source: Source) -> Self {
-        let indices = board.selection.items_for(source);
-        let has_group = source.0 == Lane::Ordered
-            && indices
-                .iter()
-                .any(|&i| matches!(board.current()[i], Item::Group(_)));
+        let selected = board.selection.contains(source);
+        let count = if selected { board.selection.len() } else { 1 };
+        let has_group = source.0 == Lane::Ordered && {
+            let items = board.current();
+            let is_group = |i: usize| matches!(items[i], Item::Group(_));
+            if selected {
+                board.selection.indices().any(is_group)
+            } else {
+                is_group(source.1)
+            }
+        };
         Self {
             source,
-            count: indices.len(),
+            count,
             has_group,
         }
     }
@@ -40,6 +46,7 @@ pub(super) struct Actions {
     gather: bool,
     pub target: Option<Target>,
     pub clicked: Option<Source>,
+    pub preview_selection: bool,
     pub group_at: Option<usize>,
     pub navigate: bool,
     pub error: Option<String>,
@@ -418,11 +425,17 @@ fn panel(
                         ui.painter()
                             .rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                     }
-                    if lane == Lane::Ordered && drag.is_none() {
+                    if (lane == Lane::Ordered || selected) && drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
-                            if ui.button(format!("Create group ({count})")).clicked() {
+                            if lane == Lane::Ordered
+                                && ui.button(format!("Create group ({count})")).clicked()
+                            {
                                 actions.group_at = Some(i);
+                                ui.close();
+                            }
+                            if selected && ui.button("Preview selection    Space").clicked() {
+                                actions.preview_selection = true;
                                 ui.close();
                             }
                         });
@@ -759,6 +772,16 @@ pub(super) fn workspace(
                 Lane::Pending
             });
         b.selection.replace(lane, 0..b.len(lane));
+    }
+    if keys
+        && !actions.navigate
+        && b.selection.len() > 0
+        && ui.ctx().dragged_id().is_none()
+        && ui.input_mut(|i| {
+            !i.pointer.any_down() && i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        })
+    {
+        actions.preview_selection = true;
     }
     for (lane, rect) in panels {
         panel(ui, b, lane, rect, actions, drag, prefs, cache);

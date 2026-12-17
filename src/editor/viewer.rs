@@ -4,34 +4,47 @@ use super::{
 };
 use crate::project::Item;
 use egui::{Align2, Color32, FontId, Key, Rect, Sense, Ui, Vec2, pos2, vec2};
+use std::sync::Arc;
+
+// 同组图片共享显示路径和导航下标，避免逐张复制长组名。
+struct PageGroup {
+    label: String,
+    path: Vec<usize>,
+}
 
 struct Page {
     file: String,
-    group: String,
-    // 相对于进入预览时的层级，按下标导航，允许不同组使用相同名称。
-    path: Vec<usize>,
+    group: Arc<PageGroup>,
     index: usize,
 }
 
 impl Page {
     fn owner(&self) -> usize {
-        self.path.first().copied().unwrap_or(self.index)
+        self.group.path.first().copied().unwrap_or(self.index)
     }
 }
 
-fn flatten(items: &[Item], parent: &str, path: &mut Vec<usize>, pages: &mut Vec<Page>) {
-    for (index, item) in items.iter().enumerate() {
-        match item {
+fn flatten(
+    items: &[Item],
+    indices: impl Iterator<Item = usize>,
+    parent: &Arc<PageGroup>,
+    pages: &mut Vec<Page>,
+) {
+    for index in indices {
+        match &items[index] {
             Item::Image { file } => pages.push(Page {
                 file: file.clone(),
-                group: parent.into(),
-                path: path.clone(),
+                group: Arc::clone(parent),
                 index,
             }),
             Item::Group(g) => {
+                let mut path = parent.path.clone();
                 path.push(index);
-                flatten(&g.children, &format!("{parent} / {}", g.name), path, pages);
-                path.pop();
+                let child = Arc::new(PageGroup {
+                    label: format!("{} / {}", parent.label, g.name),
+                    path,
+                });
+                flatten(&g.children, 0..g.children.len(), &child, pages);
             }
         }
     }
@@ -87,6 +100,7 @@ pub struct Viewer {
     clicks: Clicks,
     pages: Vec<Page>,
     lane: Lane,
+    selection_only: bool,
     at: usize,
     zoom: f32,
     offset: Vec2,
@@ -94,33 +108,55 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(b: &Board, Source(lane, i): Source) -> Self {
-        let mut pages = vec![];
-        if lane == Lane::Ordered {
-            let root = if b.path.is_empty() {
-                "Ordered"
+        let mut viewer = Self::from_indices(b, lane, 0..b.len(lane), false);
+        viewer.at = viewer.pages.partition_point(|p| p.owner() < i);
+        viewer
+    }
+
+    pub fn selected(b: &Board) -> Option<Self> {
+        let lane = b.selection.lane()?;
+        if b.selection.len() == 0 {
+            return None;
+        }
+        Some(Self::from_indices(b, lane, b.selection.indices(), true))
+    }
+
+    fn from_indices(
+        b: &Board,
+        lane: Lane,
+        indices: impl ExactSizeIterator<Item = usize>,
+        selection_only: bool,
+    ) -> Self {
+        let root = Arc::new(PageGroup {
+            label: if lane == Lane::Ordered && !b.path.is_empty() {
+                b.group_name().to_owned()
             } else {
-                b.group_name()
-            };
-            flatten(b.current(), root, &mut vec![], &mut pages);
+                format!("{lane:?}")
+            },
+            path: vec![],
+        });
+        let mut pages = Vec::with_capacity(indices.len());
+        // 在当前层按原始索引取卡片，只展开本次浏览范围内的组。
+        if lane == Lane::Ordered {
+            flatten(b.current(), indices, &root, &mut pages);
         } else {
             let files = if lane == Lane::Pending {
                 b.project.pending()
             } else {
                 b.project.excluded()
             };
-            pages.extend(files.iter().enumerate().map(|(index, file)| Page {
-                file: file.clone(),
-                group: format!("{lane:?}"),
-                path: vec![],
+            pages.extend(indices.map(|index| Page {
+                file: files[index].clone(),
+                group: Arc::clone(&root),
                 index,
             }));
         }
-        let at = pages.iter().position(|p| p.owner() == i).unwrap();
         Self {
             clicks: Clicks::default(),
             pages,
             lane,
-            at,
+            selection_only,
+            at: 0,
             zoom: 1.,
             offset: Vec2::ZERO,
         }
@@ -138,7 +174,7 @@ impl Viewer {
             Exit::Return => page.owner(),
             Exit::Locate => {
                 b.selection.clear();
-                b.path.extend_from_slice(&page.path);
+                b.path.extend_from_slice(&page.group.path);
                 page.index
             }
         };
@@ -185,7 +221,7 @@ impl Viewer {
                 self.offset = Vec2::ZERO;
             }
             let page = &self.pages[self.at];
-            if !page.path.is_empty()
+            if !page.group.path.is_empty()
                 && ui
                     .button("Show in group")
                     .on_hover_text("Open the containing group and highlight this image.")
@@ -193,10 +229,20 @@ impl Viewer {
             {
                 exit = Some(Exit::Locate);
             }
-            let position = format!("{} / {}     {}", self.at + 1, last + 1, page.group);
+            let scope = if self.selection_only {
+                "Selection   "
+            } else {
+                ""
+            };
+            let position = format!(
+                "{scope}{} / {}     {}",
+                self.at + 1,
+                last + 1,
+                page.group.label
+            );
             let label = egui::RichText::new(position).color(Color32::WHITE);
             ui.add(egui::Label::new(label).truncate())
-                .on_hover_text(&page.group);
+                .on_hover_text(&page.group.label);
         });
         let page = &self.pages[self.at];
         let frame = area.shrink2(vec2(38., 50.));
@@ -297,8 +343,101 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::Tile;
+    use crate::editor::{Target, Tile};
     use crate::project::Panel::*;
+    #[test]
+    fn selection_preview_expands_only_selected_groups_and_keeps_real_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.project
+            .move_items(Pending, &[0, 1, 2, 3, 4, 5], Ordered(&[]), 0)
+            .unwrap();
+        b.project.group(&[], 2..4, "inner".into()).unwrap();
+        b.project.group(&[], 1..3, "selected".into()).unwrap();
+        b.project.group(&[], 0..1, "skip".into()).unwrap();
+        b.project.group(&[], 0..4, "outer".into()).unwrap();
+        b.path.push(0);
+        b.save().unwrap();
+        let lane = Lane::Ordered;
+        b.selection.click(Source(lane, 3), false, true);
+        b.selection.click(Source(lane, 1), false, true);
+        b.focus = Some(Source(lane, 2));
+        let mut v = Viewer::selected(&b).unwrap();
+        assert!(v.selection_only && v.at == 0);
+        assert_eq!(
+            v.pages.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
+            ["b.jpg", "c.jpg", "d.jpg", "f.jpg"]
+        );
+        assert!(Arc::ptr_eq(&v.pages[1].group, &v.pages[2].group));
+        assert_eq!(v.pages[2].group.label, "outer / selected / inner");
+        v.at = 2;
+        v.finish(&mut b, Exit::Return);
+        assert_eq!(b.path, [0]);
+        assert!(b.focus == Some(Source(lane, 1)));
+        assert_eq!(b.selection.items_for(Source(lane, 3)), [1, 3]);
+        let all = Viewer::new(&b, Source(lane, 2));
+        assert!(!all.selection_only);
+        assert_eq!(all.pages.len(), 6);
+        assert_eq!(all.pages[all.at].file, "e.jpg");
+        v.finish(&mut b, Exit::Locate);
+        assert_eq!(b.path, [0, 1, 1]);
+        assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
+        assert_eq!(b.selection.len(), 0);
+        assert!(!b.dirty && !b.can_step(false));
+    }
+
+    #[test]
+    fn pending_and_excluded_preview_preserve_selection_and_redo() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.selection.replace(Lane::Pending, []);
+        assert!(Viewer::selected(&b).is_none());
+        b.selection.replace(Lane::Pending, 0..4);
+        b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+            .unwrap();
+        for lane in [Lane::Excluded, Lane::Pending] {
+            b.selection.replace(lane, [1, 3]);
+            let mut v = Viewer::selected(&b).unwrap();
+            assert_eq!(v.pages.len(), 2);
+            assert_eq!(v.pages[0].file, "b.jpg");
+            v.at = 1;
+            v.finish(&mut b, Exit::Return);
+            assert!(b.focus == Some(Source(lane, 3)));
+            assert_eq!(b.selection.items_for(Source(lane, 1)), [1, 3]);
+            if lane == Lane::Excluded {
+                b.step(false);
+            }
+        }
+        assert!(b.can_step(true) && !b.can_step(false));
+        b.step(true);
+        assert_eq!(b.selection.len(), 4);
+        assert_eq!(b.selection.lane(), Some(Lane::Excluded));
+    }
+
+    #[test]
+    fn large_pending_preview_handles_sparse_and_full_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = (0..10_000).map(|i| format!("{i}.jpg")).collect::<Vec<_>>();
+        let record = serde_json::json!({"version":1,"ordered":[],"pending":files,"excluded":[]});
+        std::fs::write(dir.path().join(crate::project::RECORD), record.to_string()).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.selection.replace(Lane::Pending, [123, 9999]);
+        let sparse = Viewer::selected(&b).unwrap();
+        assert_eq!(sparse.pages.len(), 2);
+        assert_eq!(sparse.pages[1].file, "9999.jpg");
+        b.selection.replace(Lane::Pending, 0..10_000);
+        let all = Viewer::selected(&b).unwrap();
+        assert_eq!(all.pages.len(), 10_000);
+        assert!(Arc::ptr_eq(&all.pages[0].group, &all.pages[9999].group));
+        assert_eq!(all.pages[9999].owner(), 9999);
+    }
+
     #[test]
     fn thumbnail_double_click_neither_zooms_nor_closes() {
         let image = Rect::from_min_max(pos2(100., 100.), pos2(200., 200.));
@@ -375,7 +514,7 @@ mod tests {
             ["a.jpg", "b.jpg", "c.jpg"]
         );
         viewer.at = 2;
-        assert_eq!(viewer.pages[2].group, "Ordered / outer / inner");
+        assert_eq!(viewer.pages[2].group.label, "Ordered / outer / inner");
         b.selection.replace(Lane::Ordered, [0]);
         viewer.finish(&mut b, Exit::Return);
         assert!(b.selection.contains(Source(Lane::Ordered, 0)));

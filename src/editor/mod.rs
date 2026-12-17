@@ -66,7 +66,7 @@ impl Editor {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui) {
+    fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
         let shortcut = self.confirm.is_none() && self.export.is_none() && self.drag.is_none();
         let mut open = false;
         ui.horizontal(|ui| {
@@ -139,11 +139,10 @@ impl Editor {
                 }
                 ui.label(missing);
                 if b.selection.len() > 0 {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(25, 96, 163),
-                        format!("{} selected", b.selection.len()),
-                    )
-                    .on_hover_text("Esc or click empty space to clear the selection.");
+                    actions.preview_selection = ui
+                        .link(format!("Preview {} selected", b.selection.len()))
+                        .on_hover_text("Space previews only the selection, including images inside selected groups. Esc or a click on empty space clears the selection.")
+                        .clicked();
                 }
             }
             if !self.message.is_empty() {
@@ -267,10 +266,10 @@ impl eframe::App for Editor {
                 self.drag = None;
                 ui.ctx().stop_dragging();
             }
-            self.header(ui);
+            let mut actions = view::Actions::default();
+            self.header(ui, &mut actions);
             ui.separator();
             if let Some(b) = &mut self.board {
-                let mut actions = view::Actions::default();
                 view::workspace(
                     ui,
                     b,
@@ -285,6 +284,8 @@ impl eframe::App for Editor {
                         Ok(()) => "Group created".into(),
                         Err(e) => e.to_string(),
                     };
+                } else if actions.preview_selection && !actions.navigate {
+                    self.viewer = viewer::Viewer::selected(b);
                 } else if let Some(src) = actions.clicked {
                     match b.tile(src) {
                         Tile::File(_) => self.viewer = Some(viewer::Viewer::opened(b, src, ui)),

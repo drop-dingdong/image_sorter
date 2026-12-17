@@ -1,12 +1,13 @@
 //! 选择只属于一个面板。索引对应当前层的显示顺序，与浏览焦点及点选顺序无关。
 use super::{Lane, Source};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Clone, Default)]
 pub(super) struct Selection {
     lane: Option<Lane>,
     anchor: Option<usize>,
-    indices: BTreeSet<usize>,
+    // 历史快照共享未修改的选择，避免每步编辑都复制整个集合。
+    indices: Arc<BTreeSet<usize>>,
 }
 
 impl Selection {
@@ -18,6 +19,10 @@ impl Selection {
         self.indices.len()
     }
 
+    pub fn indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.indices.iter().copied()
+    }
+
     pub fn contains(&self, Source(lane, index): Source) -> bool {
         self.lane == Some(lane) && self.indices.contains(&index)
     }
@@ -25,7 +30,7 @@ impl Selection {
     /// 从未选中卡片开始拖动或打开菜单时，仅操作该卡片。
     pub fn items_for(&self, source: Source) -> Vec<usize> {
         if self.contains(source) {
-            self.indices.iter().copied().collect()
+            self.indices().collect()
         } else {
             vec![source.1]
         }
@@ -36,7 +41,7 @@ impl Selection {
     }
 
     pub fn replace(&mut self, lane: Lane, indices: impl IntoIterator<Item = usize>) {
-        self.indices = indices.into_iter().collect();
+        self.indices = Arc::new(indices.into_iter().collect());
         self.lane = Some(lane);
         self.anchor = self.indices.first().copied();
     }
@@ -48,26 +53,30 @@ impl Selection {
         }
         if extend {
             let start = *self.anchor.get_or_insert(index);
-            if !additive {
-                self.indices.clear();
+            let range = start.min(index)..=start.max(index);
+            if additive {
+                Arc::make_mut(&mut self.indices).extend(range);
+            } else {
+                self.indices = Arc::new(range.collect());
             }
-            self.indices.extend(start.min(index)..=start.max(index));
-        } else if additive && self.indices.remove(&index) {
-            if self.anchor == Some(index) {
-                self.anchor = self.indices.last().copied();
+        } else if additive {
+            let indices = Arc::make_mut(&mut self.indices);
+            if indices.insert(index) {
+                self.anchor = Some(index);
+            } else {
+                indices.remove(&index);
+                if self.anchor == Some(index) {
+                    self.anchor = indices.last().copied();
+                }
             }
         } else {
-            if !additive {
-                self.indices.clear();
-            }
-            self.indices.insert(index);
-            self.anchor = Some(index);
+            self.replace(lane, [index]);
         }
     }
 
     pub fn prepend_pending(&mut self, count: usize) {
         if self.lane == Some(Lane::Pending) {
-            self.indices = self.indices.iter().map(|i| i + count).collect();
+            self.indices = Arc::new(self.indices.iter().map(|i| i + count).collect());
             self.anchor = self.anchor.map(|i| i + count);
         }
     }
@@ -83,15 +92,29 @@ mod tests {
         let mut s = Selection::default();
         s.click(Source(Ordered, 7), false, true);
         s.click(Source(Ordered, 2), false, true);
-        assert_eq!(s.indices, [2, 7].into());
+        assert_eq!(*s.indices, [2, 7].into());
         s.click(Source(Ordered, 4), true, true);
-        assert_eq!(s.indices, [2, 3, 4, 7].into());
+        assert_eq!(*s.indices, [2, 3, 4, 7].into());
         s.click(Source(Ordered, 5), true, false);
-        assert_eq!(s.indices, [2, 3, 4, 5].into());
+        assert_eq!(*s.indices, [2, 3, 4, 5].into());
         s.click(Source(Ordered, 1), true, false);
-        assert_eq!(s.indices, [1, 2].into());
+        assert_eq!(*s.indices, [1, 2].into());
         s.click(Source(Ordered, 2), false, true);
-        assert_eq!(s.indices, [1].into());
+        assert_eq!(*s.indices, [1].into());
+    }
+
+    #[test]
+    fn large_selection_snapshots_share_storage_until_a_change() {
+        let mut s = Selection::default();
+        s.replace(Pending, 0..10_000);
+        let snapshot = s.clone();
+        assert!(Arc::ptr_eq(&s.indices, &snapshot.indices));
+        s.click(Source(Pending, 500), false, true);
+        assert!(!s.contains(Source(Pending, 500)));
+        assert!(snapshot.contains(Source(Pending, 500)));
+        s.prepend_pending(3);
+        assert!(!s.contains(Source(Pending, 503)));
+        assert!(snapshot.contains(Source(Pending, 0)));
     }
 
     #[test]
@@ -99,10 +122,10 @@ mod tests {
         let mut s = Selection::default();
         s.replace(Ordered, 0..10);
         s.click(Source(Pending, 4), true, true);
-        assert_eq!(s.indices, [4].into());
+        assert_eq!(*s.indices, [4].into());
         s.prepend_pending(2);
         s.click(Source(Pending, 8), true, false);
-        assert_eq!(s.indices, [6, 7, 8].into());
+        assert_eq!(*s.indices, [6, 7, 8].into());
         s.click(Source(Excluded, 1), false, true);
         assert!(s.contains(Source(Excluded, 1)));
         assert_eq!(s.len(), 1);
