@@ -609,32 +609,30 @@ fn dragged_center(divider: &egui::Response) -> Option<egui::Pos2> {
     Some(pointer - grab)
 }
 
-pub(super) fn workspace(
+fn navigation_row(
     ui: &mut Ui,
     b: &mut Board,
     name: &mut String,
     actions: &mut Actions,
     drag: Option<Drag>,
-    prefs: &mut Preferences,
-    cache: &mut Cache,
+    go_up: bool,
 ) {
-    let keys = ui.is_enabled()
-        && !ui.ctx().egui_wants_keyboard_input()
-        && !egui::Popup::is_any_open(ui.ctx())
-        && drag.is_none();
-    let escape = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let clear = escape && (b.selection.len() > 0 || ui.ctx().dragged_id().is_some());
-    if clear {
-        b.selection.clear();
-        ui.ctx().stop_dragging();
-        ui.ctx().request_repaint();
-    }
-    if !b.path.is_empty() {
-        ui.horizontal(|ui| {
+    // 顶层提示和组内导航共用一行，切换层级时保持下方面板的位置。
+    let height = ui.spacing().interact_size.y.max(24.);
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), height),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(height);
+            if b.path.is_empty() {
+                ui.add(egui::Label::new("Ctrl-click to toggle, Shift-click for a range, or drag empty space to select. Esc clears the selection.").truncate())
+                    .on_hover_text("Drag a selected card to move the selection in display order.\nDrop on a selected card to gather there, or on an unselected Ordered card to group.\nDrop at an edge to insert, or on blank space to append. Esc cancels the drag.");
+                return;
+            }
             let up = ui
                 .button("Up")
                 .on_hover_text("Click to return to the parent. Drop an item here to move it out and stay in this group while it has items.");
-            let mut jump = if up.clicked() || (escape && !clear) {
+            let mut jump = if up.clicked() || go_up {
                 Some(b.path.len() - 1)
             } else {
                 None
@@ -644,7 +642,7 @@ pub(super) fn workspace(
             }
             let width = (ui.available_width() - 360.).max(120.);
             let clicked = ui
-                .allocate_ui(vec2(width, 24.), |ui| breadcrumbs(ui, b, width))
+                .allocate_ui(vec2(width, height), |ui| breadcrumbs(ui, b, width))
                 .inner;
             if clicked.is_some() {
                 jump = clicked;
@@ -666,11 +664,31 @@ pub(super) fn workspace(
                 b.path.truncate(depth);
                 actions.navigate = true;
             }
-        });
-    } else {
-        ui.label("Ctrl-click to toggle, Shift-click for a range, or drag empty space to select. Esc clears the selection.")
-            .on_hover_text("Drag a selected card to move the selection in display order.\nDrop on a selected card to gather there, or on an unselected Ordered card to group.\nDrop at an edge to insert, or on blank space to append. Esc cancels the drag.");
+        },
+    );
+}
+
+pub(super) fn workspace(
+    ui: &mut Ui,
+    b: &mut Board,
+    name: &mut String,
+    actions: &mut Actions,
+    drag: Option<Drag>,
+    prefs: &mut Preferences,
+    cache: &mut Cache,
+) {
+    let keys = ui.is_enabled()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(ui.ctx())
+        && drag.is_none();
+    let escape = keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let clear = escape && (b.selection.len() > 0 || ui.ctx().dragged_id().is_some());
+    if clear {
+        b.selection.clear();
+        ui.ctx().stop_dragging();
+        ui.ctx().request_repaint();
     }
+    navigation_row(ui, b, name, actions, drag, escape && !clear);
     let area = ui.available_rect_before_wrap();
     let mut x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
     let mut y = if prefs.collapsed {
@@ -785,6 +803,38 @@ pub(super) fn workspace(
                     Tile::Folder(g) => group_cover(ui, b, cache, g, thumb),
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn panel_area_stays_fixed_when_entering_and_leaving_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.jpg"), []).unwrap();
+    let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+    b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+        .unwrap();
+    b.group_at(0).unwrap();
+    b.group_at(0).unwrap();
+    b.project
+        .rename_group(&[0], "Long group name ".repeat(6))
+        .unwrap();
+    let ctx = egui::Context::default();
+    for width in [768., 1148.] {
+        let mut area = |depth| {
+            b.path.resize(depth, 0);
+            let mut name = b.group_name().to_owned();
+            let mut rect = Rect::NOTHING;
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                navigation_row(ui, &mut b, &mut name, &mut Actions::default(), None, false);
+                rect = ui.available_rect_before_wrap();
+            });
+            rect
+        };
+        let root = area(0);
+        for depth in [1, 2, 1, 0] {
+            assert_eq!(area(depth), root, "width {width}, depth {depth}");
         }
     }
 }
