@@ -1,10 +1,10 @@
 use super::Board;
-use crate::project::export::Plan;
+use crate::project::export::{Layout, Options, Plan, available_target};
 use egui::{ScrollArea, Ui};
 use std::path::Path;
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread::JoinHandle;
 
@@ -12,11 +12,13 @@ struct Job {
     worker: JoinHandle<std::io::Result<()>>,
     done: Arc<AtomicUsize>,
     total: usize,
+    cancel: Arc<AtomicBool>,
 }
 
 pub(super) struct Dialog {
     pattern: String,
     target: String,
+    options: Options,
     preview: Option<Plan>,
     job: Option<Job>,
     message: String,
@@ -31,6 +33,7 @@ impl Dialog {
                 .clone()
                 .unwrap_or_else(|| "a2b3".into()),
             target: board.dir.join("export").display().to_string(),
+            options: Options::default(),
             preview: None,
             job: None,
             message: String::new(),
@@ -41,15 +44,22 @@ impl Dialog {
         let total = plan.entries().len();
         let done = Arc::new(AtomicUsize::new(0));
         let counter = done.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = cancel.clone();
         match std::thread::Builder::new()
             .name("image-export".into())
-            .spawn(move || plan.execute(|n| counter.store(n, Ordering::Relaxed)))
-        {
+            .spawn(move || {
+                plan.execute_cancellable(
+                    |n| counter.store(n, Ordering::Relaxed),
+                    || signal.load(Ordering::Relaxed),
+                )
+            }) {
             Ok(worker) => {
                 self.job = Some(Job {
                     worker,
                     done,
                     total,
+                    cancel,
                 })
             }
             Err(e) => self.message = e.to_string(),
@@ -73,8 +83,15 @@ impl Dialog {
                     if b.project.export_pattern.as_ref() != Some(&self.pattern) {
                         b.project.export_pattern = Some(self.pattern.clone());
                         b.changed();
+                        status.push_str(" · Save order to remember the pattern.");
                     }
                     return true;
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::Interrupted
+                        && job.cancel.load(Ordering::Relaxed) =>
+                {
+                    self.message = "Export cancelled. No copies published.".into();
                 }
                 Err(e) => self.message = format!("Export failed: {e}"),
             }
@@ -97,11 +114,31 @@ impl Dialog {
                 egui::ProgressBar::new(n as f32 / job.total as f32)
                     .text(format!("{n} / {}", job.total)),
             );
+            if job.cancel.load(Ordering::Relaxed) {
+                ui.label("Cancelling…");
+            } else if ui.button("Cancel export").clicked() {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(80));
             return false;
         }
         ui.add_space(8.);
+        let previous = self.options;
+        ui.horizontal(|ui| {
+            ui.label("Layout");
+            ui.selectable_value(&mut self.options.layout, Layout::Flat, "Flat");
+            ui.selectable_value(&mut self.options.layout, Layout::Folders, "Folders")
+                .on_hover_text("Create a numbered folder for each group. Restart numbering inside each folder.");
+            ui.separator();
+            ui.checkbox(&mut self.options.keep_name, "Keep original name")
+                .on_hover_text("Append the original name after the number, e.g. aa000_IMG_1.JPG");
+            let flat = self.options.layout == Layout::Flat;
+            self.options.write_record &= flat;
+            ui.add_enabled(flat, egui::Checkbox::new(&mut self.options.write_record, "Include order record"))
+                .on_hover_text("Save the groups and order in the destination so it can be opened as a project.")
+                .on_disabled_hover_text("Only flat exports can be reopened as a complete project.");
+        });
         let pattern_changed = ui
             .horizontal(|ui| {
                 ui.label("Pattern");
@@ -110,25 +147,45 @@ impl Dialog {
                 r.changed()
             })
             .inner;
-        ui.label("New destination folder (parent must exist)");
-        let target_changed = ui
-            .add(egui::TextEdit::singleline(&mut self.target).desired_width(f32::INFINITY))
-            .changed();
-        if pattern_changed || target_changed {
+        ui.small("To remember a pattern, export successfully and then save the source project.");
+        ui.label("New destination folder · Parent must exist. Even an empty folder is reserved.");
+        let (target_changed, suggest) = ui
+            .horizontal(|ui| {
+                let changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.target)
+                            .desired_width(ui.available_width() - 130.),
+                    )
+                    .changed();
+                (changed, ui.button("Find free name").clicked())
+            })
+            .inner;
+        if pattern_changed || target_changed || previous != self.options || suggest {
             self.preview = None;
             self.message.clear();
+        }
+        if suggest {
+            match available_target(Path::new(&self.target)) {
+                Ok(path) => self.target = path.display().to_string(),
+                Err(e) => self.message = e.to_string(),
+            }
         }
         ui.horizontal(|ui| {
             if ui.button("Preview").clicked() {
                 self.message.clear();
-                self.preview =
-                    match Plan::new(&b.project, &b.dir, Path::new(&self.target), &self.pattern) {
-                        Ok(plan) => Some(plan),
-                        Err(e) => {
-                            self.message = e.to_string();
-                            None
-                        }
-                    };
+                self.preview = match Plan::with_options(
+                    &b.project,
+                    &b.dir,
+                    Path::new(&self.target),
+                    &self.pattern,
+                    self.options,
+                ) {
+                    Ok(plan) => Some(plan),
+                    Err(e) => {
+                        self.message = e.to_string();
+                        None
+                    }
+                };
             }
             if ui
                 .add_enabled(self.preview.is_some(), egui::Button::new("Export copies"))
@@ -136,6 +193,7 @@ impl Dialog {
                 && let Some(plan) = self.preview.take()
             {
                 self.start(plan);
+                ui.ctx().request_repaint();
             }
             if ui.button("Cancel").clicked() {
                 close = true;
@@ -147,14 +205,20 @@ impl Dialog {
         if let Some(plan) = &self.preview {
             ui.separator();
             ui.strong(format!(
-                "{} images   ·   Original → Exported",
-                plan.entries().len()
-            ));
-            ScrollArea::both().max_height(380.).show_rows(
-                ui,
-                20.,
+                "{} images + export manifest{}   ·   Original → Relative path",
                 plan.entries().len(),
-                |ui, range| {
+                if self.options.write_record {
+                    " + order record"
+                } else {
+                    ""
+                }
+            ));
+            let height = (ui.ctx().input(|i| i.content_rect().height()) - 330.).clamp(80., 380.);
+            ScrollArea::both()
+                .auto_shrink([false, true])
+                .min_scrolled_height(height)
+                .max_height(height)
+                .show_rows(ui, 20., plan.entries().len(), |ui, range| {
                     for entry in &plan.entries()[range] {
                         ui.horizontal(|ui| {
                             ui.monospace(format!("{}  →  {}", entry.source, entry.output));
@@ -163,9 +227,54 @@ impl Dialog {
                             }
                         });
                     }
-                },
-            );
+                });
         }
         close
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::Panel::{Ordered, Pending};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pattern_is_remembered_after_export_and_persisted_by_project_save() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("1.png"), b"image").unwrap();
+        let open = || Board::open(dir.path().into(), Default::default()).unwrap();
+        let mut board = open();
+        board
+            .project
+            .move_item(Pending, 0, Ordered(&[]), 0)
+            .unwrap();
+        board.save().unwrap();
+        let mut dialog = Dialog::new(&board);
+        dialog.pattern = "a1b2".into();
+        let plan = Plan::new(
+            &board.project,
+            &board.dir,
+            Path::new(&dialog.target),
+            &dialog.pattern,
+        )
+        .unwrap();
+        assert_eq!(plan.entries()[0].output, "a00.png");
+        assert_eq!(Dialog::new(&board).pattern, "a2b3");
+        dialog.start(plan);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dialog.job.as_ref().unwrap().worker.is_finished() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut status = String::new();
+        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+            assert!(dialog.show(ui, &mut board, &mut status));
+        });
+        assert!(board.dirty);
+        assert_eq!(Dialog::new(&board).pattern, "a1b2");
+        assert_eq!(Dialog::new(&open()).pattern, "a2b3");
+        board.save().unwrap();
+        assert_eq!(Dialog::new(&open()).pattern, "a1b2");
     }
 }
