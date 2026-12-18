@@ -647,6 +647,58 @@ mod tests {
     }
 
     #[test]
+    fn open_and_refresh_insert_new_images_without_regrouping_pending() {
+        for sorted in [false, true] {
+            for prepend in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                for file in ["fig1.jpg", "fig2.jpg", "fig3.jpg", "inside.jpg"] {
+                    std::fs::write(root.join(file), []).unwrap();
+                }
+                let mut b = Board::open(root.into(), Default::default()).unwrap();
+                b.place(Source(Pending, 3), Gap(Ordered, 0)).unwrap();
+                b.group_at(0).unwrap();
+                b.project.rename_group(&[0], "gp1".into()).unwrap();
+                b.place(Source(Ordered, 0), Gap(Pending, 2)).unwrap();
+                if sorted {
+                    b.project.sort_pending(root, Default::default());
+                }
+                b.save().unwrap();
+                for file in ["fig5.jpg", "fig4.jpg"] {
+                    std::fs::write(root.join(file), []).unwrap();
+                }
+                let order = ImportSettings {
+                    prepend,
+                    ..Default::default()
+                };
+                let expected = match (sorted, prepend) {
+                    (false, false) => [
+                        "fig1.jpg", "fig2.jpg", "gp1", "fig3.jpg", "fig4.jpg", "fig5.jpg",
+                    ],
+                    (false, true) => [
+                        "fig4.jpg", "fig5.jpg", "fig1.jpg", "fig2.jpg", "gp1", "fig3.jpg",
+                    ],
+                    (true, false) => [
+                        "gp1", "fig1.jpg", "fig2.jpg", "fig3.jpg", "fig4.jpg", "fig5.jpg",
+                    ],
+                    (true, true) => [
+                        "gp1", "fig4.jpg", "fig5.jpg", "fig1.jpg", "fig2.jpg", "fig3.jpg",
+                    ],
+                };
+                let reopened = Board::open(root.into(), order).unwrap();
+                b.refresh(order).unwrap();
+                for board in [&b, &reopened] {
+                    assert_eq!(names(board.project.pending()), expected);
+                    assert!(matches!(
+                        board.tile(board.focus.unwrap()),
+                        Tile::File("fig4.jpg")
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn new_first_uses_each_history_states_leading_groups() {
         let (dir, mut b) = fixture();
         b.project

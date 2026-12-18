@@ -164,7 +164,9 @@ impl Editor {
         );
         sort_controls(ui, &mut self.prefs.initial);
         ui.checkbox(&mut self.prefs.initial.prepend, "New first")
-            .on_hover_text("Place new images after any leading Pending groups on Open or Refresh.");
+            .on_hover_text(
+                "Insert new images before the first individual image in Pending. Leave existing cards in order.\nUse Sort Pending to move all groups to the front.",
+            );
         if let Some(b) = &mut self.board {
             ui.separator();
             if let Some(order) = preferences::pending_menu(ui) {
