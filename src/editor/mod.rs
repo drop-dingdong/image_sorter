@@ -1,6 +1,7 @@
 //! 工程窗口只维护选择和导航。图片顺序及分组始终从 Project 读取。
 mod board;
 mod cache;
+mod confirmation;
 mod export;
 mod fonts;
 mod preferences;
@@ -11,6 +12,7 @@ mod viewer;
 use crate::dir::{InputState, RectHintInput};
 
 use board::{Board, Lane, Source, Target, Tile};
+use confirmation::Next;
 use egui::{Key, Modifiers, Ui, vec2};
 use preferences::{Preferences, sort_controls};
 use std::path::PathBuf;
@@ -21,7 +23,7 @@ pub struct Editor {
     directory: String,
     board: Option<Board>,
     message: String,
-    confirm: Option<Confirm>,
+    confirm: Option<confirmation::Dialog>,
     export: Option<export::Dialog>,
     drag: Option<view::Drag>,
     group_name: String,
@@ -29,11 +31,6 @@ pub struct Editor {
     prefs: Preferences,
     prefs_dirty: bool,
     viewer: Option<viewer::Viewer>,
-}
-
-enum Confirm {
-    Open(PathBuf),
-    Close,
 }
 
 impl Editor {
@@ -51,19 +48,6 @@ impl Editor {
                 "No Chinese font found. Install Noto Sans CJK or set IMAGE_SORTER_FONT.".into();
         }
         editor
-    }
-
-    fn open(&mut self, dir: PathBuf) {
-        match Board::open(dir, self.prefs.initial) {
-            Ok(b) => {
-                self.message = format!("{} new", b.new_files.len());
-                self.board = Some(b);
-                self.drag = None;
-                self.group_name.clear();
-                self.cache.clear();
-            }
-            Err(e) => self.message = format!("Open failed: {e}"),
-        }
     }
 
     fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
@@ -122,12 +106,7 @@ impl Editor {
             self.prefs.menu(ui);
         });
         if open {
-            let dir = PathBuf::from(&self.directory);
-            if self.board.as_ref().is_some_and(|b| b.dirty) {
-                self.confirm = Some(Confirm::Open(dir));
-            } else {
-                self.open(dir);
-            }
+            self.request(Next::Open(PathBuf::from(&self.directory)));
         }
         ui.horizontal_wrapped(|ui| self.controls(ui, shortcut));
         ui.horizontal(|ui| {
@@ -205,34 +184,6 @@ impl Editor {
             }
         }
     }
-
-    fn confirmation(&mut self, ui: &Ui) {
-        if self.confirm.is_none() {
-            return;
-        }
-        let result = egui::Modal::new("discard".into()).show(ui.ctx(), |ui| {
-            ui.heading("Discard unsaved order?");
-            ui.label("Cancel to save the current project first.");
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    self.confirm = None;
-                }
-                if ui.button("Discard").clicked() {
-                    match self.confirm.take() {
-                        Some(Confirm::Open(dir)) => self.open(dir),
-                        Some(Confirm::Close) => {
-                            self.board = None;
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        None => (),
-                    }
-                }
-            });
-        });
-        if result.should_close() {
-            self.confirm = None;
-        }
-    }
 }
 
 impl eframe::App for Editor {
@@ -242,12 +193,14 @@ impl eframe::App for Editor {
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
             if ui.ctx().input(|i| i.viewport().close_requested())
-                && (self.export.is_some() || self.board.as_ref().is_some_and(|b| b.dirty))
+                && (self.confirm.is_some()
+                    || self.export.is_some()
+                    || self.board.as_ref().is_some_and(|b| b.dirty))
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.export.is_none() {
-                    self.confirm = Some(Confirm::Close);
+                if self.export.is_none() && self.confirm.is_none() {
+                    self.request(Next::Close);
                 }
             }
             if self.export.is_some() || self.confirm.is_some() {

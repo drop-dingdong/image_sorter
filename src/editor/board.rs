@@ -60,6 +60,20 @@ pub enum Tile<'a> {
     Folder(&'a Group),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OrderChange {
+    Unchanged,
+    Undo(usize),
+    Redo(usize),
+    Unreachable,
+}
+
+pub(super) struct Unsaved {
+    pub order: OrderChange,
+    pub imported: usize,
+    pub pattern: bool,
+}
+
 pub struct Board {
     pub dir: PathBuf,
     pub project: Project,
@@ -73,18 +87,27 @@ pub struct Board {
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     saved: Option<Vec<u8>>,
+    // 保存时的排列加上之后导入的图片，与历史快照使用相同的插入规则。
     baseline: Project,
+    imported: usize,
     pub deadline: Option<Instant>,
 }
 
 impl Board {
     pub fn open(dir: PathBuf, order: ImportSettings) -> Result<Self, Error> {
         let saved = storage::previous(&dir)?;
-        let baseline = match &saved {
+        Self::from_record(dir, order, saved)
+    }
+
+    pub(super) fn from_record(
+        dir: PathBuf,
+        order: ImportSettings,
+        saved: Option<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        let mut project = match &saved {
             Some(data) => Project::from_json(data)?,
             None => Project::default(),
         };
-        let mut project = baseline.clone();
         let changes = project.refresh_with(&dir, order)?;
         let dirty = !changes.added.is_empty();
         let reveal = saved.is_some() && !changes.added.is_empty();
@@ -95,18 +118,19 @@ impl Board {
         };
         Ok(Self {
             dir,
+            baseline: project.clone(),
             project,
             path: vec![],
             selection: Selection::default(),
             missing: changes.missing.into_iter().collect(),
             dirty,
+            imported: changes.added.len(),
             new_files: changes.added.into_iter().collect(),
             focus: reveal.then_some(Source(Lane::Pending, first)),
             reveal,
             undo: VecDeque::new(),
             redo: vec![],
             saved,
-            baseline,
             deadline: dirty.then(|| Instant::now() + Duration::from_secs(3)),
         })
     }
@@ -117,6 +141,8 @@ impl Board {
         self.new_files = changes.added.iter().cloned().collect();
         if !self.new_files.is_empty() {
             let count = changes.added.len();
+            self.imported += count;
+            self.baseline.add_pending(&changes.added, order.prepend);
             let first = if order.prepend {
                 self.project.pending_prefix()
             } else {
@@ -152,13 +178,44 @@ impl Board {
                 .write_record(&self.dir, Some(self.saved.as_deref()))?,
         );
         self.baseline = self.project.clone();
+        self.imported = 0;
         self.dirty = false;
         Ok(())
     }
 
     pub fn changed(&mut self) {
-        self.dirty = self.project != self.baseline;
+        self.dirty = self.imported > 0 || self.project != self.baseline;
         self.deadline = self.dirty.then(|| Instant::now() + Duration::from_secs(3));
+    }
+
+    pub(super) fn has_record(&self) -> bool {
+        self.saved.is_some()
+    }
+
+    // 仅在打开确认框时检查历史。导出规则独立于排序撤销，不能直接比较整个工程。
+    pub(super) fn unsaved(&self) -> Unsaved {
+        let matches = |p: &Project| {
+            p.ordered() == self.baseline.ordered()
+                && p.pending() == self.baseline.pending()
+                && p.excluded() == self.baseline.excluded()
+        };
+        let order = if matches(&self.project) {
+            OrderChange::Unchanged
+        } else {
+            let undo = self.undo.iter().rev().position(|s| matches(&s.project));
+            let redo = self.redo.iter().rev().position(|s| matches(&s.project));
+            match (undo, redo) {
+                (Some(u), Some(r)) if r < u => OrderChange::Redo(r + 1),
+                (Some(u), _) => OrderChange::Undo(u + 1),
+                (_, Some(r)) => OrderChange::Redo(r + 1),
+                _ => OrderChange::Unreachable,
+            }
+        };
+        Unsaved {
+            order,
+            imported: self.imported,
+            pattern: self.project.export_pattern != self.baseline.export_pattern,
+        }
     }
 
     fn location(&self) -> Location {
