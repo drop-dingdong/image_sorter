@@ -74,10 +74,11 @@ impl Selection {
         }
     }
 
-    pub fn prepend_pending(&mut self, count: usize) {
-        if self.lane == Some(Lane::Pending) {
-            self.indices = Arc::new(self.indices.iter().map(|i| i + count).collect());
-            self.anchor = self.anchor.map(|i| i + count);
+    pub fn insert_pending(&mut self, at: usize, count: usize) {
+        if self.lane == Some(Lane::Pending) && self.indices.last().is_some_and(|&i| i >= at) {
+            let shift = |i| if i >= at { i + count } else { i };
+            self.indices = Arc::new(self.indices.iter().copied().map(shift).collect());
+            self.anchor = self.anchor.map(shift);
         }
     }
 }
@@ -112,7 +113,7 @@ mod tests {
         s.click(Source(Pending, 500), false, true);
         assert!(!s.contains(Source(Pending, 500)));
         assert!(snapshot.contains(Source(Pending, 500)));
-        s.prepend_pending(3);
+        s.insert_pending(0, 3);
         assert!(!s.contains(Source(Pending, 503)));
         assert!(snapshot.contains(Source(Pending, 0)));
     }
@@ -123,7 +124,7 @@ mod tests {
         s.replace(Ordered, 0..10);
         s.click(Source(Pending, 4), true, true);
         assert_eq!(*s.indices, [4].into());
-        s.prepend_pending(2);
+        s.insert_pending(0, 2);
         s.click(Source(Pending, 8), true, false);
         assert_eq!(*s.indices, [6, 7, 8].into());
         s.click(Source(Excluded, 1), false, true);

@@ -138,12 +138,14 @@ impl Editor {
                     missing = missing.color(egui::Color32::DARK_RED);
                 }
                 ui.label(missing);
-                if b.selection.len() > 0 {
-                    actions.preview_selection = ui
-                        .link(format!("Preview {} selected", b.selection.len()))
-                        .on_hover_text("Space previews only the selection, including images inside selected groups. Esc or a click on empty space clears the selection.")
-                        .clicked();
-                }
+                let count = b.selection.len();
+                let text = if count == 0 { "Preview selection".to_owned() } else { format!("Preview {count} selected") };
+                let help = "Space previews selected images and Ordered groups. Pending groups only show thumbnails.";
+                actions.preview_selection = ui
+                    .add_enabled(b.can_preview_selection(), egui::Button::new(text))
+                    .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
+                    .on_hover_text(help)
+                    .clicked();
             }
             if !self.message.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(&self.message).strong()).truncate())
@@ -162,7 +164,7 @@ impl Editor {
         );
         sort_controls(ui, &mut self.prefs.initial);
         ui.checkbox(&mut self.prefs.initial.prepend, "New first")
-            .on_hover_text("Import preferences apply only to new files on Open or Refresh");
+            .on_hover_text("Place new images after any leading Pending groups on Open or Refresh.");
         if let Some(b) = &mut self.board {
             ui.separator();
             if let Some(order) = preferences::pending_menu(ui) {
@@ -279,7 +281,12 @@ impl eframe::App for Editor {
                     &mut self.prefs,
                     &mut self.cache,
                 );
-                if let Some(index) = actions.group_at {
+                if let Some(index) = actions.split_pending {
+                    self.message = match b.ungroup_pending(index) {
+                        Ok(()) => "Pending group split. Undo restores the group.".into(),
+                        Err(e) => e.to_string(),
+                    };
+                } else if let Some(index) = actions.group_at {
                     self.message = match b.group_at(index) {
                         Ok(()) => "Group created".into(),
                         Err(e) => e.to_string(),
@@ -289,6 +296,11 @@ impl eframe::App for Editor {
                 } else if let Some(src) = actions.clicked {
                     match b.tile(src) {
                         Tile::File(_) => self.viewer = Some(viewer::Viewer::opened(b, src, ui)),
+                        Tile::Folder(_) if src.0 == Lane::Pending => {
+                            b.selection.replace(Lane::Pending, [src.1]);
+                            self.message =
+                                "Drag to Ordered to edit, or Split to ungroup here.".into();
+                        }
                         Tile::Folder(g) => {
                             self.group_name = g.name.clone();
                             b.focus = None;
@@ -302,7 +314,8 @@ impl eframe::App for Editor {
                 }
                 if ui.input(|i| i.pointer.primary_released()) {
                     if actions.blocked {
-                        self.message = "Groups can only move within Ordered. Nothing moved.".into();
+                        self.message =
+                            "Excluded accepts individual images only. Nothing moved.".into();
                     } else if let (Some(drag), Some(to)) = (self.drag.take(), actions.target) {
                         let depth = b.path.len();
                         match b.place(drag.source, to) {

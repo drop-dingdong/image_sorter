@@ -18,9 +18,11 @@ struct Location {
 }
 
 impl Location {
-    fn prepend(&mut self, count: usize) {
-        self.selection.prepend_pending(count);
-        if let Some(Source(Lane::Pending, i)) = &mut self.focus {
+    fn insert_pending(&mut self, at: usize, count: usize) {
+        self.selection.insert_pending(at, count);
+        if let Some(Source(Lane::Pending, i)) = &mut self.focus
+            && *i >= at
+        {
             *i += count;
         }
     }
@@ -87,7 +89,7 @@ impl Board {
         let dirty = !changes.added.is_empty();
         let reveal = saved.is_some() && !changes.added.is_empty();
         let first = if order.prepend {
-            0
+            project.pending_prefix()
         } else {
             project.pending().len() - changes.added.len()
         };
@@ -114,20 +116,28 @@ impl Board {
         self.missing = changes.missing.into_iter().collect();
         self.new_files = changes.added.iter().cloned().collect();
         if !self.new_files.is_empty() {
-            // 同步本批新增项，撤销编辑时不能丢失刷新后导入的图片。
-            for snapshot in self.undo.iter_mut().chain(&mut self.redo) {
-                snapshot.project.add_pending(&changes.added, order.prepend);
-                if order.prepend {
-                    snapshot.before.prepend(changes.added.len());
-                    snapshot.after.prepend(changes.added.len());
-                }
-            }
+            let count = changes.added.len();
             let first = if order.prepend {
-                self.selection.prepend_pending(changes.added.len());
-                0
+                self.project.pending_prefix()
             } else {
-                self.project.pending().len() - self.new_files.len()
+                self.project.pending().len() - count
             };
+            self.selection.insert_pending(first, count);
+            // 每步只存一端的工程。由当前状态向两侧走，分别计算操作前后的插入位置。
+            let mut after = first;
+            for snapshot in self.undo.iter_mut().rev() {
+                let before = snapshot.project.add_pending(&changes.added, order.prepend);
+                snapshot.before.insert_pending(before, count);
+                snapshot.after.insert_pending(after, count);
+                after = before;
+            }
+            let mut before = first;
+            for snapshot in self.redo.iter_mut().rev() {
+                let after = snapshot.project.add_pending(&changes.added, order.prepend);
+                snapshot.before.insert_pending(before, count);
+                snapshot.after.insert_pending(after, count);
+                before = after;
+            }
             self.focus = Some(Source(Lane::Pending, first));
             self.reveal = true;
             self.changed();
@@ -271,14 +281,38 @@ impl Board {
     }
 
     pub fn tile(&self, Source(lane, i): Source) -> Tile<'_> {
-        match lane {
-            Lane::Ordered => match &self.current()[i] {
-                Item::Image { file } => Tile::File(file),
-                Item::Group(g) => Tile::Folder(g),
-            },
-            Lane::Pending => Tile::File(&self.project.pending()[i]),
-            Lane::Excluded => Tile::File(&self.project.excluded()[i]),
+        let item = match lane {
+            Lane::Ordered => &self.current()[i],
+            Lane::Pending => &self.project.pending()[i],
+            Lane::Excluded => return Tile::File(&self.project.excluded()[i]),
+        };
+        match item {
+            Item::Image { file } => Tile::File(file),
+            Item::Group(g) => Tile::Folder(g),
         }
+    }
+
+    pub fn can_preview_selection(&self) -> bool {
+        self.selection.len() > 0
+            && (self.selection.lane() != Some(Lane::Pending)
+                || self
+                    .selection
+                    .indices()
+                    .any(|i| matches!(self.project.pending().get(i), Some(Item::Image { .. }))))
+    }
+
+    pub fn ungroup_pending(&mut self, index: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            let Some(Item::Group(g)) = b.project.pending().get(index) else {
+                return Err(Error::Position);
+            };
+            let count = g.children.len();
+            b.project.ungroup_pending(index)?;
+            b.selection.replace(Lane::Pending, index..index + count);
+            b.focus = Some(Source(Lane::Pending, index));
+            b.reveal = true;
+            Ok(())
+        })
     }
 
     pub fn place(&mut self, source: Source, target: Target) -> Result<(), Error> {
@@ -408,6 +442,17 @@ impl Board {
 }
 
 #[cfg(test)]
+fn names(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .map(|item| match item {
+            Item::Image { file } => file.as_str(),
+            Item::Group(g) => g.name.as_str(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use Lane::*;
@@ -432,16 +477,6 @@ mod tests {
         b.selection.click(Source(Ordered, 1), false, true);
         b.focus = Some(Source(Ordered, 2));
         (dir, b)
-    }
-
-    fn names(items: &[Item]) -> Vec<&str> {
-        items
-            .iter()
-            .map(|item| match item {
-                Item::Image { file } => file.as_str(),
-                Item::Group(g) => g.name.as_str(),
-            })
-            .collect()
     }
 
     #[test]
@@ -523,7 +558,7 @@ mod tests {
         b.selection.replace(Pending, [1, 3]);
         b.place(Source(Pending, 3), Gap(Excluded, 0)).unwrap();
         assert_eq!(b.project.excluded(), ["b.jpg", "d.jpg"]);
-        assert_eq!(b.project.pending(), ["a.jpg", "c.jpg"]);
+        assert_eq!(names(b.project.pending()), ["a.jpg", "c.jpg"]);
         std::fs::write(dir.path().join("e.jpg"), []).unwrap();
         b.refresh(ImportSettings {
             prepend: true,
@@ -533,7 +568,7 @@ mod tests {
         b.step(false);
         assert_eq!(b.selection.items_for(Source(Pending, 2)), [2, 4]);
         assert_eq!(
-            b.project.pending(),
+            names(b.project.pending()),
             ["e.jpg", "a.jpg", "b.jpg", "c.jpg", "d.jpg"]
         );
         b.step(true);
@@ -549,16 +584,122 @@ mod tests {
     }
 
     #[test]
-    fn mixed_selection_never_partially_leaves_ordered() {
+    fn mixed_selection_never_partially_moves_to_excluded() {
         let (_dir, mut b) = ordered_fixture();
         b.project.group(&[], 3..4, "group".into()).unwrap();
         b.save().unwrap();
-        for lane in [Pending, Excluded] {
-            assert!(b.place(Source(Ordered, 1), Gap(lane, 0)).is_err());
-            assert_eq!(b.project, b.baseline);
-            assert_eq!(b.selection.items_for(Source(Ordered, 1)), [1, 3]);
-            assert!(!b.dirty && !b.can_step(false));
+        assert!(b.place(Source(Ordered, 1), Gap(Excluded, 0)).is_err());
+        assert_eq!(b.project, b.baseline);
+        assert_eq!(b.selection.items_for(Source(Ordered, 1)), [1, 3]);
+        assert!(!b.dirty && !b.can_step(false));
+        b.place(Source(Ordered, 1), Gap(Pending, 0)).unwrap();
+        assert_eq!(names(b.project.pending()), ["b.jpg", "group"]);
+        let staged = b.project.clone();
+        assert!(b.place(Source(Pending, 0), Gap(Excluded, 0)).is_err());
+        assert_eq!(b.project, staged);
+        assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 1]);
+    }
+
+    #[test]
+    fn staging_the_last_subgroup_prunes_empty_parents_and_undo_restores_the_path() {
+        let (_dir, mut b) = ordered_fixture();
+        for group in ["inner", "middle", "outer"] {
+            b.project.group(&[], 0..2, group.into()).unwrap();
         }
+        // 移走 wrapper 中唯一的子组后，仍在包含 d.jpg 的 outer 内。
+        b.project.group(&[0], 0..1, "wrapper".into()).unwrap();
+        b.path = vec![0, 0];
+        b.selection.replace(Ordered, [0]);
+        b.place(Source(Ordered, 0), Gap(Pending, 0)).unwrap();
+        assert_eq!(b.path, [0]);
+        assert_eq!(names(b.current()), ["d.jpg"]);
+        assert_eq!(names(b.project.pending()), ["middle"]);
+        b.step(false);
+        assert_eq!(b.path, [0, 0]);
+        assert_eq!(names(b.current()), ["middle"]);
+        assert!(b.selection.contains(Source(Ordered, 0)));
+    }
+
+    #[test]
+    fn staged_split_preserves_subgroups_and_one_step_history() {
+        let (_dir, mut b) = ordered_fixture();
+        b.project.group(&[], 1..3, "inner".into()).unwrap();
+        b.project.group(&[], 0..2, "outer".into()).unwrap();
+        b.selection.replace(Ordered, [0]);
+        b.place(Source(Ordered, 0), Gap(Pending, 0)).unwrap();
+        assert!(!b.can_preview_selection());
+        b.save().unwrap();
+        b.ungroup_pending(0).unwrap();
+        assert_eq!(names(b.project.pending()), ["a.jpg", "inner"]);
+        assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 1]);
+        assert!(b.can_preview_selection());
+        b.step(false);
+        assert!(!b.dirty);
+        assert_eq!(names(b.project.pending()), ["outer"]);
+        assert_eq!(b.selection.len(), 1);
+        b.step(true);
+        assert_eq!(b.selection.len(), 2);
+        b.place(Source(Pending, 1), Center(0)).unwrap();
+        let Item::Group(g) = &b.current()[0] else {
+            panic!()
+        };
+        assert_eq!(names(&g.children), ["d.jpg", "a.jpg", "inner"]);
+    }
+
+    #[test]
+    fn new_first_uses_each_history_states_leading_groups() {
+        let (dir, mut b) = fixture();
+        b.project
+            .move_items(Panel::Pending, &[0, 1], Panel::Ordered(&[]), 0)
+            .unwrap();
+        b.project.group(&[], 0..2, "G".into()).unwrap();
+        b.selection.replace(Ordered, [0]);
+        b.place(Source(Ordered, 0), Gap(Pending, 0)).unwrap();
+        b.selection.replace(Pending, [0, 2]);
+        b.focus = Some(Source(Pending, 0));
+        b.ungroup_pending(0).unwrap();
+        b.step(false);
+        std::fs::write(dir.path().join("new.jpg"), []).unwrap();
+        b.refresh(ImportSettings {
+            prepend: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            names(b.project.pending()),
+            ["G", "new.jpg", "c.jpg", "d.jpg"]
+        );
+        assert!(b.focus == Some(Source(Pending, 1)));
+        assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 3]);
+        b.step(true);
+        assert_eq!(
+            names(b.project.pending()),
+            ["new.jpg", "a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+        );
+        assert_eq!(b.selection.items_for(Source(Pending, 1)), [1, 2]);
+        assert!(b.focus == Some(Source(Pending, 1)));
+        b.step(false);
+        assert!(b.focus == Some(Source(Pending, 0)));
+        assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 3]);
+        b.step(false);
+        assert_eq!(names(b.project.pending()), ["new.jpg", "c.jpg", "d.jpg"]);
+        b.step(true);
+        assert_eq!(b.selection.items_for(Source(Pending, 0)), [0]);
+        b.save().unwrap();
+        std::fs::write(dir.path().join("next.jpg"), []).unwrap();
+        let reopened = Board::open(
+            dir.path().into(),
+            ImportSettings {
+                prepend: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            names(reopened.project.pending()),
+            ["G", "next.jpg", "new.jpg", "c.jpg", "d.jpg"]
+        );
+        assert!(reopened.focus == Some(Source(Pending, 1)));
     }
 
     #[test]
@@ -659,21 +800,21 @@ mod tests {
             ..Default::default()
         };
         b.refresh(descending).unwrap();
-        assert_eq!(b.project.pending(), ["b.jpg", "c.jpg", "d.jpg"]);
+        assert_eq!(names(b.project.pending()), ["b.jpg", "c.jpg", "d.jpg"]);
         assert!(b.new_files.is_empty());
         for name in ["e.jpg", "f.jpg"] {
             std::fs::write(dir.path().join(name), []).unwrap();
         }
         b.refresh(descending).unwrap();
         assert_eq!(
-            b.project.pending(),
+            names(b.project.pending()),
             ["b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
         );
         assert!(b.focus == Some(Source(Pending, 3)) && b.reveal);
         assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("a.jpg")));
         b.step(false);
         assert_eq!(
-            b.project.pending(),
+            names(b.project.pending()),
             ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
         );
         assert!(!dir.path().join(crate::project::RECORD).exists());
@@ -724,7 +865,10 @@ mod tests {
         b.step(true);
         assert!(b.focus == Some(Source(Ordered, 0)));
         b.step(false);
-        assert_eq!(b.project.pending(), ["x10.jpg", "x2.jpg", "c.jpg", "d.jpg"]);
+        assert_eq!(
+            names(b.project.pending()),
+            ["x10.jpg", "x2.jpg", "c.jpg", "d.jpg"]
+        );
         assert_eq!(b.project.excluded(), ["a.jpg"]);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
     }
@@ -741,7 +885,7 @@ mod tests {
         let mut reopened = Board::open(b.dir.clone(), Default::default()).unwrap();
         assert_eq!(reopened.project.ordered(), b.project.ordered());
         assert_eq!(reopened.project.excluded(), ["d.jpg"]);
-        assert_eq!(reopened.project.pending(), ["new.jpg"]);
+        assert_eq!(names(reopened.project.pending()), ["new.jpg"]);
         assert!(reopened.missing.contains("b.jpg"));
         reopened.path.push(0);
         assert!(matches!(
@@ -818,7 +962,7 @@ mod tests {
             b.place(Source(Ordered, 0), Gap(Pending, 0)).unwrap();
         }
         assert!(b.path.is_empty());
-        assert_eq!(b.project.pending(), ["b.jpg", "c.jpg"]);
+        assert_eq!(names(b.project.pending()), ["b.jpg", "c.jpg"]);
         assert_eq!(b.current().len(), 2);
     }
 }
@@ -845,9 +989,9 @@ mod history_tests {
         fs::write(dir.path().join("new.png"), []).unwrap();
         b.refresh(Default::default()).unwrap();
         b.step(false);
-        assert_eq!(b.project.pending(), ["x2.jpg", "x10.jpg", "new.png"]);
+        assert_eq!(names(b.project.pending()), ["x2.jpg", "x10.jpg", "new.png"]);
         b.step(true);
-        assert_eq!(b.project.pending(), ["x10.jpg", "new.png"]);
+        assert_eq!(names(b.project.pending()), ["x10.jpg", "new.png"]);
         b.step(false);
         b.edit(|b| {
             b.project.sort_pending(&b.dir, Default::default());
@@ -856,7 +1000,7 @@ mod history_tests {
         .unwrap();
         assert!(!b.can_step(true));
         b.step(false);
-        assert_eq!(b.project.pending(), ["x2.jpg", "x10.jpg", "new.png"]);
+        assert_eq!(names(b.project.pending()), ["x2.jpg", "x10.jpg", "new.png"]);
     }
 
     #[test]
@@ -889,7 +1033,7 @@ mod history_tests {
         };
         let normal = Board::open(dir.path().into(), Default::default()).unwrap();
         let custom = Board::open(dir.path().into(), settings).unwrap();
-        assert_eq!(normal.project.pending(), ["x2.jpg", "x10.jpg"]);
-        assert_eq!(custom.project.pending(), ["x10.jpg", "x2.jpg"]);
+        assert_eq!(names(normal.project.pending()), ["x2.jpg", "x10.jpg"]);
+        assert_eq!(names(custom.project.pending()), ["x10.jpg", "x2.jpg"]);
     }
 }

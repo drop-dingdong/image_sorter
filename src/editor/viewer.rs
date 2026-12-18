@@ -118,7 +118,8 @@ impl Viewer {
         if b.selection.len() == 0 {
             return None;
         }
-        Some(Self::from_indices(b, lane, b.selection.indices(), true))
+        let viewer = Self::from_indices(b, lane, b.selection.indices(), true);
+        (!viewer.pages.is_empty()).then_some(viewer)
     }
 
     fn from_indices(
@@ -140,15 +141,16 @@ impl Viewer {
         if lane == Lane::Ordered {
             flatten(b.current(), indices, &root, &mut pages);
         } else {
-            let files = if lane == Lane::Pending {
-                b.project.pending()
-            } else {
-                b.project.excluded()
-            };
-            pages.extend(indices.map(|index| Page {
-                file: files[index].clone(),
-                group: Arc::clone(&root),
-                index,
+            // Pending 暂存组只显示封面。保留原始下标，以便退出时定位到正确卡片。
+            pages.extend(indices.filter_map(|index| {
+                let super::Tile::File(file) = b.tile(Source(lane, index)) else {
+                    return None;
+                };
+                Some(Page {
+                    file: file.to_owned(),
+                    group: Arc::clone(&root),
+                    index,
+                })
             }));
         }
         Self {
@@ -418,6 +420,33 @@ mod tests {
         b.step(true);
         assert_eq!(b.selection.len(), 4);
         assert_eq!(b.selection.lane(), Some(Lane::Excluded));
+    }
+
+    #[test]
+    fn pending_previews_skip_whole_groups_and_retain_card_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.project
+            .move_items(Pending, &[1, 2], Ordered(&[]), 0)
+            .unwrap();
+        b.project.group(&[], 0..2, "G".into()).unwrap();
+        b.project.move_item(Ordered(&[]), 0, Pending, 1).unwrap();
+        b.selection.replace(Lane::Pending, [1]);
+        assert!(Viewer::selected(&b).is_none());
+        let v = Viewer::new(&b, Source(Lane::Pending, 2));
+        assert_eq!(v.pages.len(), 2);
+        assert_eq!(v.at, 1);
+        b.selection.replace(Lane::Pending, [1, 2]);
+        let v = Viewer::selected(&b).unwrap();
+        assert_eq!(v.pages.len(), 1);
+        assert_eq!(v.pages[0].file, "d.jpg");
+        v.finish(&mut b, Exit::Return);
+        assert!(b.focus == Some(Source(Lane::Pending, 2)));
+        assert_eq!(b.selection.len(), 2);
+        assert!(b.path.is_empty());
     }
 
     #[test]

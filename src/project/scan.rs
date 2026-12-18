@@ -1,4 +1,4 @@
-use super::{Error, Project, Result};
+use super::{Error, Item, Project, Result};
 use std::{collections::BTreeSet, fs, path::Path};
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -59,14 +59,25 @@ impl Project {
         Ok(changes)
     }
 
-    pub(crate) fn add_pending(&mut self, files: &[String], prepend: bool) {
-        if files.is_empty() {
-            return;
-        }
-        if prepend {
-            self.pending.splice(0..0, files.iter().cloned());
+    pub(crate) fn pending_prefix(&self) -> usize {
+        self.pending
+            .iter()
+            .take_while(|item| matches!(item, Item::Group(_)))
+            .count()
+    }
+
+    pub(crate) fn add_pending(&mut self, files: &[String], prepend: bool) -> usize {
+        let at = if prepend {
+            self.pending_prefix()
         } else {
-            self.pending.extend(files.iter().cloned());
+            self.pending.len()
+        };
+        if !files.is_empty() {
+            self.pending.splice(
+                at..at,
+                files.iter().cloned().map(|file| Item::Image { file }),
+            );
         }
+        at
     }
 }

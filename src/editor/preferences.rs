@@ -130,7 +130,7 @@ pub fn pending_menu(ui: &mut Ui) -> Option<ImportSettings> {
     })
     .response
     .on_hover_text(
-        "Reorder all Pending images once. Leave Import, Ordered and Excluded unchanged.",
+        "Keep Pending groups first in their current order. Sort only individual images.",
     );
     selected
 }

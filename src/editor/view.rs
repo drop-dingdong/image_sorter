@@ -18,8 +18,12 @@ impl Drag {
     fn new(board: &Board, source: Source) -> Self {
         let selected = board.selection.contains(source);
         let count = if selected { board.selection.len() } else { 1 };
-        let has_group = source.0 == Lane::Ordered && {
-            let items = board.current();
+        let has_group = source.0 != Lane::Excluded && {
+            let items = if source.0 == Lane::Ordered {
+                board.current()
+            } else {
+                board.project.pending()
+            };
             let is_group = |i: usize| matches!(items[i], Item::Group(_));
             if selected {
                 board.selection.indices().any(is_group)
@@ -35,7 +39,7 @@ impl Drag {
     }
 
     fn accepts(self, lane: Lane) -> bool {
-        lane == Lane::Ordered || !self.has_group
+        lane != Lane::Excluded || !self.has_group
     }
 }
 
@@ -48,6 +52,7 @@ pub(super) struct Actions {
     pub clicked: Option<Source>,
     pub preview_selection: bool,
     pub group_at: Option<usize>,
+    pub split_pending: Option<usize>,
     pub navigate: bool,
     pub error: Option<String>,
 }
@@ -268,6 +273,20 @@ fn marquee(ui: &Ui, background: &egui::Response, origin: egui::Pos2) -> Option<R
     Some(Rect::from_two_pos(start, end - origin.to_vec2()))
 }
 
+// 即使点在 Split 按钮上，Ctrl / Shift 也只修改选择，不解组。
+fn card_click(ui: &Ui, b: &mut Board, source: Source, actions: &mut Actions, split: bool) {
+    let modifiers = primary_release(ui).map_or_else(|| ui.input(|i| i.modifiers), |p| p.1);
+    let additive = modifiers.command || modifiers.ctrl;
+    if modifiers.shift || additive {
+        b.selection.click(source, modifiers.shift, additive);
+        ui.ctx().request_repaint();
+    } else if split {
+        actions.split_pending = Some(source.1);
+    } else {
+        actions.clicked = Some(source);
+    }
+}
+
 fn checkmark(ui: &Ui, image: Rect) {
     let center = image.right_bottom() - vec2(8., 8.);
     let painter = ui.painter();
@@ -391,15 +410,7 @@ fn panel(
                         actions.started = Some(Drag::new(b, source));
                     }
                     if response.clicked() {
-                        let modifiers =
-                            primary_release(ui).map_or_else(|| ui.input(|i| i.modifiers), |p| p.1);
-                        let additive = modifiers.command || modifiers.ctrl;
-                        if modifiers.shift || additive {
-                            b.selection.click(source, modifiers.shift, additive);
-                            ui.ctx().request_repaint();
-                        } else {
-                            actions.clicked = Some(source);
-                        }
+                        card_click(ui, b, source, actions, false);
                     }
                     let selected = b.selection.contains(source);
                     let mut image = rect.shrink(5.);
@@ -425,7 +436,8 @@ fn panel(
                         ui.painter()
                             .rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                     }
-                    if (lane == Lane::Ordered || selected) && drag.is_none() {
+                    let staged = lane == Lane::Pending && matches!(b.tile(source), Tile::Folder(_));
+                    if (lane == Lane::Ordered || selected || staged) && drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
                             if lane == Lane::Ordered
@@ -434,7 +446,14 @@ fn panel(
                                 actions.group_at = Some(i);
                                 ui.close();
                             }
-                            if selected && ui.button("Preview selection    Space").clicked() {
+                            if staged && ui.button("Split this group here").clicked() {
+                                actions.split_pending = Some(i);
+                                ui.close();
+                            }
+                            if selected
+                                && b.can_preview_selection()
+                                && ui.button("Preview selection    Space").clicked()
+                            {
                                 actions.preview_selection = true;
                                 ui.close();
                             }
@@ -462,11 +481,23 @@ fn panel(
                         Tile::Folder(g) => {
                             group_cover(ui, b, cache, g, image);
                             caption_text(ui, caption, &g.name);
-                            response.on_hover_text(format!(
-                                "{}\nItems at this level · {}\nClick to open the group.",
-                                g.name,
-                                g.children.len()
-                            ));
+                            let description =
+                                format!("{}\nItems at this level · {}", g.name, g.children.len());
+                            let hint = if staged {
+                                let button =
+                                    Rect::from_min_size(image.min + vec2(2., 1.), vec2(39., 19.));
+                                if ui
+                                    .place(button, egui::Button::new("Split").small())
+                                    .on_hover_text("Ungroup here. Nested groups stay intact.")
+                                    .clicked()
+                                {
+                                    card_click(ui, b, source, actions, true);
+                                }
+                                "Drag to Ordered to edit or preview. Split to ungroup here."
+                            } else {
+                                "Click to open the group."
+                            };
+                            response.on_hover_text(format!("{description}\n{hint}"));
                         }
                     }
                     if lane == Lane::Ordered && prefs.numbers {
@@ -775,7 +806,7 @@ pub(super) fn workspace(
     }
     if keys
         && !actions.navigate
-        && b.selection.len() > 0
+        && b.can_preview_selection()
         && ui.ctx().dragged_id().is_none()
         && ui.input_mut(|i| {
             !i.pointer.any_down() && i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
@@ -792,7 +823,7 @@ pub(super) fn workspace(
     {
         let (text, color) = if actions.blocked {
             ui.ctx().set_cursor_icon(egui::CursorIcon::NotAllowed);
-            ("Groups need Ordered".into(), Color32::DARK_RED)
+            ("Images only".into(), Color32::DARK_RED)
         } else if actions.target.is_none() {
             ("Cancel".into(), Color32::DARK_GRAY)
         } else if actions.gather {

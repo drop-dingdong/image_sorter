@@ -75,3 +75,33 @@ impl Project {
         Ok(data)
     }
 }
+
+// 版本 1 的 pending 是文件名数组。版本 2 使用与 ordered 一致的项目格式。
+pub(super) mod pending {
+    use crate::project::Item;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(items: &[Item], serializer: S) -> Result<S::Ok, S::Error> {
+        if items.iter().any(|i| matches!(i, Item::Group(_))) {
+            items.serialize(serializer)
+        } else {
+            serializer.collect_seq(items.iter().map(|i| match i {
+                Item::Image { file } => file,
+                Item::Group(_) => unreachable!(),
+            }))
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Files(Vec<String>),
+            Items(Vec<Item>),
+        }
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Files(files) => files.into_iter().map(|file| Item::Image { file }).collect(),
+            Stored::Items(items) => items,
+        })
+    }
+}

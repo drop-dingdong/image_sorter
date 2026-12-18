@@ -27,8 +27,8 @@ fn first_open_is_read_only_and_nonrecursive() {
     fs::create_dir(dir.join("album.png")).unwrap();
     fs::write(dir.join("album.png/nested.png"), b"").unwrap();
     let (mut p, changes) = Project::open(dir).unwrap();
-    assert_eq!(p.pending(), ["a.png", "b.JPG", "图 片.JPEG"]);
-    assert_eq!(changes.added, p.pending());
+    assert_eq!(p.pending(), ["a.png", "b.JPG", "图 片.JPEG"].map(image));
+    assert_eq!(changes.added, ["a.png", "b.JPG", "图 片.JPEG"]);
     assert_eq!(p.refresh(dir).unwrap(), Changes::default());
     assert!(!dir.join(RECORD).exists());
 }
@@ -52,7 +52,7 @@ fn restore_nested_order_and_detect_changes() {
     assert_eq!(changes.missing, ["b.png"]);
     assert_eq!(loaded.ordered(), p.ordered());
     assert_eq!(loaded.excluded(), ["d.png"]);
-    assert_eq!(loaded.pending(), ["new.png"]);
+    assert_eq!(loaded.pending(), ["new.png"].map(image));
     fs::write(dir.join("b.png"), b"").unwrap();
     assert_eq!(loaded.refresh(dir).unwrap(), Changes::default());
     loaded.save(dir).unwrap();
@@ -67,7 +67,7 @@ fn reorder_and_transfer_between_panels() {
     assert_eq!(p.ordered()[3], image("a.png"));
     p.move_item(Ordered(&[]), 0, Excluded, 0).unwrap();
     p.move_item(Excluded, 0, Pending, 0).unwrap();
-    assert_eq!(p.pending(), ["b.png"]);
+    assert_eq!(p.pending(), ["b.png"].map(image));
     assert!(p.excluded().is_empty());
     p.move_item(Pending, 0, Ordered(&[]), 1).unwrap();
     assert_eq!(
@@ -97,7 +97,7 @@ fn moving_last_child_prunes_empty_ancestors() {
         p.group(&[], 0..1, "组".into()).unwrap();
     }
     p.move_item(Ordered(&[0, 0]), 0, Pending, 0).unwrap();
-    assert_eq!(p.pending(), ["a.png"]);
+    assert_eq!(p.pending(), ["a.png"].map(image));
     assert_eq!(p.ordered().len(), 3);
     assert_eq!(p.ordered()[0], image("b.png"));
 }
@@ -108,7 +108,7 @@ fn invalid_edits_do_not_change_project() {
     p.group(&[], 0..2, "组".into()).unwrap();
     let before = p.clone();
     assert!(p.move_item(Ordered(&[]), 0, Ordered(&[0]), 0).is_err());
-    assert!(p.move_item(Ordered(&[]), 0, Pending, 0).is_err());
+    assert!(p.move_item(Ordered(&[]), 0, Excluded, 0).is_err());
     assert!(p.move_item(Ordered(&[0]), 1, Excluded, 1).is_err());
     assert!(p.rename_group(&[0], " ".into()).is_err());
     assert!(p.group(&[], 0..9, "组".into()).is_err());
@@ -123,8 +123,8 @@ fn validate_records() {
     assert!(matches!(parse(&json), Err(Error::Duplicate(_))));
     json["pending"][0] = "../outside.png".into();
     assert!(matches!(parse(&json), Err(Error::File(_))));
-    json["version"] = 2.into();
-    assert!(matches!(parse(&json), Err(Error::Version(2))));
+    json["version"] = 3.into();
+    assert!(matches!(parse(&json), Err(Error::Version(3))));
 }
 
 #[test]
@@ -186,7 +186,10 @@ fn import_rules_apply_only_to_new_files() {
     fs::write(dir.join("b.png"), [0; 32]).unwrap();
     let (mut q, changes) = Project::open(dir).unwrap();
     assert_eq!(changes.added, ["b.png", "a.JPG"]);
-    assert_eq!(q.pending(), ["b.png", "a.JPG", "image10.png", "image2.png"]);
+    assert_eq!(
+        q.pending(),
+        ["b.png", "a.JPG", "image10.png", "image2.png"].map(image)
+    );
     assert_eq!(q.ordered(), p.ordered());
     assert_eq!(q.excluded(), p.excluded());
     q.sort_pending(
@@ -196,7 +199,10 @@ fn import_rules_apply_only_to_new_files() {
             ..Default::default()
         },
     );
-    assert_eq!(q.pending(), ["a.JPG", "b.png", "image2.png", "image10.png"]);
+    assert_eq!(
+        q.pending(),
+        ["a.JPG", "b.png", "image2.png", "image10.png"].map(image)
+    );
     assert_eq!(q.import_settings, p.import_settings);
     assert_eq!(q.refresh(dir).unwrap(), Changes::default());
 }
@@ -229,9 +235,12 @@ fn timestamps_have_deterministic_ties_and_missing_last() {
                 prepend: false,
             },
         );
-        assert_eq!(p.pending().last().unwrap(), "missing.png");
+        assert_eq!(p.pending().last().unwrap(), &image("missing.png"));
     }
-    assert_eq!(p.pending(), ["x2.jpg", "x10.jpg", "a.png", "missing.png"]);
+    assert_eq!(
+        p.pending(),
+        ["x2.jpg", "x10.jpg", "a.png", "missing.png"].map(image)
+    );
 }
 
 #[test]
@@ -255,4 +264,83 @@ fn invalid_batches_and_recursive_moves_leave_the_tree_intact() {
         panic!()
     };
     assert_eq!(g.children, [image("c.png"), image("a.png"), image("b.png")]);
+}
+
+#[test]
+fn staged_tree_round_trips_without_reimport_or_export_and_restores_v1() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for file in ["a.png", "b.png", "c.png", "d.png"] {
+        fs::write(root.join(file), []).unwrap();
+    }
+    let mut p = sample();
+    p.group(&[], 1..3, "inner".into()).unwrap();
+    p.group(&[], 0..2, "暂存".into()).unwrap();
+    let initial = p.clone();
+    p.save(root).unwrap();
+    let v1 = fs::read(root.join(RECORD)).unwrap();
+    p.move_item(Ordered(&[]), 0, Pending, 0).unwrap();
+    p.save(root).unwrap();
+    assert_eq!(fs::read(root.join(".image_sorter.json.bak")).unwrap(), v1);
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(RECORD)).unwrap()).unwrap();
+    assert_eq!(json["version"], 2);
+    assert_eq!(json["pending"][0]["children"][1]["name"], "inner");
+    let (mut loaded, changes) = Project::open(root).unwrap();
+    assert_eq!(changes, Changes::default());
+    assert_eq!(loaded, p);
+    fs::remove_file(root.join("c.png")).unwrap();
+    assert_eq!(loaded.refresh(root).unwrap().missing, ["c.png"]);
+    let plan = super::export::Plan::new(&loaded, root, &root.join("out"), "a1b1").unwrap();
+    assert_eq!(plan.entries().len(), 1);
+    assert_eq!(plan.entries()[0].source, "d.png");
+    loaded.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    assert_eq!(loaded, initial);
+    loaded.save(root).unwrap();
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), v1);
+}
+
+#[test]
+fn sort_pending_keeps_staged_groups_in_order_and_sorts_only_loose_files() {
+    let dir = tempdir().unwrap();
+    let mut p = sample();
+    p.group(&[], 0..1, "A".into()).unwrap();
+    p.group(&[], 2..3, "Z".into()).unwrap();
+    let z = p.ordered()[2].clone();
+    let a = p.ordered()[0].clone();
+    p.move_items(Ordered(&[]), &[0, 1, 2, 3], Pending, 0)
+        .unwrap();
+    p.move_item(Pending, 0, Pending, 3).unwrap();
+    p.sort_pending(
+        dir.path(),
+        super::ImportSettings {
+            descending: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        p.pending(),
+        [z.clone(), a.clone(), image("d.png"), image("b.png")]
+    );
+    p.sort_pending(dir.path(), Default::default());
+    assert_eq!(p.pending(), [z, a, image("b.png"), image("d.png")]);
+    let old = p.clone();
+    assert!(p.ungroup_pending(3).is_err());
+    assert_eq!(p, old);
+}
+
+#[test]
+fn staged_record_checks_duplicate_files_empty_groups_and_schema() {
+    let mut project = sample();
+    project.group(&[], 1..3, "group".into()).unwrap();
+    project.move_item(Ordered(&[]), 1, Pending, 0).unwrap();
+    let mut json = serde_json::to_value(project).unwrap();
+    let parse = |v: &serde_json::Value| Project::from_json(v.to_string().as_bytes());
+    json["version"] = 1.into();
+    assert!(parse(&json).is_err());
+    json["version"] = 2.into();
+    json["pending"][0]["children"][0]["file"] = "a.png".into();
+    assert!(matches!(parse(&json), Err(Error::Duplicate(_))));
+    json["pending"][0]["children"] = serde_json::json!([]);
+    assert!(matches!(parse(&json), Err(Error::Group)));
 }

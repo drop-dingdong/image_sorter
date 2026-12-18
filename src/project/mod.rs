@@ -64,7 +64,8 @@ pub struct Group {
 pub struct Project {
     version: u32,
     ordered: Vec<Item>,
-    pending: Vec<String>,
+    #[serde(with = "storage::pending")]
+    pending: Vec<Item>,
     excluded: Vec<String>,
     #[serde(default, skip_serializing_if = "ImportSettings::is_default")]
     pub import_settings: ImportSettings,
@@ -116,11 +117,20 @@ impl Project {
     pub fn ordered(&self) -> &[Item] {
         &self.ordered
     }
-    pub fn pending(&self) -> &[String] {
+    pub fn pending(&self) -> &[Item] {
         &self.pending
     }
     pub fn excluded(&self) -> &[String] {
         &self.excluded
+    }
+
+    // 仅暂存整组时需要新版记录。移走最后一个组后仍可保存旧版格式。
+    fn record_version(&self) -> u32 {
+        if self.pending.iter().any(|i| matches!(i, Item::Group(_))) {
+            2
+        } else {
+            1
+        }
     }
 
     fn files(&self) -> Result<BTreeSet<&str>> {
@@ -139,18 +149,17 @@ impl Project {
             }
             Ok(())
         }
-        if self.version != 1 {
+        if self.version != self.record_version() {
             return Err(Error::Version(self.version));
         }
         let mut files = vec![];
         collect(&self.ordered, 0, &mut files)?;
+        collect(&self.pending, 0, &mut files)?;
         let mut unique = BTreeSet::new();
-        for file in files.into_iter().chain(
-            self.pending
-                .iter()
-                .chain(&self.excluded)
-                .map(String::as_str),
-        ) {
+        for file in files
+            .into_iter()
+            .chain(self.excluded.iter().map(String::as_str))
+        {
             if file.contains(['/', '\\', '\0']) || !scan::supported(std::path::Path::new(file)) {
                 return Err(Error::File(file.into()));
             }
@@ -166,6 +175,7 @@ impl Project {
         let mut next = self.clone();
         change(&mut next)?;
         prune(&mut next.ordered);
+        next.version = next.record_version();
         next.files()?;
         *self = next;
         Ok(())
@@ -192,7 +202,7 @@ impl Project {
         }
         let files = match from {
             Panel::Ordered(path) => return extract(children(&mut self.ordered, path)?, indices),
-            Panel::Pending => &mut self.pending,
+            Panel::Pending => return extract(&mut self.pending, indices),
             Panel::Excluded => &mut self.excluded,
         };
         Ok(extract(files, indices)?
@@ -229,27 +239,28 @@ impl Project {
                             Err(before) => *branch -= before,
                         }
                     }
-                    let target = children(&mut p.ordered, &path)?;
-                    if at > target.len() {
-                        return Err(Error::Position);
-                    }
-                    target.splice(at..at, moved);
-                    return Ok(());
+                    children(&mut p.ordered, &path)?
                 }
                 Panel::Pending => &mut p.pending,
-                Panel::Excluded => &mut p.excluded,
+                Panel::Excluded => {
+                    if at > p.excluded.len() {
+                        return Err(Error::Position);
+                    }
+                    let files = moved
+                        .into_iter()
+                        .map(|item| match item {
+                            Item::Image { file } => Ok(file),
+                            Item::Group(_) => Err(Error::Position),
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    p.excluded.splice(at..at, files);
+                    return Ok(());
+                }
             };
             if at > list.len() {
                 return Err(Error::Position);
             }
-            let files = moved
-                .into_iter()
-                .map(|item| match item {
-                    Item::Image { file } => Ok(file),
-                    Item::Group(_) => Err(Error::Position),
-                })
-                .collect::<Result<Vec<_>>>()?;
-            list.splice(at..at, files);
+            list.splice(at..at, moved);
             Ok(())
         })
     }
@@ -314,17 +325,23 @@ impl Project {
     }
 
     pub fn ungroup(&mut self, parent: &[usize], index: usize) -> Result<()> {
-        self.edit(|p| {
-            let items = children(&mut p.ordered, parent)?;
-            if index >= items.len() {
-                return Err(Error::Position);
-            }
-            let Item::Group(group) = items.remove(index) else {
-                return Err(Error::Position);
-            };
-            items.splice(index..index, group.children);
-            Ok(())
-        })
+        self.edit(|p| Self::expand_group(children(&mut p.ordered, parent)?, index))
+    }
+
+    /// 在原位解开暂存组的一层，保留其子组。
+    pub fn ungroup_pending(&mut self, index: usize) -> Result<()> {
+        self.edit(|p| Self::expand_group(&mut p.pending, index))
+    }
+
+    fn expand_group(items: &mut Vec<Item>, index: usize) -> Result<()> {
+        if index >= items.len() {
+            return Err(Error::Position);
+        }
+        let Item::Group(group) = items.remove(index) else {
+            return Err(Error::Position);
+        };
+        items.splice(index..index, group.children);
+        Ok(())
     }
 
     pub fn rename_group(&mut self, path: &[usize], name: String) -> Result<()> {
