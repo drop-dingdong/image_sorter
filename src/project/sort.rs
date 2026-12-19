@@ -68,6 +68,9 @@ impl ImportSettings {
                     path.extension()?.to_str()?.to_ascii_lowercase(),
                 ));
             }
+            if name.contains('/') {
+                super::regular_source(dir, name).ok()?;
+            }
             let m = fs::symlink_metadata(path).ok()?;
             if !m.is_file() {
                 return None;
@@ -80,7 +83,10 @@ impl ImportSettings {
             }
         };
         let direction = |cmp: Ordering| if self.descending { cmp.reverse() } else { cmp };
-        let by_name = |a: &String, b: &String| natural(a, b).then_with(|| a.cmp(b));
+        let by_name = |a: &String, b: &String| {
+            natural(a.rsplit('/').next().unwrap(), b.rsplit('/').next().unwrap())
+                .then_with(|| a.cmp(b))
+        };
         if self.by == Name {
             names.sort_by(|a, b| direction(by_name(a, b)));
             return;

@@ -130,13 +130,16 @@ impl Cache {
         if self.pending.len() < 3 && self.pending.insert(key.clone()) {
             let tx = self.tx.clone();
             let ctx = ctx.clone();
-            let path = dir.join(file);
+            let root = dir.to_owned();
             let limit = if large { 3072 } else { 192 };
             let side = limit.min(ctx.input(|i| i.max_texture_side) as u32);
             rayon::spawn(move || {
-                let decoded = std::panic::catch_unwind(|| decode(&path, side))
-                    .ok()
-                    .flatten();
+                let decoded = std::panic::catch_unwind(|| {
+                    crate::project::regular_source(&root, &key.file).ok()?;
+                    decode(&root.join(&key.file), side)
+                })
+                .ok()
+                .flatten();
                 let _ = tx.send((key, decoded));
                 ctx.request_repaint();
             });

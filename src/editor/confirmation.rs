@@ -13,9 +13,11 @@ enum Prompt {
     Save {
         next: Next,
         settings_only: bool,
+        scan_changed: bool,
         details: Vec<String>,
     },
     Recover(Recovery),
+    Review(Box<Board>),
 }
 
 pub(super) struct Dialog {
@@ -27,6 +29,7 @@ enum Choice {
     Save,
     Discard,
     Restore,
+    Accept,
     StartFresh,
     Cancel,
 }
@@ -65,6 +68,13 @@ fn details(b: &Board) -> Vec<String> {
             changes.imported
         ));
     }
+    if b.scan_changed() {
+        let new = b.project.scan_options();
+        lines.push(format!(
+            "Subfolders · depth {} → {} · child orders {} · skip copies {}",
+            b.saved_scan.depth, new.depth, new.prefer_records, new.skip_exports
+        ));
+    }
     if changes.pattern {
         lines.push(format!(
             "Export naming pattern   {} → {}",
@@ -93,11 +103,16 @@ impl Dialog {
             Prompt::Save {
                 next,
                 settings_only,
+                scan_changed,
                 details,
             } => {
                 let opening = matches!(next, Next::Open(_));
                 ui.heading(if *settings_only {
-                    "Save changed export settings?"
+                    if *scan_changed {
+                        "Save changed project settings?"
+                    } else {
+                        "Save changed export settings?"
+                    }
                 } else if opening {
                     "Save before opening the folder?"
                 } else {
@@ -107,7 +122,7 @@ impl Dialog {
                     ui.label(line);
                 }
                 if *settings_only {
-                    ui.label("The order is unchanged. Discard keeps the exported copies.");
+                    ui.label("The order is unchanged. Discard leaves image files untouched.");
                 } else {
                     ui.label("Discarding changes leaves the original image files untouched.");
                 }
@@ -123,6 +138,25 @@ impl Dialog {
                     }
                     if ui.button("Discard").clicked() {
                         choice = Some(Choice::Discard);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(Choice::Cancel);
+                    }
+                });
+            }
+            Prompt::Review(board) => {
+                ui.heading("Review subfolder import");
+                ui.label(board.dir.display().to_string());
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| {
+                        for notice in &board.notices {
+                            ui.label(notice);
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Open folder").clicked() {
+                        choice = Some(Choice::Accept);
                     }
                     if ui.button("Cancel").clicked() {
                         choice = Some(Choice::Cancel);
@@ -165,6 +199,7 @@ impl Editor {
                 prompt: Prompt::Save {
                     next,
                     settings_only: !board.order_dirty,
+                    scan_changed: board.scan_changed(),
                     details: details(board),
                 },
                 error: None,
@@ -211,6 +246,12 @@ impl Editor {
 
     fn finish_open(&mut self, result: Result<Board, Error>) {
         match result {
+            Ok(b) if !b.notices.is_empty() => {
+                self.confirm = Some(Dialog {
+                    prompt: Prompt::Review(Box::new(b)),
+                    error: None,
+                });
+            }
             Ok(b) => self.install(b),
             Err(Error::Version(v)) if v > MAX_VERSION => {
                 self.message = format!(
@@ -244,6 +285,11 @@ impl Editor {
         };
         match (&dialog.prompt, choice) {
             (_, Choice::Cancel) => (),
+            (Prompt::Review(_), Choice::Accept) => {
+                if let Prompt::Review(board) = dialog.prompt {
+                    self.install(*board);
+                }
+            }
             (Prompt::Save { next, .. }, action @ (Choice::Save | Choice::Discard)) => {
                 if matches!(action, Choice::Save) {
                     let Some(b) = self.board.as_mut() else {
@@ -404,13 +450,14 @@ mod tests {
             editor.request(request());
             let Prompt::Save {
                 settings_only,
+                scan_changed,
                 details,
                 ..
             } = &editor.confirm.as_ref().unwrap().prompt
             else {
                 panic!()
             };
-            assert!(*settings_only);
+            assert!(*settings_only && !*scan_changed);
             assert_eq!(details.len(), 2);
             assert!(details[1].contains("a2b3 → a1b2"));
             editor.resolve(Choice::Cancel);
@@ -470,6 +517,39 @@ mod tests {
                 assert_eq!(editor.board.unwrap().dir, next.path());
             }
         }
+    }
+
+    #[test]
+    fn child_warnings_allow_cancelling_before_replacing_the_current_project() {
+        let (old, mut editor) = fixture();
+        let new = tempdir().unwrap();
+        let mut p = Project::default();
+        p.refresh_with_options(
+            new.path(),
+            Default::default(),
+            crate::project::ScanOptions {
+                depth: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        p.save(new.path()).unwrap();
+        let child = new.path().join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("a.png"), []).unwrap();
+        fs::write(child.join(RECORD), b"{bad").unwrap();
+        editor.open(new.path().into());
+        assert!(matches!(
+            editor.confirm.as_ref().unwrap().prompt,
+            Prompt::Review(_)
+        ));
+        editor.resolve(Choice::Cancel);
+        assert_eq!(editor.board.as_ref().unwrap().dir, old.path());
+        editor.open(new.path().into());
+        editor.resolve(Choice::Accept);
+        assert_eq!(editor.board.as_ref().unwrap().dir, new.path());
+        assert_eq!(editor.board.as_ref().unwrap().project.pending().len(), 1);
+        assert_eq!(fs::read(child.join(RECORD)).unwrap(), b"{bad");
     }
 
     #[test]

@@ -19,13 +19,14 @@ mod scan;
 mod sort;
 pub use sort::{ImportSettings, SortBy};
 pub(crate) mod storage;
-pub use scan::Changes;
+pub use scan::{Changes, ScanOptions};
+pub(crate) use scan::{Insertions, ScanPlan, regular_source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;
 pub use storage::RECORD;
-pub(crate) const MAX_VERSION: u64 = 2;
-const MAX_GROUP_DEPTH: usize = 32;
+pub(crate) const MAX_VERSION: u64 = 3;
+pub const MAX_GROUP_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -72,6 +73,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "ImportSettings::is_default")]
     pub import_settings: ImportSettings,
     pub export_pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recursion: Option<ScanOptions>,
 }
 
 impl Default for Project {
@@ -83,6 +86,7 @@ impl Default for Project {
             excluded: vec![],
             import_settings: ImportSettings::default(),
             export_pattern: None,
+            recursion: None,
         }
     }
 }
@@ -126,9 +130,11 @@ impl Project {
         &self.excluded
     }
 
-    // 仅暂存整组时需要新版记录。移走最后一个组后仍可保存旧版格式。
+    // 未启用递归的工程仍保存为版本 1 或 2。
     fn record_version(&self) -> u32 {
-        if self.pending.iter().any(|i| matches!(i, Item::Group(_))) {
+        if self.recursion.is_some() {
+            3
+        } else if self.pending.iter().any(|i| matches!(i, Item::Group(_))) {
             2
         } else {
             1
@@ -156,6 +162,7 @@ impl Project {
         if self.version != self.record_version() {
             return Err(Error::Version(self.version.into()));
         }
+        self.scan_options().validate()?;
         let mut files = vec![];
         collect(&self.ordered, 0, &mut files)?;
         collect(&self.pending, 0, &mut files)?;
@@ -164,7 +171,7 @@ impl Project {
             .into_iter()
             .chain(self.excluded.iter().map(String::as_str))
         {
-            if file.contains(['/', '\\', '\0']) || !scan::supported(std::path::Path::new(file)) {
+            if (self.recursion.is_none() && file.contains('/')) || !scan::valid_image_path(file) {
                 return Err(Error::File(file.into()));
             }
             if !unique.insert(file) {

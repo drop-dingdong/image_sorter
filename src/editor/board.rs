@@ -1,5 +1,7 @@
 use super::selection::Selection;
-use crate::project::{Error, Group, ImportSettings, Item, Panel, Project, storage};
+use crate::project::{
+    Error, Group, ImportSettings, Insertions, Item, Panel, Project, ScanOptions, ScanPlan, storage,
+};
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -18,12 +20,17 @@ struct Location {
 }
 
 impl Location {
-    fn insert_pending(&mut self, at: usize, count: usize) {
-        self.selection.insert_pending(at, count);
-        if let Some(Source(Lane::Pending, i)) = &mut self.focus
-            && *i >= at
-        {
-            *i += count;
+    fn insert_pending(&mut self, insertions: Insertions) {
+        for (at, count) in insertions {
+            if count == 0 {
+                continue;
+            }
+            self.selection.insert_pending(at, count);
+            if let Some(Source(Lane::Pending, i)) = &mut self.focus
+                && *i >= at
+            {
+                *i += count;
+            }
         }
     }
 }
@@ -93,6 +100,8 @@ pub struct Board {
     baseline: Project,
     imported: usize,
     pub deadline: Option<Instant>,
+    pub saved_scan: ScanOptions,
+    pub notices: Vec<String>,
 }
 
 impl Board {
@@ -110,16 +119,20 @@ impl Board {
             Some(data) => Project::from_json(data)?,
             None => Project::default(),
         };
-        let changes = project.refresh_with(&dir, order)?;
+        let saved_scan = project.scan_options();
+        let plan = project.plan_scan(&dir, order, saved_scan)?;
+        let first = plan
+            .apply(&mut project)
+            .into_iter()
+            .find(|&(_, n)| n > 0)
+            .map(|(i, _)| Source(Lane::Pending, i));
+        let changes = plan.changes;
         let order_dirty = !changes.added.is_empty();
-        let reveal = saved.is_some() && !changes.added.is_empty();
-        let first = if order.prepend {
-            project.pending_prefix()
-        } else {
-            project.pending().len() - changes.added.len()
-        };
+        let reveal = saved.is_some() && first.is_some();
         Ok(Self {
             dir,
+            saved_scan,
+            notices: plan.notices,
             baseline: project.clone(),
             project,
             path: vec![],
@@ -128,7 +141,7 @@ impl Board {
             order_dirty,
             imported: changes.added.len(),
             new_files: changes.added.into_iter().collect(),
-            focus: reveal.then_some(Source(Lane::Pending, first)),
+            focus: first.filter(|_| reveal),
             reveal,
             undo: VecDeque::new(),
             redo: vec![],
@@ -138,39 +151,51 @@ impl Board {
     }
 
     pub fn refresh(&mut self, order: ImportSettings) -> Result<(), Error> {
-        let changes = self.project.refresh_with(&self.dir, order)?;
-        self.missing = changes.missing.into_iter().collect();
-        self.new_files = changes.added.iter().cloned().collect();
-        if !self.new_files.is_empty() {
-            let count = changes.added.len();
-            self.imported += count;
-            self.baseline.add_pending(&changes.added, order.prepend);
-            let first = if order.prepend {
-                self.project.pending_prefix()
-            } else {
-                self.project.pending().len() - count
-            };
-            self.selection.insert_pending(first, count);
-            // 每步只存一端的工程。由当前状态向两侧走，分别计算操作前后的插入位置。
-            let mut after = first;
-            for snapshot in self.undo.iter_mut().rev() {
-                let before = snapshot.project.add_pending(&changes.added, order.prepend);
-                snapshot.before.insert_pending(before, count);
-                snapshot.after.insert_pending(after, count);
-                after = before;
+        let plan = self
+            .project
+            .plan_scan(&self.dir, order, self.project.scan_options())?;
+        self.apply_scan(plan);
+        Ok(())
+    }
+
+    pub(super) fn apply_scan(&mut self, plan: ScanPlan) {
+        let positions = plan.apply(&mut self.project);
+        self.imported += plan.changes.added.len();
+        plan.apply(&mut self.baseline);
+        for (at, count) in positions {
+            if count > 0 {
+                self.selection.insert_pending(at, count);
             }
-            let mut before = first;
-            for snapshot in self.redo.iter_mut().rev() {
-                let after = snapshot.project.add_pending(&changes.added, order.prepend);
-                snapshot.before.insert_pending(before, count);
-                snapshot.after.insert_pending(after, count);
-                before = after;
-            }
-            self.focus = Some(Source(Lane::Pending, first));
+        }
+        // 每个历史状态中的前导暂存组数量可能不同，插入位置必须分别计算。
+        let mut after = positions;
+        for snapshot in self.undo.iter_mut().rev() {
+            let before = plan.apply(&mut snapshot.project);
+            snapshot.before.insert_pending(before);
+            snapshot.after.insert_pending(after);
+            after = before;
+        }
+        let mut before = positions;
+        for snapshot in self.redo.iter_mut().rev() {
+            let after = plan.apply(&mut snapshot.project);
+            snapshot.before.insert_pending(before);
+            snapshot.after.insert_pending(after);
+            before = after;
+        }
+        if let Some((i, _)) = positions.into_iter().find(|&(_, n)| n > 0) {
+            self.focus = Some(Source(Lane::Pending, i));
             self.reveal = true;
+        }
+        self.missing = plan.changes.missing.into_iter().collect();
+        self.new_files = plan.changes.added.into_iter().collect();
+        self.notices = plan.notices;
+        if !self.new_files.is_empty() {
             self.changed();
         }
-        Ok(())
+    }
+
+    pub fn scan_changed(&self) -> bool {
+        self.saved_scan != self.project.scan_options()
     }
 
     pub fn save(&mut self) -> Result<(), Error> {
@@ -180,6 +205,7 @@ impl Board {
                 .write_record(&self.dir, Some(self.saved.as_deref()))?,
         );
         self.baseline = self.project.clone();
+        self.saved_scan = self.project.scan_options();
         self.imported = 0;
         self.order_dirty = false;
         Ok(())
@@ -219,7 +245,7 @@ impl Board {
     }
 
     pub(super) fn has_changes(&self) -> bool {
-        self.order_dirty || self.pattern_changed()
+        self.order_dirty || self.pattern_changed() || self.scan_changed()
     }
 
     pub(super) fn can_save(&self) -> bool {
@@ -1185,5 +1211,97 @@ mod history_tests {
         let custom = Board::open(dir.path().into(), settings).unwrap();
         assert_eq!(names(normal.project.pending()), ["x2.jpg", "x10.jpg"]);
         assert_eq!(names(custom.project.pending()), ["x10.jpg", "x2.jpg"]);
+    }
+}
+
+#[cfg(test)]
+mod recursive_history {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn refresh_shifts_group_and_file_positions_on_both_history_branches() {
+        for prepend in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            fs::create_dir(root.join("folder")).unwrap();
+            for name in ["a.jpg", "b.jpg", "folder/a.jpg", "folder/b.jpg"] {
+                fs::write(root.join(name), []).unwrap();
+            }
+            let order = ImportSettings {
+                prepend,
+                ..Default::default()
+            };
+            let mut board = Board::open(root.into(), order).unwrap();
+            let options = ScanOptions {
+                depth: 1,
+                ..Default::default()
+            };
+            let plan = board.project.plan_scan(root, order, options).unwrap();
+            assert_eq!(board.project.pending().len(), 2);
+            board.apply_scan(plan);
+            assert_eq!(board.project.pending().len(), 3);
+            assert_eq!(board.unsaved().imported, 4);
+            assert!(board.scan_changed() && !board.can_step(false));
+            board.save().unwrap();
+            board.selection.replace(Lane::Pending, [0, 2]);
+            board.focus = Some(Source(Lane::Pending, 2));
+            board
+                .place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+                .unwrap();
+            board.step(false);
+            fs::write(root.join("folder/x.jpg"), []).unwrap();
+            fs::write(root.join("c.jpg"), []).unwrap();
+            board.refresh(order).unwrap();
+            let before = board.project.clone();
+            assert_eq!(before.pending().len(), 5);
+            assert_eq!(board.unsaved().order, OrderChange::Unchanged);
+            let expected = if prepend { [1, 4] } else { [0, 3] };
+            assert_eq!(board.selection.indices().collect::<Vec<_>>(), expected);
+            board.step(true);
+            assert_eq!(board.current().len(), 2);
+            assert_eq!(board.project.pending().len(), 3);
+            fs::write(root.join("folder/y.jpg"), []).unwrap();
+            board.refresh(order).unwrap();
+            assert_eq!(board.unsaved().order, OrderChange::Undo(1));
+            board.step(false);
+            assert_eq!(board.unsaved().order, OrderChange::Unchanged);
+            assert_eq!(board.project.pending().len(), 6);
+            let expected = if prepend { [2, 5] } else { [0, 4] };
+            assert_eq!(board.selection.indices().collect::<Vec<_>>(), expected);
+            assert!(board.focus == Some(Source(Lane::Pending, expected[1])));
+            assert!(
+                board
+                    .project
+                    .pending()
+                    .iter()
+                    .any(|i| matches!(i,Item::Group(g) if g.name=="folder_new_2"))
+            );
+            board.step(true);
+            board.save().unwrap();
+            let reopened = Board::open(root.into(), order).unwrap();
+            assert_eq!(reopened.project, board.project);
+            assert!(reopened.new_files.is_empty() && !reopened.has_changes());
+        }
+    }
+
+    #[test]
+    fn depth_only_change_is_a_setting_and_does_not_trigger_autosave() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.save().unwrap();
+        let opts = ScanOptions {
+            depth: 3,
+            ..Default::default()
+        };
+        let plan = b
+            .project
+            .plan_scan(dir.path(), Default::default(), opts)
+            .unwrap();
+        b.apply_scan(plan);
+        assert!(b.scan_changed() && b.has_changes());
+        assert!(!b.order_dirty && b.deadline.is_none() && !b.can_step(false));
+        b.save().unwrap();
+        assert_eq!(Project::open(dir.path()).unwrap().0.scan_options(), opts);
     }
 }

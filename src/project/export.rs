@@ -58,45 +58,87 @@ impl Manifest {
     }
 }
 
-// 分层导出的子目录也可作为独立工作目录打开。只匹配最近的清单，
-// 未知版本、损坏、改名或无法核对的条目都回退到磁盘文件名。
-fn source_names(root: &Path) -> Option<BTreeMap<String, String>> {
-    let root = root.canonicalize().ok()?;
-    for dir in root.ancestors().take(super::MAX_GROUP_DEPTH + 1) {
-        let path = dir.join(MARKER);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Ok(meta) if meta.is_file() => (),
-            _ => return None,
-        }
-        let mut manifest: Manifest =
-            serde_json::from_reader(io::BufReader::new(File::open(path).ok()?)).ok()?;
-        if manifest.version != 2 || (dir != root && manifest.layout != Layout::Folders) {
-            return None;
-        }
-        let relative = root.strip_prefix(dir).ok()?;
-        let mut names = BTreeMap::new();
-        for output in manifest.files {
-            let Some(original) = manifest.original_names.remove(&output) else {
-                continue;
-            };
-            let path = Path::new(&output);
-            let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if path.parent() == Some(relative)
-                && validate_component(&original).is_ok()
-                && super::scan::supported(Path::new(&original))
-                && file
-                    .strip_suffix(&original)
-                    .is_some_and(|p| p.ends_with('_'))
-            {
-                names.insert(file.to_owned(), original);
-            }
-        }
-        return Some(names);
+fn read_manifest(dir: &Path) -> io::Result<Option<Manifest>> {
+    let path = dir.join(MARKER);
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(invalid("Expected a regular export manifest")),
+        _ => (),
     }
-    None
+    let manifest: Manifest = serde_json::from_reader(io::BufReader::new(File::open(path)?))?;
+    if !matches!(manifest.version, 1 | 2)
+        || manifest
+            .files
+            .iter()
+            .any(|file| !super::scan::valid_image_path(file))
+    {
+        return Err(invalid("Invalid or unsupported export manifest"));
+    }
+    Ok(Some(manifest))
+}
+
+pub(super) fn listed_files(dir: &Path) -> io::Result<Option<Vec<String>>> {
+    Ok(read_manifest(dir)?.map(|m| m.files))
+}
+
+// 每个来源目录从自身逐级向上查找。不同子目录共享同一份清单，只解析一次。
+fn source_names<'a>(root: &Path, files: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
+    let Ok(root) = root.canonicalize() else {
+        return names;
+    };
+    let mut cache = BTreeMap::new();
+    let mut folders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for file in files {
+        let parent = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+        folders.entry(parent).or_default().push(file);
+    }
+    for (parent, files) in folders {
+        let mut dir = root.clone();
+        if !parent.is_empty()
+            && !parent.split('/').all(|part| {
+                dir.push(part);
+                fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+            })
+        {
+            continue;
+        }
+        for ancestor in dir.ancestors().take(super::MAX_GROUP_DEPTH + 1) {
+            let cached = cache.entry(ancestor.to_owned()).or_insert_with(|| {
+                read_manifest(ancestor).map(|manifest| {
+                    manifest.map(|mut m| {
+                        let mut matched = BTreeMap::new();
+                        if m.version == 2 {
+                            for path in m.files {
+                                if let Some(name) = m.original_names.remove(&path)
+                                    && validate_component(&name).is_ok()
+                                    && super::scan::supported(Path::new(&name))
+                                    && path.strip_suffix(&name).is_some_and(|p| p.ends_with('_'))
+                                {
+                                    matched.insert(ancestor.join(path), name);
+                                }
+                            }
+                        }
+                        (m.layout, matched)
+                    })
+                })
+            });
+            match cached {
+                Ok(None) => continue,
+                Ok(Some((layout, matched))) if ancestor == dir || *layout == Layout::Folders => {
+                    for &file in &files {
+                        if let Some(original) = matched.get(&root.join(file)) {
+                            names.insert(file.to_owned(), original.clone());
+                        }
+                    }
+                }
+                _ => (),
+            }
+            break;
+        }
+    }
+    names
 }
 
 #[derive(Debug)]
@@ -186,9 +228,14 @@ fn collect(
         })?;
         match item {
             Item::Image { file } => {
-                let original_name = options
-                    .keep_name
-                    .then(|| originals.get(file).unwrap_or(file).clone());
+                let basename = file.rsplit('/').next().unwrap();
+                let original_name = options.keep_name.then(|| {
+                    originals
+                        .get(file)
+                        .map(String::as_str)
+                        .unwrap_or(basename)
+                        .to_owned()
+                });
                 let output = if let Some(name) = &original_name {
                     format!("{prefix}{index}_{name}")
                 } else {
@@ -219,7 +266,7 @@ fn collect(
 }
 
 // 仅复制 Ordered 的结构，按相同的深度优先顺序使用副本文件名。
-fn output_record(project: &Project, pattern: &str, entries: &[Entry]) -> Project {
+fn output_record(project: &Project, pattern: &str, entries: &[Entry], layout: Layout) -> Project {
     fn rename(items: &mut [Item], entries: &mut std::slice::Iter<'_, Entry>) {
         for item in items {
             match item {
@@ -237,6 +284,18 @@ fn output_record(project: &Project, pattern: &str, entries: &[Entry]) -> Project
         export_pattern: Some(pattern.to_owned()),
         ..Project::default()
     };
+    if layout == Layout::Folders {
+        let depth = entries
+            .iter()
+            .map(|e| e.output.matches('/').count())
+            .max()
+            .unwrap_or(0);
+        record.recursion = Some(super::ScanOptions {
+            depth: depth.max(1) as u8,
+            ..Default::default()
+        });
+        record.version = record.record_version();
+    }
     rename(&mut record.ordered, &mut entries.iter());
     record
 }
@@ -245,18 +304,6 @@ fn write_json(path: &Path, data: &impl serde::Serialize) -> io::Result<()> {
     let mut file = File::create_new(path)?;
     file.write_all(&serde_json::to_vec_pretty(data)?)?;
     file.sync_all()
-}
-
-fn check_source(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    if !meta.is_file() {
-        return Err(invalid(format!(
-            "Expected a regular file: {}",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 impl Plan {
@@ -271,17 +318,12 @@ impl Plan {
         pattern: &str,
         options: Options,
     ) -> io::Result<Self> {
-        if options.write_record && options.layout != Layout::Flat {
-            return Err(invalid(
-                "An editable order record currently requires flat export",
-            ));
-        }
-        project.files().map_err(|e| invalid(e.to_string()))?;
+        let files = project.files().map_err(|e| invalid(e.to_string()))?;
         let names = IndexName::new(pattern)
             .ok_or_else(|| invalid("Invalid pattern or capacity overflow. Try a2b3."))?;
         let mut entries = Vec::new();
         let originals = if options.keep_name {
-            source_names(root).unwrap_or_default()
+            source_names(root, files.into_iter())
         } else {
             BTreeMap::new()
         };
@@ -318,7 +360,7 @@ impl Plan {
         }
         let record = options
             .write_record
-            .then(|| output_record(project, pattern, &entries));
+            .then(|| output_record(project, pattern, &entries, options.layout));
         if let Some(record) = &record {
             record.files().map_err(|e| invalid(e.to_string()))?;
         }
@@ -356,7 +398,8 @@ impl Plan {
         // 在后台检查全部源文件，避免已知缺失时仍复制大量数据。
         for entry in &self.entries {
             check_cancel()?;
-            check_source(&self.root.join(&entry.source))?;
+            super::regular_source(&self.root, &entry.source)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
         }
         let parent = parent_of(&self.target);
         let stage = tempfile::Builder::new()
@@ -367,7 +410,7 @@ impl Plan {
             check_cancel()?;
             let source = self.root.join(&entry.source);
             let mut copy = || -> io::Result<()> {
-                check_source(&source)?;
+                super::regular_source(&self.root, &entry.source)?;
                 let mut options = File::options();
                 options.read(true);
                 #[cfg(target_os = "linux")]
@@ -605,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_check_each_component_and_reject_unreadable_record_layout() {
+    fn folders_check_each_component_and_reopen_nested_record() {
         let (dir, mut p, out) = fixture();
         let mut options = Options {
             layout: Layout::Folders,
@@ -616,7 +659,13 @@ mod tests {
         assert!(Plan::new(&p, dir.path(), &out, "a1b1").is_err());
         assert!(Plan::with_options(&p, dir.path(), &out, "a1b1", options).is_ok());
         options.write_record = true;
-        assert!(Plan::with_options(&p, dir.path(), &out, "a1b1", options).is_err());
+        let record_out = dir.path().join("folders");
+        let plan = Plan::with_options(&p, dir.path(), &record_out, "a1b1", options).unwrap();
+        plan.execute(|_| {}).unwrap();
+        let (loaded, changes) = Project::open(&record_out).unwrap();
+        assert_eq!(loaded.scan_options().depth, 2);
+        assert_eq!(changes, crate::project::Changes::default());
+        assert_eq!(loaded.files().unwrap().len(), 2);
         options.write_record = false;
         for name in ["../other", "x/y", "x\\y", "x:", "x."] {
             p.rename_group(&[0], name.into()).unwrap();

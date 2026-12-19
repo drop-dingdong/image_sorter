@@ -344,3 +344,299 @@ fn staged_record_checks_duplicate_files_empty_groups_and_schema() {
     json["pending"][0]["children"] = serde_json::json!([]);
     assert!(matches!(parse(&json), Err(Error::Group)));
 }
+
+fn recursive(depth: u8) -> super::ScanOptions {
+    super::ScanOptions {
+        depth,
+        ..Default::default()
+    }
+}
+
+fn group_item(name: &str, children: Vec<Item>) -> Item {
+    Item::Group(super::Group {
+        name: name.into(),
+        children,
+    })
+}
+
+#[test]
+fn recursion_depth_reopen_and_moved_files_respect_parent_order() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("甲/子")).unwrap();
+    fs::create_dir(root.join("乙")).unwrap();
+    for file in ["same.jpg", "甲/same.jpg", "乙/same.jpg", "甲/子/a.jpg"] {
+        fs::write(root.join(file), file).unwrap();
+    }
+    let (mut p, _) = Project::open(root).unwrap();
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    p.save(root).unwrap();
+    let changes = p
+        .refresh_with_options(root, Default::default(), recursive(1))
+        .unwrap();
+    assert_eq!(changes.added, ["乙/same.jpg", "甲/same.jpg"]);
+    assert_eq!(p.pending().len(), 2);
+    assert_eq!(p.ordered(), [image("same.jpg")]);
+    p.move_item(Pending, 1, Ordered(&[]), 1).unwrap();
+    p.rename_group(&[1], "Travel".into()).unwrap();
+    p.save(root).unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap()["version"], 3);
+    let (mut q, changes) = Project::open(root).unwrap();
+    assert_eq!(q, p);
+    assert_eq!(changes, Changes::default());
+    fs::write(root.join("甲/2.png"), []).unwrap();
+    fs::write(root.join("甲/10.png"), []).unwrap();
+    fs::rename(root.join("乙/same.jpg"), root.join("甲/other.jpg")).unwrap();
+    let changes = q
+        .refresh_with_options(root, Default::default(), recursive(2))
+        .unwrap();
+    assert_eq!(changes.missing, ["乙/same.jpg"]);
+    assert_eq!(
+        changes.added,
+        ["甲/子/a.jpg", "甲/2.png", "甲/10.png", "甲/other.jpg"]
+    );
+    assert_eq!(q.ordered(), p.ordered());
+    assert_eq!(
+        q.pending()[1],
+        group_item(
+            "甲_new",
+            vec![
+                group_item("子", vec![image("甲/子/a.jpg")]),
+                image("甲/2.png"),
+                image("甲/10.png"),
+                image("甲/other.jpg")
+            ]
+        )
+    );
+    fs::write(root.join("甲/later.jpg"), []).unwrap();
+    let shrink = q
+        .refresh_with_options(root, Default::default(), recursive(0))
+        .unwrap();
+    assert_eq!(shrink.missing, ["乙/same.jpg"]);
+    assert!(shrink.added.is_empty());
+    assert_eq!(q.ordered(), p.ordered());
+    q.save(root).unwrap();
+    assert_eq!(Project::open(root).unwrap().0, q);
+}
+
+#[test]
+fn child_is_an_initial_snapshot_with_optional_exclusions_and_new_first() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let child = root.join("gp");
+    fs::create_dir(&child).unwrap();
+    for name in ["a.png", "b.png", "c.png", "d.png"] {
+        fs::write(child.join(name), []).unwrap();
+    }
+    let mut c = sample();
+    c.move_item(Ordered(&[]), 1, Excluded, 0).unwrap();
+    c.move_item(Ordered(&[]), 0, Pending, 0).unwrap();
+    c.group(&[], 0..2, "CD".into()).unwrap();
+    c.save(&child).unwrap();
+    let before = fs::read(child.join(RECORD)).unwrap();
+    fs::write(child.join("new.png"), []).unwrap();
+    let mut plain = Project::default();
+    plain
+        .refresh_with_options(
+            root,
+            Default::default(),
+            super::ScanOptions {
+                prefer_records: false,
+                ..recursive(1)
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        plain.pending(),
+        [group_item(
+            "gp",
+            ["a", "b", "c", "d", "new"]
+                .map(|s| image(&format!("gp/{s}.png")))
+                .to_vec()
+        )]
+    );
+    for prepend in [true, false] {
+        let mut p = Project::default();
+        p.refresh_with_options(
+            root,
+            super::ImportSettings {
+                prepend,
+                ..Default::default()
+            },
+            recursive(1),
+        )
+        .unwrap();
+        let mut expected = vec![
+            group_item("CD", vec![image("gp/c.png"), image("gp/d.png")]),
+            image("gp/a.png"),
+        ];
+        expected.insert(if prepend { 0 } else { 2 }, image("gp/new.png"));
+        assert_eq!(p.pending(), [group_item("gp", expected)]);
+        assert_eq!(p.excluded(), ["gp/b.png"]);
+        p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+        p.ungroup(&[], 0).unwrap();
+        p.save(root).unwrap();
+        assert_eq!(fs::read(child.join(RECORD)).unwrap(), before);
+    }
+    let saved = Project::load(root).unwrap();
+    fs::write(child.join(RECORD), b"{bad").unwrap();
+    fs::write(child.join("extra.png"), []).unwrap();
+    let plan = saved
+        .plan_scan(root, Default::default(), recursive(1))
+        .unwrap();
+    assert!(plan.notices.is_empty());
+    assert_eq!(
+        plan.groups,
+        [group_item("gp_new", vec![image("gp/extra.png")])]
+    );
+    assert_eq!(Project::open(root).unwrap().0.ordered(), saved.ordered());
+}
+
+#[test]
+fn rooted_export_is_readable_while_parent_filters_only_manifest_paths() {
+    use super::export::{Layout, Options, Plan};
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.png"), b"a").unwrap();
+    let (mut p, _) = Project::open(root).unwrap();
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    p.group(&[], 0..1, "GP".into()).unwrap();
+    for keep_name in [false, true] {
+        let out = root.join(if keep_name { "keep" } else { "number" });
+        let options = Options {
+            layout: Layout::Folders,
+            keep_name,
+            write_record: true,
+        };
+        Plan::with_options(&p, root, &out, "a1b1", options)
+            .unwrap()
+            .execute(|_| {})
+            .unwrap();
+        assert_eq!(Project::open(&out).unwrap().1, Changes::default());
+        fs::write(out.join("a0_GP/later.png"), b"new").unwrap();
+    }
+    let plan = p.plan_scan(root, Default::default(), recursive(2)).unwrap();
+    assert_eq!((plan.exports.len(), plan.copies), (2, 2));
+    assert_eq!(
+        plan.changes.added,
+        ["keep/a0_GP/later.png", "number/a0_GP/later.png"]
+    );
+    let options = super::ScanOptions {
+        skip_exports: false,
+        ..recursive(2)
+    };
+    p.refresh_with_options(root, Default::default(), options)
+        .unwrap();
+    assert_eq!(p.files().unwrap().len(), 5);
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    let again = Plan::with_options(
+        &p,
+        root,
+        &root.join("again"),
+        "a1b2",
+        Options {
+            keep_name: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        again
+            .entries()
+            .iter()
+            .any(|e| e.source == "keep/a0_GP/a0_a.png" && e.output.ends_with("_a00_a.png"))
+    );
+    assert!(
+        !again
+            .entries()
+            .iter()
+            .any(|e| e.output.contains("_a0_a.png"))
+    );
+}
+
+#[test]
+fn flatten_only_overflow_and_warn_on_invalid_child_records() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let child = root.join("album");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("x.jpg"), []).unwrap();
+    let (mut p, _) = Project::open(&child).unwrap();
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    for i in 0..32 {
+        p.group(&[], 0..1, format!("g{i}")).unwrap();
+    }
+    p.save(&child).unwrap();
+    let mut parent = Project::default();
+    let plan = parent
+        .plan_scan(root, Default::default(), recursive(1))
+        .unwrap();
+    assert_eq!(plan.notices.len(), 1);
+    assert!(plan.notices[0].contains("flatten in order: 1"));
+    plan.apply(&mut parent);
+    parent.save(root).unwrap();
+    let (reopened, _) = Project::open(root).unwrap();
+    let mut items = reopened.pending();
+    for _ in 0..32 {
+        let [Item::Group(g)] = items else { panic!() };
+        items = &g.children;
+    }
+    assert_eq!(items, [image("album/x.jpg")]);
+    fs::write(child.join(RECORD), b"{").unwrap();
+    let plan = Project::default()
+        .plan_scan(root, Default::default(), recursive(1))
+        .unwrap();
+    assert!(plan.notices[0].contains("Child order ignored"));
+    assert_eq!(plan.changes.added, ["album/x.jpg"]);
+}
+
+#[test]
+fn recursive_paths_are_validated_and_scan_failure_is_atomic() {
+    let dir = tempdir().unwrap();
+    let mut p = Project::default();
+    p.refresh_with_options(dir.path(), Default::default(), recursive(1))
+        .unwrap();
+    let old = p.clone();
+    assert!(
+        p.refresh_with_options(dir.path(), Default::default(), recursive(33))
+            .is_err()
+    );
+    assert_eq!(p, old);
+    let mut json = serde_json::to_value(&p).unwrap();
+    for name in [
+        "../x.jpg",
+        "/x.jpg",
+        "gp/./x.jpg",
+        "gp/../x.jpg",
+        "a//x.jpg",
+        "gp\\x.jpg",
+        "C:/x.jpg",
+    ] {
+        json["pending"] = serde_json::json!([name]);
+        assert!(Project::from_json(json.to_string().as_bytes()).is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_folder_is_never_imported_or_exported() {
+    let dir = tempdir().unwrap();
+    let other = tempdir().unwrap();
+    fs::create_dir(dir.path().join("child")).unwrap();
+    fs::write(dir.path().join("child/x.png"), b"original").unwrap();
+    fs::write(other.path().join("x.png"), b"wrong").unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("cycle")).unwrap();
+    let mut p = Project::default();
+    p.refresh_with_options(dir.path(), Default::default(), recursive(32))
+        .unwrap();
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    fs::rename(dir.path().join("child"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(other.path(), dir.path().join("child")).unwrap();
+    let changes = p.refresh(dir.path()).unwrap();
+    assert_eq!(changes.missing, ["child/x.png"]);
+    assert_eq!(changes.added, ["moved/x.png"]);
+    let out = dir.path().join("out");
+    let plan = super::export::Plan::new(&p, dir.path(), &out, "a1b2").unwrap();
+    assert!(plan.execute(|_| {}).is_err());
+    assert!(!out.exists());
+}

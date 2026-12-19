@@ -7,6 +7,7 @@ mod fonts;
 mod preferences;
 mod scroll;
 mod selection;
+mod subfolders;
 mod view;
 mod viewer;
 use crate::dir::{InputState, RectHintInput};
@@ -25,6 +26,7 @@ pub struct Editor {
     message: String,
     confirm: Option<confirmation::Dialog>,
     export: Option<export::Dialog>,
+    scan: Option<subfolders::Dialog>,
     drag: Option<view::Drag>,
     group_name: String,
     cache: cache::Cache,
@@ -51,11 +53,14 @@ impl Editor {
     }
 
     fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
-        let shortcut = self.confirm.is_none() && self.export.is_none() && self.drag.is_none();
+        let shortcut = self.confirm.is_none()
+            && self.export.is_none()
+            && self.scan.is_none()
+            && self.drag.is_none();
         let mut open = false;
         ui.horizontal(|ui| {
             ui.heading("Image Sorter");
-            let width = (ui.available_width() - 420.).clamp(170., 620.);
+            let width = (ui.available_width() - 505.).clamp(170., 620.);
             let rect = ui.allocate_space(vec2(width, 30.)).1;
             RectHintInput::new_with_specifal_font_size(
                 &mut self.directory,
@@ -80,17 +85,22 @@ impl Editor {
                     .clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
                 {
-                    match b.refresh(self.prefs.initial) {
-                        Ok(()) => {
-                            self.message = format!("Refresh complete · {} new", b.new_files.len());
-                            self.cache.clear();
+                    if b.project.scan_options().depth > 0 {
+                        self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, true));
+                    } else {
+                        match b.refresh(self.prefs.initial) {
+                            Ok(()) => {
+                                self.message =
+                                    format!("Refresh complete · {} new", b.new_files.len());
+                                self.cache.clear();
+                            }
+                            Err(e) => self.message = format!("Refresh failed: {e}"),
                         }
-                        Err(e) => self.message = format!("Refresh failed: {e}"),
                     }
                 }
                 let save = ui
                     .add_enabled(b.can_save(), egui::Button::new("Save order"))
-                    .on_hover_text("Ctrl+S · Save the order and export settings together.")
+                    .on_hover_text("Ctrl+S · Save the order and project settings together.")
                     .on_disabled_hover_text("No unsaved changes.");
                 if save.clicked()
                     || shortcut
@@ -115,6 +125,24 @@ impl Editor {
                 {
                     self.export = Some(export::Dialog::new(b));
                     self.drag = None;
+                }
+                let depth = b.project.scan_options().depth;
+                let mut label = if depth > 0 {
+                    format!("Subfolders {depth}")
+                } else {
+                    "Subfolders".to_owned()
+                };
+                if b.scan_changed() {
+                    label.push_str(" •");
+                }
+                if ui
+                    .button(label)
+                    .on_hover_text(
+                        "Preview subfolders and change the scan depth for the open project.",
+                    )
+                    .clicked()
+                {
+                    self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, false));
                 }
             }
             self.prefs.menu(ui);
@@ -209,15 +237,16 @@ impl eframe::App for Editor {
             if ui.ctx().input(|i| i.viewport().close_requested())
                 && (self.confirm.is_some()
                     || self.export.is_some()
+                    || self.scan.is_some()
                     || self.board.as_ref().is_some_and(Board::has_changes))
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.export.is_none() && self.confirm.is_none() {
+                if self.export.is_none() && self.scan.is_none() && self.confirm.is_none() {
                     self.request(Next::Close);
                 }
             }
-            if self.export.is_some() || self.confirm.is_some() {
+            if self.export.is_some() || self.scan.is_some() || self.confirm.is_some() {
                 self.drag = None;
                 ui.disable();
             }
@@ -313,7 +342,7 @@ impl eframe::App for Editor {
                 ui.add_space(60.);
                 ui.vertical_centered(|ui| {
                     ui.heading("Open an image folder to start sorting");
-                    ui.label("Enter a folder path above. New files appear in Pending.");
+                    ui.label("Open a folder, then use Subfolders to include nested folders.");
                     ui.label(
                         "Save order writes .image_sorter.json and leaves the images untouched.",
                     );
@@ -324,6 +353,15 @@ impl eframe::App for Editor {
             && dialog.show(ui, b, &mut self.message)
         {
             self.export = None;
+        }
+        if let (Some(dialog), Some(b)) = (&mut self.scan, &mut self.board)
+            && dialog.show(ui, b, self.prefs.initial)
+        {
+            if let Some(message) = self.scan.take().unwrap().finish(b) {
+                self.message = message;
+                self.cache.clear();
+            }
+            ui.ctx().request_repaint();
         }
         self.confirmation(ui);
         self.prefs_dirty |= old != self.prefs;
@@ -338,6 +376,7 @@ impl eframe::App for Editor {
             && self.prefs.autosave
             && self.confirm.is_none()
             && self.export.is_none()
+            && self.scan.is_none()
         {
             if !old.autosave {
                 b.changed();

@@ -136,11 +136,8 @@ impl Dialog {
             ui.separator();
             ui.checkbox(&mut self.options.keep_name, "Keep original name")
                 .on_hover_text("Use the original name from a previous export manifest when available, e.g. aa000_IMG_1.JPG.");
-            let flat = self.options.layout == Layout::Flat;
-            self.options.write_record &= flat;
-            ui.add_enabled(flat, egui::Checkbox::new(&mut self.options.write_record, "Include order record"))
-                .on_hover_text("Save the groups and order in the destination so it can be opened as a project.")
-                .on_disabled_hover_text("Only flat exports can be reopened as a complete project.");
+            ui.checkbox(&mut self.options.write_record, "Include order record")
+                .on_hover_text("Save the groups and order in the destination so it can be opened as a project.");
         });
         let pattern_changed = ui
             .horizontal(|ui| {

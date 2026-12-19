@@ -114,6 +114,13 @@ fn cover_files<'a>(items: &'a [Item], files: &mut Vec<&'a str>) {
     }
 }
 
+fn first_file(items: &[Item]) -> Option<&str> {
+    match items.first()? {
+        Item::Image { file } => Some(file),
+        Item::Group(g) => first_file(&g.children),
+    }
+}
+
 fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect) {
     let mut files = Vec::with_capacity(3);
     cover_files(&group.children, &mut files);
@@ -466,6 +473,7 @@ fn panel(
                             }
                             picture(ui, b, cache, file, image);
                             if prefs.names {
+                                let file = file.rsplit('/').next().unwrap();
                                 let text = if prefs.extensions {
                                     file
                                 } else {
@@ -481,6 +489,13 @@ fn panel(
                         Tile::Folder(g) => {
                             group_cover(ui, b, cache, g, image);
                             caption_text(ui, caption, &g.name);
+                            if staged
+                                && !b.new_files.is_empty()
+                                && first_file(&g.children).is_some_and(|f| b.new_files.contains(f))
+                            {
+                                let area = image.translate(vec2(0., image.height() - 20.));
+                                badge(ui, area, "NEW", Color32::from_rgb(0, 115, 91));
+                            }
                             let description =
                                 format!("{}\nItems at this level · {}", g.name, g.children.len());
                             let hint = if staged {

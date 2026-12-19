@@ -1,11 +1,43 @@
-use super::{Error, Item, Project, Result};
-use std::{collections::BTreeSet, fs, path::Path};
+//! 一次扫描先生成只读导入计划。确认后把同一批新增内容合并到当前工程和历史快照。
+use super::{
+    Error, Group, ImportSettings, Item, MAX_GROUP_DEPTH, Project, Result, export, storage,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{fs, io, path::Path};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub added: Vec<String>,
-    /// 本次扫描仍然缺失的全部文件，包括待排序和已排除的文件。
     pub missing: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScanOptions {
+    /// 仅限制新图片的发现范围。0 表示只扫描当前层。
+    pub depth: u8,
+    pub prefer_records: bool,
+    pub skip_exports: bool,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            depth: 0,
+            prefer_records: true,
+            skip_exports: true,
+        }
+    }
+}
+
+impl ScanOptions {
+    pub(super) fn validate(self) -> Result<()> {
+        if self.depth as usize > MAX_GROUP_DEPTH {
+            return Err(Error::Group);
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn supported(path: &Path) -> bool {
@@ -18,66 +50,395 @@ pub(super) fn supported(path: &Path) -> bool {
         })
 }
 
-impl Project {
-    /// 仅扫描当前目录的普通文件，不打开图片或递归扫描导出目录。
-    pub fn refresh(&mut self, dir: &Path) -> Result<Changes> {
-        self.refresh_with(dir, self.import_settings)
-    }
+pub(super) fn valid_image_path(file: &str) -> bool {
+    !file.contains(['\\', '\0'])
+        && supported(Path::new(file))
+        && file.split('/').all(|s| {
+            !matches!(s, "" | "." | "..")
+                && !matches!(s.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
+        })
+        && file.matches('/').count() <= MAX_GROUP_DEPTH
+}
 
-    /// 编辑器显式传入本次的全局导入偏好，旧工程里的历史设置不参与决策。
-    pub fn refresh_with(&mut self, dir: &Path, order: super::ImportSettings) -> Result<Changes> {
-        let known = self.files()?;
-        let mut disk = BTreeSet::new();
-        for entry in fs::read_dir(dir)? {
+// 不让记录中的相对路径通过中间层符号链接跳出工程。
+pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<()> {
+    if !valid_image_path(file) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, file.to_owned()));
+    }
+    let mut path = root.to_owned();
+    let mut parts = file.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let ty = fs::symlink_metadata(&path)?.file_type();
+        let valid = if parts.peek().is_some() {
+            ty.is_dir()
+        } else {
+            ty.is_file()
+        };
+        if !valid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Unexpected file type: {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ScanPlan {
+    pub options: ScanOptions,
+    pub changes: Changes,
+    pub groups: Vec<Item>,
+    pub singles: Vec<Item>,
+    pub excluded: Vec<String>,
+    pub notices: Vec<String>,
+    pub exports: Vec<String>,
+    pub copies: usize,
+    pub inherited: usize,
+    prepend: bool,
+}
+
+pub(crate) type Insertions = [(usize, usize); 2];
+
+impl ScanPlan {
+    pub fn apply(&self, project: &mut Project) -> Insertions {
+        let prefix = project
+            .pending
+            .iter()
+            .take_while(|i| matches!(i, Item::Group(_)))
+            .count();
+        let group_at = if self.prepend { 0 } else { prefix };
+        let single_at = if self.prepend {
+            prefix
+        } else {
+            project.pending.len()
+        } + self.groups.len();
+        project
+            .pending
+            .splice(group_at..group_at, self.groups.iter().cloned());
+        project
+            .pending
+            .splice(single_at..single_at, self.singles.iter().cloned());
+        project.excluded.extend_from_slice(&self.excluded);
+        if self.options.depth > 0 || project.recursion.is_some() {
+            project.recursion = Some(self.options);
+        }
+        project.version = project.record_version();
+        [
+            (group_at, self.groups.len()),
+            (single_at, self.singles.len()),
+        ]
+    }
+}
+
+#[derive(Default)]
+struct Folder {
+    folders: BTreeMap<String, Folder>,
+    files: Vec<String>,
+}
+
+struct Scan<'a> {
+    root: &'a Path,
+    order: ImportSettings,
+    plan: ScanPlan,
+    known: BTreeSet<&'a str>,
+    seen_dirs: HashSet<String>,
+    remaining: BTreeSet<String>,
+    copies: HashSet<String>,
+}
+
+fn remember_dirs(dirs: &mut HashSet<String>, file: &str) {
+    for (i, _) in file.match_indices('/') {
+        dirs.insert(file[..i].to_owned());
+    }
+}
+
+impl Scan<'_> {
+    fn walk(&mut self, prefix: &str, depth: u8) -> Result<()> {
+        let dir = self.root.join(prefix);
+        if depth > 0 {
+            match export::listed_files(&dir) {
+                Ok(Some(files)) => {
+                    self.plan.exports.push(prefix.to_owned());
+                    self.copies
+                        .extend(files.into_iter().map(|file| format!("{prefix}{file}")));
+                }
+                Ok(None) => (),
+                Err(e) => self.plan.notices.push(format!(
+                    "{prefix} · Cannot verify export list. Files will be included. {e}"
+                )),
+            }
+        }
+        for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            if !supported(&entry.path()) || !entry.file_type()?.is_file() {
+            let ty = entry.file_type()?;
+            let recurse = ty.is_dir() && depth < self.plan.options.depth;
+            if !recurse && !(ty.is_file() && supported(&entry.path())) {
                 continue;
             }
             let name = entry
                 .file_name()
                 .into_string()
-                .map_err(|name| Error::File(name.to_string_lossy().into()))?;
-            if name.contains('\\') {
-                return Err(Error::File(name));
+                .map_err(|s| Error::File(s.to_string_lossy().into()))?;
+            let file = format!("{prefix}{name}");
+            if recurse {
+                // 忽略尚未发布的 tempfile 导出暂存目录。
+                let staging = name
+                    .strip_prefix(".image-sorter-")
+                    .is_some_and(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric()));
+                if !staging {
+                    self.walk(&format!("{file}/"), depth + 1)?;
+                }
+            } else if !self.known.remove(file.as_str()) {
+                if !valid_image_path(&file) {
+                    return Err(Error::File(file));
+                }
+                if self.copies.contains(&file) {
+                    self.plan.copies += 1;
+                    if self.plan.options.skip_exports {
+                        continue;
+                    }
+                }
+                self.remaining.insert(file);
             }
-            disk.insert(name);
         }
-        let mut changes = Changes {
-            added: disk
-                .iter()
-                .filter(|name| !known.contains(name.as_str()))
-                .cloned()
-                .collect(),
-            missing: known
-                .into_iter()
-                .filter(|name| !disk.contains(*name))
-                .map(String::from)
-                .collect(),
-        };
-        order.sort(dir, &mut changes.added);
-        self.add_pending(&changes.added, order.prepend);
-        Ok(changes)
+        Ok(())
     }
 
-    pub(crate) fn pending_prefix(&self) -> usize {
-        self.pending
-            .iter()
-            .take_while(|item| matches!(item, Item::Group(_)))
-            .count()
+    fn take_file(&mut self, prefix: &str, file: &str) -> Option<String> {
+        let path = format!("{prefix}{file}");
+        if !self.remaining.remove(&path) {
+            return None;
+        }
+        remember_dirs(&mut self.seen_dirs, &path);
+        Some(path)
     }
 
-    pub(crate) fn add_pending(&mut self, files: &[String], prepend: bool) -> usize {
-        let at = if prepend {
-            self.pending_prefix()
+    fn inherit(
+        &mut self,
+        items: Vec<Item>,
+        prefix: &str,
+        depth: usize,
+        flat: &mut usize,
+    ) -> Vec<Item> {
+        let mut result = Vec::new();
+        for item in items {
+            match item {
+                Item::Image { file } => {
+                    if let Some(file) = self.take_file(prefix, &file) {
+                        result.push(Item::Image { file });
+                    }
+                }
+                Item::Group(mut group) => {
+                    group.children = self.inherit(group.children, prefix, depth + 1, flat);
+                    if !group.children.is_empty() {
+                        if depth >= MAX_GROUP_DEPTH {
+                            *flat += 1;
+                            result.extend(group.children);
+                        } else {
+                            result.push(Item::Group(group));
+                        }
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    fn folder(&mut self, folder: Folder, prefix: &str, depth: usize) -> Result<Vec<Item>> {
+        let mut seeded = Vec::new();
+        let dir = self.root.join(prefix);
+        if self.plan.options.prefer_records
+            && !self.seen_dirs.contains(prefix.trim_end_matches('/'))
+        {
+            match storage::previous(&dir)
+                .map_err(Error::from)
+                .and_then(|data| data.map(|d| Project::from_json(&d)).transpose())
+            {
+                Ok(Some(mut child)) => {
+                    self.plan.inherited += 1;
+                    child.ordered.extend(child.pending);
+                    let mut flat = 0;
+                    seeded = self.inherit(child.ordered, prefix, depth, &mut flat);
+                    if flat > 0 {
+                        self.plan.notices.push(format!("{prefix} · Groups beyond level {MAX_GROUP_DEPTH} to flatten in order: {flat}"));
+                    }
+                    for file in child.excluded {
+                        if let Some(file) = self.take_file(prefix, &file) {
+                            self.plan.excluded.push(file);
+                        }
+                    }
+                }
+                Ok(None) => (),
+                Err(e) => self
+                    .plan
+                    .notices
+                    .push(format!("{prefix} · Child order ignored. {e}")),
+            }
+        }
+        let mut fresh = self.groups(folder.folders, prefix, depth)?;
+        fresh.extend(self.singles(folder.files, prefix));
+        if self.order.prepend {
+            fresh.extend(seeded);
+            Ok(fresh)
         } else {
-            self.pending.len()
-        };
-        if !files.is_empty() {
-            self.pending.splice(
-                at..at,
-                files.iter().cloned().map(|file| Item::Image { file }),
-            );
+            seeded.extend(fresh);
+            Ok(seeded)
         }
-        at
+    }
+
+    fn groups(
+        &mut self,
+        mut folders: BTreeMap<String, Folder>,
+        prefix: &str,
+        depth: usize,
+    ) -> Result<Vec<Item>> {
+        let mut names: Vec<_> = folders.keys().cloned().collect();
+        ImportSettings {
+            descending: self.order.descending,
+            ..Default::default()
+        }
+        .sort(self.root, &mut names);
+        let mut groups = Vec::new();
+        for name in names {
+            let path = format!("{prefix}{name}");
+            let existing = depth == 0 && self.seen_dirs.contains(&path);
+            let children = self.folder(
+                folders.remove(&name).unwrap(),
+                &format!("{path}/"),
+                depth + 1,
+            )?;
+            if children.is_empty() {
+                continue;
+            }
+            let name = if existing {
+                format!("{name}_new")
+            } else {
+                name
+            };
+            if name.trim().is_empty() {
+                return Err(Error::File(path));
+            }
+            groups.push(Item::Group(Group { name, children }));
+        }
+        Ok(groups)
+    }
+
+    fn singles(&mut self, mut files: Vec<String>, prefix: &str) -> Vec<Item> {
+        files.retain(|file| self.remaining.remove(file));
+        self.order.sort(self.root, &mut files);
+        debug_assert!(files.iter().all(|f| f.starts_with(prefix)));
+        files.into_iter().map(|file| Item::Image { file }).collect()
+    }
+}
+
+impl Project {
+    pub fn scan_options(&self) -> ScanOptions {
+        self.recursion.unwrap_or_default()
+    }
+
+    pub fn refresh(&mut self, dir: &Path) -> Result<Changes> {
+        self.refresh_with(dir, self.import_settings)
+    }
+
+    pub fn refresh_with(&mut self, dir: &Path, order: ImportSettings) -> Result<Changes> {
+        self.refresh_with_options(dir, order, self.scan_options())
+    }
+
+    pub fn refresh_with_options(
+        &mut self,
+        dir: &Path,
+        order: ImportSettings,
+        options: ScanOptions,
+    ) -> Result<Changes> {
+        let plan = self.plan_scan(dir, order, options)?;
+        plan.apply(self);
+        Ok(plan.changes)
+    }
+
+    pub(crate) fn plan_scan(
+        &self,
+        dir: &Path,
+        order: ImportSettings,
+        options: ScanOptions,
+    ) -> Result<ScanPlan> {
+        options.validate()?;
+        let known = self.files()?;
+        let mut seen_dirs = HashSet::new();
+        for file in &known {
+            remember_dirs(&mut seen_dirs, file);
+        }
+        let mut scan = Scan {
+            root: dir,
+            order,
+            known,
+            seen_dirs,
+            plan: ScanPlan {
+                options,
+                prepend: order.prepend,
+                ..ScanPlan::default()
+            },
+            remaining: BTreeSet::new(),
+            copies: HashSet::new(),
+        };
+        scan.walk("", 0)?;
+        scan.plan.exports.sort();
+        scan.plan.changes.missing = scan
+            .known
+            .iter()
+            .filter(|file| regular_source(dir, file).is_err())
+            .map(|file| file.to_string())
+            .collect();
+        let mut root = Folder::default();
+        for file in &scan.remaining {
+            let mut folder = &mut root;
+            let mut parts = file.split('/').peekable();
+            while let Some(part) = parts.next() {
+                if parts.peek().is_some() {
+                    folder = folder.folders.entry(part.to_owned()).or_default();
+                }
+            }
+            folder.files.push(file.clone());
+        }
+        scan.plan.groups = scan.groups(root.folders, "", 0)?;
+        // 之前的新增组可能仍在 Pending，同名批次使用可区分的后缀。
+        let mut used: HashSet<_> = self
+            .pending
+            .iter()
+            .filter_map(|item| match item {
+                Item::Group(g) => Some(g.name.clone()),
+                _ => None,
+            })
+            .collect();
+        for item in &mut scan.plan.groups {
+            if let Item::Group(g) = item
+                && !used.insert(g.name.clone())
+            {
+                let base = g.name.clone();
+                let mut suffix = 2;
+                loop {
+                    g.name = format!("{base}_{suffix}");
+                    if used.insert(g.name.clone()) {
+                        break;
+                    }
+                    suffix += 1;
+                }
+            }
+        }
+        scan.plan.singles = scan.singles(root.files, "");
+        fn append(items: &[Item], out: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    Item::Image { file } => out.push(file.clone()),
+                    Item::Group(g) => append(&g.children, out),
+                }
+            }
+        }
+        let mut plan = scan.plan;
+        append(&plan.groups, &mut plan.changes.added);
+        append(&plan.singles, &mut plan.changes.added);
+        plan.changes.added.extend_from_slice(&plan.excluded);
+        Ok(plan)
     }
 }
