@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;
 pub use storage::RECORD;
+pub(crate) const MAX_VERSION: u64 = 2;
+const MAX_GROUP_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -32,7 +34,7 @@ pub enum Error {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("不支持工程版本 {0}")]
-    Version(u32),
+    Version(u64),
     #[error("重复的图片记录: {0}")]
     Duplicate(String),
     #[error("无效的图片文件名: {0}")]
@@ -139,7 +141,9 @@ impl Project {
                 match item {
                     Item::Image { file } => files.push(file),
                     Item::Group(group) => {
-                        if depth >= 32 || group.name.trim().is_empty() || group.children.is_empty()
+                        if depth >= MAX_GROUP_DEPTH
+                            || group.name.trim().is_empty()
+                            || group.children.is_empty()
                         {
                             return Err(Error::Group);
                         }
@@ -150,7 +154,7 @@ impl Project {
             Ok(())
         }
         if self.version != self.record_version() {
-            return Err(Error::Version(self.version));
+            return Err(Error::Version(self.version.into()));
         }
         let mut files = vec![];
         collect(&self.ordered, 0, &mut files)?;

@@ -1,14 +1,14 @@
 //! 只读排序快照。预览和复制共享同一份计划，避免在导出时修改工程。
 use super::{Item, Project};
 use crate::idx_name::IndexName;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const MARKER: &str = ".image_sorter_export.json";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
     #[default]
@@ -27,6 +27,76 @@ pub struct Options {
 pub struct Entry {
     pub source: String,
     pub output: String,
+    original_name: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Manifest {
+    version: u32,
+    layout: Layout,
+    files: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    original_names: BTreeMap<String, String>,
+}
+
+impl Manifest {
+    fn new(layout: Layout, entries: &[Entry]) -> Self {
+        let original_names: BTreeMap<_, _> = entries
+            .iter()
+            .filter_map(|e| {
+                e.original_name
+                    .as_ref()
+                    .map(|name| (e.output.clone(), name.clone()))
+            })
+            .collect();
+        Self {
+            version: if original_names.is_empty() { 1 } else { 2 },
+            layout,
+            files: entries.iter().map(|e| e.output.clone()).collect(),
+            original_names,
+        }
+    }
+}
+
+// 分层导出的子目录也可作为独立工作目录打开。只匹配最近的清单，
+// 未知版本、损坏、改名或无法核对的条目都回退到磁盘文件名。
+fn source_names(root: &Path) -> Option<BTreeMap<String, String>> {
+    let root = root.canonicalize().ok()?;
+    for dir in root.ancestors().take(super::MAX_GROUP_DEPTH + 1) {
+        let path = dir.join(MARKER);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Ok(meta) if meta.is_file() => (),
+            _ => return None,
+        }
+        let mut manifest: Manifest =
+            serde_json::from_reader(io::BufReader::new(File::open(path).ok()?)).ok()?;
+        if manifest.version != 2 || (dir != root && manifest.layout != Layout::Folders) {
+            return None;
+        }
+        let relative = root.strip_prefix(dir).ok()?;
+        let mut names = BTreeMap::new();
+        for output in manifest.files {
+            let Some(original) = manifest.original_names.remove(&output) else {
+                continue;
+            };
+            let path = Path::new(&output);
+            let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if path.parent() == Some(relative)
+                && validate_component(&original).is_ok()
+                && super::scan::supported(Path::new(&original))
+                && file
+                    .strip_suffix(&original)
+                    .is_some_and(|p| p.ends_with('_'))
+            {
+                names.insert(file.to_owned(), original);
+            }
+        }
+        return Some(names);
+    }
+    None
 }
 
 #[derive(Debug)]
@@ -103,6 +173,7 @@ fn collect(
     start: &IndexName,
     prefix: &str,
     options: Options,
+    originals: &BTreeMap<String, String>,
     entries: &mut Vec<Entry>,
 ) -> io::Result<()> {
     let mut names = start.clone();
@@ -115,8 +186,11 @@ fn collect(
         })?;
         match item {
             Item::Image { file } => {
-                let output = if options.keep_name {
-                    format!("{prefix}{index}_{file}")
+                let original_name = options
+                    .keep_name
+                    .then(|| originals.get(file).unwrap_or(file).clone());
+                let output = if let Some(name) = &original_name {
+                    format!("{prefix}{index}_{name}")
                 } else {
                     let ext = file.rsplit_once('.').ok_or_else(|| invalid(file))?.1;
                     format!("{prefix}{index}.{ext}")
@@ -125,6 +199,7 @@ fn collect(
                 entries.push(Entry {
                     source: file.clone(),
                     output,
+                    original_name,
                 });
             }
             Item::Group(g) => {
@@ -136,7 +211,7 @@ fn collect(
                 let next = format!("{prefix}{index}_{}{sep}", g.name);
                 let component = next.trim_end_matches('/').rsplit('/').next().unwrap();
                 validate_component(component)?;
-                collect(&g.children, start, &next, options, entries)?;
+                collect(&g.children, start, &next, options, originals, entries)?;
             }
         }
     }
@@ -205,7 +280,19 @@ impl Plan {
         let names = IndexName::new(pattern)
             .ok_or_else(|| invalid("Invalid pattern or capacity overflow. Try a2b3."))?;
         let mut entries = Vec::new();
-        collect(project.ordered(), &names, "", options, &mut entries)?;
+        let originals = if options.keep_name {
+            source_names(root).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        collect(
+            project.ordered(),
+            &names,
+            "",
+            options,
+            &originals,
+            &mut entries,
+        )?;
         if entries.is_empty() {
             return Err(invalid("Move images to Ordered first"));
         }
@@ -317,17 +404,7 @@ impl Plan {
             progress(i + 1);
         }
         check_cancel()?;
-        #[derive(serde::Serialize)]
-        struct Manifest<'a> {
-            version: u32,
-            layout: Layout,
-            files: Vec<&'a str>,
-        }
-        let manifest = Manifest {
-            version: 1,
-            layout: self.layout,
-            files: self.entries.iter().map(|e| e.output.as_str()).collect(),
-        };
+        let manifest = Manifest::new(self.layout, &self.entries);
         write_json(&stage.path().join(MARKER), &manifest)?;
         if let Some(record) = &self.record {
             write_json(&stage.path().join(super::RECORD), record)?;
@@ -415,9 +492,90 @@ mod tests {
             serde_json::from_slice(&fs::read(out.join(MARKER)).unwrap()).unwrap();
         assert_eq!(
             manifest,
-            serde_json::json!({"version":1,"layout":"folders","files":paths})
+            serde_json::json!({"version":2,"layout":"folders","files":paths,
+                "original_names":{"a0_b.png":"b.png","a1_Trip/a0_子/a0_a.JPG":"a.JPG"}})
         );
         assert!(!out.join(super::super::RECORD).exists());
+        let child = out.join("a1_Trip/a0_子");
+        let (mut child_project, _) = Project::open(&child).unwrap();
+        child_project
+            .move_item(Pending, 0, Ordered(&[]), 0)
+            .unwrap();
+        let again = Plan::with_options(&child_project, &child, &child.join("out"), "a1b2", options)
+            .unwrap();
+        assert_eq!(again.entries()[0].output, "a00_a.JPG");
+    }
+
+    #[test]
+    fn reexport_preserves_genuine_prefixes_and_replaces_only_exported_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = "aa000_旅行_2024.JPG";
+        fs::write(dir.path().join(original), b"image").unwrap();
+        let (mut project, _) = Project::open(dir.path()).unwrap();
+        project.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+        project.group(&[], 0..1, "Trip".into()).unwrap();
+        let options = Options {
+            keep_name: true,
+            write_record: true,
+            ..Options::default()
+        };
+        let mut root = dir.path().to_owned();
+        for (i, pattern, index) in [(1, "a1b1", "a0"), (2, "a0b2", "00"), (3, "a1b2", "a00")] {
+            let out = dir.path().join(format!("copy_{i}"));
+            let plan = Plan::with_options(&project, &root, &out, pattern, options).unwrap();
+            let expected = format!("{index}_Trip_{index}_{original}");
+            assert_eq!(plan.entries()[0].output, expected);
+            plan.execute(|_| {}).unwrap();
+            assert_eq!(fs::read(out.join(&expected)).unwrap(), b"image");
+            let manifest: Manifest =
+                serde_json::from_slice(&fs::read(out.join(MARKER)).unwrap()).unwrap();
+            assert_eq!(manifest.original_names[&expected], original);
+            (project, _) = Project::open(&out).unwrap();
+            root = out;
+        }
+        let out = dir.path().join("anonymous");
+        Plan::new(&project, &root, &out, "a1b1")
+            .unwrap()
+            .execute(|_| {})
+            .unwrap();
+        let data = fs::read_to_string(out.join(MARKER)).unwrap();
+        assert!(!data.contains("original_names") && !data.contains(original));
+        let manifest: Manifest = serde_json::from_str(&data).unwrap();
+        assert_eq!(manifest.version, 1);
+        assert_eq!(manifest.files, ["a0_Trip_a0.JPG"]);
+    }
+
+    #[test]
+    fn absent_legacy_or_untrusted_manifest_does_not_strip_prefixes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "aa000_001.png";
+        fs::write(dir.path().join(file), b"image").unwrap();
+        let (mut project, _) = Project::open(dir.path()).unwrap();
+        project.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+        let out = dir.path().join("export");
+        let options = Options {
+            keep_name: true,
+            ..Options::default()
+        };
+        let preview = || Plan::with_options(&project, dir.path(), &out, "a1b1", options).unwrap();
+        let expected = format!("a0_{file}");
+        assert_eq!(preview().entries()[0].output, expected);
+        let marker = dir.path().join(MARKER);
+        fs::write(&marker, "{").unwrap();
+        assert_eq!(preview().entries()[0].output, expected);
+        for (version, listed, name) in [
+            (1, file, "001.png"),
+            (99, file, "001.png"),
+            (2, "other.png", "001.png"),
+            (2, file, "../001.png"),
+            (2, file, "other.png"),
+            (2, file, "01.png"),
+        ] {
+            let data = serde_json::json!({"version":version,"layout":"flat","files":[listed],
+                "original_names":{(file):name}});
+            fs::write(&marker, data.to_string()).unwrap();
+            assert_eq!(preview().entries()[0].output, expected);
+        }
     }
 
     #[test]

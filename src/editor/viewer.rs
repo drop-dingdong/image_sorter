@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(b.path, [0, 1, 1]);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
         assert_eq!(b.selection.len(), 0);
-        assert!(!b.dirty && !b.can_step(false));
+        assert!(!b.order_dirty && !b.can_step(false));
     }
 
     #[test]
@@ -517,7 +517,7 @@ mod tests {
         viewer.finish(&mut b, Exit::Locate);
         assert_eq!(b.path, [0, 2]);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("c.jpg")));
-        assert!(!b.dirty && !b.can_step(false));
+        assert!(!b.order_dirty && !b.can_step(false));
     }
 
     #[test]

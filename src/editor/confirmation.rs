@@ -1,6 +1,6 @@
 //! 切换工程和关闭窗口共用保存流程。替代工程准备好后才释放当前工程。
 use super::{Board, Editor, board::OrderChange};
-use crate::project::{Error, storage::Recovery};
+use crate::project::{Error, MAX_VERSION, storage::Recovery};
 use egui::{Color32, Ui};
 use std::path::PathBuf;
 
@@ -10,7 +10,11 @@ pub(super) enum Next {
 }
 
 enum Prompt {
-    Save { next: Next, details: Vec<String> },
+    Save {
+        next: Next,
+        settings_only: bool,
+        details: Vec<String>,
+    },
     Recover(Recovery),
 }
 
@@ -62,7 +66,11 @@ fn details(b: &Board) -> Vec<String> {
         ));
     }
     if changes.pattern {
-        lines.push("The export naming pattern changed.".into());
+        lines.push(format!(
+            "Export naming pattern   {} → {}",
+            b.saved_pattern(),
+            b.pattern()
+        ));
     }
     lines
 }
@@ -82,9 +90,15 @@ impl Dialog {
         ui.set_width(420.);
         let mut choice = None;
         match &self.prompt {
-            Prompt::Save { next, details } => {
+            Prompt::Save {
+                next,
+                settings_only,
+                details,
+            } => {
                 let opening = matches!(next, Next::Open(_));
-                ui.heading(if opening {
+                ui.heading(if *settings_only {
+                    "Save changed export settings?"
+                } else if opening {
                     "Save before opening the folder?"
                 } else {
                     "Save before closing?"
@@ -92,7 +106,11 @@ impl Dialog {
                 for line in details {
                     ui.label(line);
                 }
-                ui.label("Discarding changes leaves the original image files untouched.");
+                if *settings_only {
+                    ui.label("The order is unchanged. Discard keeps the exported copies.");
+                } else {
+                    ui.label("Discarding changes leaves the original image files untouched.");
+                }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
                     let save = if opening {
@@ -142,10 +160,11 @@ impl Dialog {
 
 impl Editor {
     pub(super) fn request(&mut self, next: Next) {
-        if let Some(board) = self.board.as_ref().filter(|b| b.dirty) {
+        if let Some(board) = self.board.as_ref().filter(|b| b.has_changes()) {
             self.confirm = Some(Dialog {
                 prompt: Prompt::Save {
                     next,
+                    settings_only: !board.order_dirty,
                     details: details(board),
                 },
                 error: None,
@@ -187,8 +206,17 @@ impl Editor {
                 Ok(None) => (),
             }
         }
+        self.finish_open(result);
+    }
+
+    fn finish_open(&mut self, result: Result<Board, Error>) {
         match result {
             Ok(b) => self.install(b),
+            Err(Error::Version(v)) if v > MAX_VERSION => {
+                self.message = format!(
+                    "Project version {v} requires a newer Image Sorter. This build supports up to version {MAX_VERSION}. The record and backup were left untouched."
+                );
+            }
             Err(e) => self.message = format!("Open failed: {e}"),
         }
     }
@@ -242,10 +270,7 @@ impl Editor {
                 }
             }
             (Prompt::Recover(r), Choice::StartFresh) if r.missing() => {
-                match Board::open(r.dir.clone(), self.prefs.initial) {
-                    Ok(board) => self.install(board),
-                    Err(e) => self.message = format!("Open failed: {e}"),
-                }
+                self.finish_open(Board::open(r.dir.clone(), self.prefs.initial));
             }
             _ => self.confirm = Some(dialog),
         }
@@ -297,7 +322,7 @@ mod tests {
         b.step(false);
         assert_eq!(b.unsaved().order, OrderChange::Redo(1));
         b.step(true);
-        assert!(!b.dirty);
+        assert!(!b.order_dirty);
         b.step(false);
         b.place(Source(Pending, 1), Gap(Ordered, 0)).unwrap();
         assert_eq!(b.unsaved().order, OrderChange::Unreachable);
@@ -333,20 +358,85 @@ mod tests {
         }
         b.refresh(Default::default()).unwrap();
         assert!(b.new_files.is_empty());
-        b.project.export_pattern = Some("a2b3".into());
-        b.changed();
+        b.remember_pattern("a1b2");
         let status = b.unsaved();
         assert!(status.pattern);
         assert_eq!(status.imported, 2);
         assert_eq!(status.order, OrderChange::Undo(1));
         b.step(false);
         assert_eq!(b.unsaved().order, OrderChange::Unchanged);
-        assert!(b.dirty);
+        assert!(b.order_dirty);
         b.save().unwrap();
         assert_eq!(b.unsaved().imported, 0);
         assert!(!b.unsaved().pattern);
         b.step(true);
         assert_eq!(b.unsaved().order, OrderChange::Undo(1));
+    }
+
+    #[test]
+    fn settings_alone_prompt_on_exit_and_switch_without_rescheduling_autosave() {
+        for close in [true, false] {
+            let (dir, mut editor) = fixture();
+            let next = tempdir().unwrap();
+            let b = editor.board.as_mut().unwrap();
+            b.save().unwrap();
+            assert!(!b.can_save());
+            b.remember_pattern("a2b3");
+            assert!(!b.has_changes());
+            b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+            let timer = b.deadline;
+            b.remember_pattern("a1b2");
+            assert!(timer.is_some() && b.deadline == timer);
+            assert!(b.order_dirty && b.pattern_changed());
+            b.step(false);
+            assert!(!b.order_dirty && b.pattern_changed() && b.can_save());
+            assert!(b.deadline.is_none() && b.can_step(true));
+            b.step(true);
+            assert!(b.order_dirty && b.pattern_changed());
+            b.step(false);
+            let request = || {
+                if close {
+                    Next::Close
+                } else {
+                    Next::Open(next.path().into())
+                }
+            };
+            editor.request(request());
+            let Prompt::Save {
+                settings_only,
+                details,
+                ..
+            } = &editor.confirm.as_ref().unwrap().prompt
+            else {
+                panic!()
+            };
+            assert!(*settings_only);
+            assert_eq!(details.len(), 2);
+            assert!(details[1].contains("a2b3 → a1b2"));
+            editor.resolve(Choice::Cancel);
+            assert!(editor.board.as_ref().unwrap().has_changes());
+            editor.request(request());
+            assert_eq!(editor.resolve(Choice::Save), close);
+            assert_eq!(
+                Project::load(dir.path()).unwrap().export_pattern.as_deref(),
+                Some("a1b2")
+            );
+        }
+    }
+
+    #[test]
+    fn returning_to_default_or_discarding_settings_preserves_saved_record() {
+        let (dir, mut editor) = fixture();
+        let b = editor.board.as_mut().unwrap();
+        b.save().unwrap();
+        b.remember_pattern("a1b2");
+        b.remember_pattern("a2b3");
+        assert!(!b.has_changes() && !b.can_save());
+        assert!(b.project.export_pattern.is_none());
+        b.remember_pattern("a1b2");
+        editor.request(Next::Close);
+        assert!(editor.resolve(Choice::Discard));
+        assert!(Project::load(dir.path()).unwrap().export_pattern.is_none());
     }
 
     #[test]
@@ -369,7 +459,7 @@ mod tests {
             assert!(!editor.resolve(Choice::Save));
             assert!(editor.confirm.as_ref().unwrap().error.is_some());
             let b = editor.board.as_ref().unwrap();
-            assert!(b.dirty && b.can_step(false));
+            assert!(b.order_dirty && b.can_step(false));
             assert_eq!(b.project, edited);
             assert_eq!(fs::read(&record).unwrap(), b"changed");
             fs::write(&record, original).unwrap();
@@ -387,7 +477,7 @@ mod tests {
         let (dir, mut editor) = fixture();
         editor.request(Next::Close);
         assert!(!editor.resolve(Choice::Cancel));
-        assert!(editor.board.as_ref().unwrap().dirty);
+        assert!(editor.board.as_ref().unwrap().order_dirty);
         editor.request(Next::Open(dir.path().join("not-present")));
         assert!(!editor.resolve(Choice::Discard));
         assert_eq!(editor.board.as_ref().unwrap().dir, dir.path());
@@ -459,6 +549,7 @@ mod tests {
         fs::write(&record, br#"{"version":99,"future":true}"#).unwrap();
         editor.open(dir.path().into());
         assert!(editor.confirm.is_none());
+        assert!(editor.message.contains("version 99 requires a newer"));
         assert_eq!(
             fs::read(record).unwrap(),
             br#"{"version":99,"future":true}"#

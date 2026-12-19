@@ -8,6 +8,14 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+fn image_count(n: usize) -> String {
+    if n == 1 {
+        "1 image".into()
+    } else {
+        format!("{n} images")
+    }
+}
+
 struct Job {
     worker: JoinHandle<std::io::Result<()>>,
     done: Arc<AtomicUsize>,
@@ -27,11 +35,7 @@ pub(super) struct Dialog {
 impl Dialog {
     pub fn new(board: &Board) -> Self {
         Self {
-            pattern: board
-                .project
-                .export_pattern
-                .clone()
-                .unwrap_or_else(|| "a2b3".into()),
+            pattern: board.pattern().into(),
             target: board.dir.join("export").display().to_string(),
             options: Options::default(),
             preview: None,
@@ -79,11 +83,10 @@ impl Dialog {
                 .unwrap_or_else(|_| Err(std::io::Error::other("Export worker stopped")))
             {
                 Ok(()) => {
-                    *status = format!("Exported {} images to {}", job.total, self.target);
-                    if b.project.export_pattern.as_ref() != Some(&self.pattern) {
-                        b.project.export_pattern = Some(self.pattern.clone());
-                        b.changed();
-                        status.push_str(" · Save order to remember the pattern.");
+                    *status = format!("Exported {} to {}", image_count(job.total), self.target);
+                    b.remember_pattern(&self.pattern);
+                    if b.pattern_changed() {
+                        status.push_str(" · Ctrl+S saves the new pattern.");
                     }
                     return true;
                 }
@@ -132,7 +135,7 @@ impl Dialog {
                 .on_hover_text("Create a numbered folder for each group. Restart numbering inside each folder.");
             ui.separator();
             ui.checkbox(&mut self.options.keep_name, "Keep original name")
-                .on_hover_text("Append the original name after the number, e.g. aa000_IMG_1.JPG");
+                .on_hover_text("Use the original name from a previous export manifest when available, e.g. aa000_IMG_1.JPG.");
             let flat = self.options.layout == Layout::Flat;
             self.options.write_record &= flat;
             ui.add_enabled(flat, egui::Checkbox::new(&mut self.options.write_record, "Include order record"))
@@ -205,8 +208,8 @@ impl Dialog {
         if let Some(plan) = &self.preview {
             ui.separator();
             ui.strong(format!(
-                "{} images + export manifest{}   ·   Original → Relative path",
-                plan.entries().len(),
+                "{} + export manifest{}   ·   Current file → Relative path",
+                image_count(plan.entries().len()),
                 if self.options.write_record {
                     " + order record"
                 } else {
@@ -271,7 +274,8 @@ mod tests {
         let _ = egui::Context::default().run_ui(Default::default(), |ui| {
             assert!(dialog.show(ui, &mut board, &mut status));
         });
-        assert!(board.dirty);
+        assert!(status.starts_with("Exported 1 image to "));
+        assert!(board.pattern_changed() && !board.order_dirty && board.deadline.is_none());
         assert_eq!(Dialog::new(&board).pattern, "a1b2");
         assert_eq!(Dialog::new(&open()).pattern, "a2b3");
         board.save().unwrap();

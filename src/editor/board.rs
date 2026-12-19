@@ -74,12 +74,14 @@ pub(super) struct Unsaved {
     pub pattern: bool,
 }
 
+const DEFAULT_PATTERN: &str = "a2b3";
+
 pub struct Board {
     pub dir: PathBuf,
     pub project: Project,
     pub path: Vec<usize>,
     pub missing: HashSet<String>,
-    pub dirty: bool,
+    pub order_dirty: bool,
     pub new_files: HashSet<String>,
     pub focus: Option<Source>,
     pub selection: Selection,
@@ -109,7 +111,7 @@ impl Board {
             None => Project::default(),
         };
         let changes = project.refresh_with(&dir, order)?;
-        let dirty = !changes.added.is_empty();
+        let order_dirty = !changes.added.is_empty();
         let reveal = saved.is_some() && !changes.added.is_empty();
         let first = if order.prepend {
             project.pending_prefix()
@@ -123,7 +125,7 @@ impl Board {
             path: vec![],
             selection: Selection::default(),
             missing: changes.missing.into_iter().collect(),
-            dirty,
+            order_dirty,
             imported: changes.added.len(),
             new_files: changes.added.into_iter().collect(),
             focus: reveal.then_some(Source(Lane::Pending, first)),
@@ -131,7 +133,7 @@ impl Board {
             undo: VecDeque::new(),
             redo: vec![],
             saved,
-            deadline: dirty.then(|| Instant::now() + Duration::from_secs(3)),
+            deadline: order_dirty.then(|| Instant::now() + Duration::from_secs(3)),
         })
     }
 
@@ -179,13 +181,56 @@ impl Board {
         );
         self.baseline = self.project.clone();
         self.imported = 0;
-        self.dirty = false;
+        self.order_dirty = false;
         Ok(())
     }
 
+    fn matches_saved_order(&self, project: &Project) -> bool {
+        project.ordered() == self.baseline.ordered()
+            && project.pending() == self.baseline.pending()
+            && project.excluded() == self.baseline.excluded()
+    }
+
+    pub(super) fn pattern(&self) -> &str {
+        self.project
+            .export_pattern
+            .as_deref()
+            .unwrap_or(DEFAULT_PATTERN)
+    }
+
+    pub(super) fn saved_pattern(&self) -> &str {
+        self.baseline
+            .export_pattern
+            .as_deref()
+            .unwrap_or(DEFAULT_PATTERN)
+    }
+
+    pub(super) fn pattern_changed(&self) -> bool {
+        self.pattern() != self.saved_pattern()
+    }
+
+    // 导出设置不进入排序历史，也不启动或推迟排序的自动保存。
+    pub(super) fn remember_pattern(&mut self, pattern: &str) {
+        self.project.export_pattern = if pattern == self.saved_pattern() {
+            self.baseline.export_pattern.clone()
+        } else {
+            Some(pattern.to_owned())
+        };
+    }
+
+    pub(super) fn has_changes(&self) -> bool {
+        self.order_dirty || self.pattern_changed()
+    }
+
+    pub(super) fn can_save(&self) -> bool {
+        !self.has_record() || self.has_changes()
+    }
+
     pub fn changed(&mut self) {
-        self.dirty = self.imported > 0 || self.project != self.baseline;
-        self.deadline = self.dirty.then(|| Instant::now() + Duration::from_secs(3));
+        self.order_dirty = self.imported > 0 || !self.matches_saved_order(&self.project);
+        self.deadline = self
+            .order_dirty
+            .then(|| Instant::now() + Duration::from_secs(3));
     }
 
     pub(super) fn has_record(&self) -> bool {
@@ -194,11 +239,7 @@ impl Board {
 
     // 仅在打开确认框时检查历史。导出规则独立于排序撤销，不能直接比较整个工程。
     pub(super) fn unsaved(&self) -> Unsaved {
-        let matches = |p: &Project| {
-            p.ordered() == self.baseline.ordered()
-                && p.pending() == self.baseline.pending()
-                && p.excluded() == self.baseline.excluded()
-        };
+        let matches = |p| self.matches_saved_order(p);
         let order = if matches(&self.project) {
             OrderChange::Unchanged
         } else {
@@ -214,7 +255,7 @@ impl Board {
         Unsaved {
             order,
             imported: self.imported,
-            pattern: self.project.export_pattern != self.baseline.export_pattern,
+            pattern: self.pattern_changed(),
         }
     }
 
@@ -556,7 +597,7 @@ mod tests {
             assert_eq!(b.undo.len(), 1);
             b.selection.clear();
             b.step(false);
-            assert!(!b.dirty && b.focus == Some(Source(Ordered, 2)));
+            assert!(!b.order_dirty && b.focus == Some(Source(Ordered, 2)));
             assert_eq!(b.selection.items_for(Source(Ordered, 3)), [1, 3]);
             b.selection.click(Source(Ordered, 2), true, false);
             assert_eq!(b.selection.items_for(Source(Ordered, 2)), [1, 2]);
@@ -648,7 +689,7 @@ mod tests {
         assert!(b.place(Source(Ordered, 1), Gap(Excluded, 0)).is_err());
         assert_eq!(b.project, b.baseline);
         assert_eq!(b.selection.items_for(Source(Ordered, 1)), [1, 3]);
-        assert!(!b.dirty && !b.can_step(false));
+        assert!(!b.order_dirty && !b.can_step(false));
         b.place(Source(Ordered, 1), Gap(Pending, 0)).unwrap();
         assert_eq!(names(b.project.pending()), ["b.jpg", "group"]);
         let staged = b.project.clone();
@@ -691,7 +732,7 @@ mod tests {
         assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 1]);
         assert!(b.can_preview_selection());
         b.step(false);
-        assert!(!b.dirty);
+        assert!(!b.order_dirty);
         assert_eq!(names(b.project.pending()), ["outer"]);
         assert_eq!(b.selection.len(), 1);
         b.step(true);
@@ -850,7 +891,7 @@ mod tests {
         b.path.clear();
         b.focus = None;
         b.step(false);
-        assert!(!b.dirty);
+        assert!(!b.order_dirty);
         assert_eq!(b.path, [0, 1]);
         assert!(b.focus == Some(Source(Ordered, 0)) && b.reveal);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("b.jpg")));
@@ -872,7 +913,7 @@ mod tests {
         let steps = b.undo.len();
         b.place(Source(Ordered, 0), Center(0)).unwrap();
         assert_eq!(b.undo.len(), steps);
-        assert!(!b.dirty);
+        assert!(!b.order_dirty);
         b.group_at(0).unwrap();
         b.group_at(1).unwrap();
         for i in 0..2 {
@@ -890,13 +931,13 @@ mod tests {
         std::fs::write(&record, &compact).unwrap();
         let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
         b.place(Source(Pending, 1), Gap(Excluded, 0)).unwrap();
-        assert!(b.dirty && b.deadline.is_some());
+        assert!(b.order_dirty && b.deadline.is_some());
         b.place(Source(Excluded, 0), Gap(Pending, 1)).unwrap();
-        assert!(!b.dirty && b.deadline.is_none());
+        assert!(!b.order_dirty && b.deadline.is_none());
         b.step(false);
-        assert!(b.dirty && b.deadline.is_some());
+        assert!(b.order_dirty && b.deadline.is_some());
         b.step(true);
-        assert!(!b.dirty && b.deadline.is_none());
+        assert!(!b.order_dirty && b.deadline.is_none());
         assert_eq!(std::fs::read(record).unwrap(), compact);
     }
 
@@ -934,7 +975,7 @@ mod tests {
         let (dir, mut b) = fixture();
         b.save().unwrap();
         b.selection.replace(Pending, [0, 2]);
-        assert!(!b.dirty && b.deadline.is_none() && !b.can_step(false));
+        assert!(!b.order_dirty && b.deadline.is_none() && !b.can_step(false));
         b.place(Source(Pending, 1), Gap(Ordered, 0)).unwrap();
         b.step(false);
         assert!(b.selection.contains(Source(Pending, 2)));
@@ -1092,7 +1133,7 @@ mod history_tests {
         b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
             .unwrap();
         b.step(false);
-        assert!(!b.dirty);
+        assert!(!b.order_dirty);
         b.step(true);
         assert_eq!(b.current().len(), 1);
         fs::write(dir.path().join("new.png"), []).unwrap();
@@ -1122,7 +1163,7 @@ mod history_tests {
             .unwrap();
         Project::default().save(dir.path()).unwrap();
         assert!(b.save().is_err());
-        assert!(b.dirty);
+        assert!(b.order_dirty);
         assert!(b.deadline.is_none());
         assert_eq!(Project::load(dir.path()).unwrap(), Project::default());
     }

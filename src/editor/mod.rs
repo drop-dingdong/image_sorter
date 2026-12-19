@@ -88,15 +88,29 @@ impl Editor {
                         Err(e) => self.message = format!("Refresh failed: {e}"),
                     }
                 }
-                if ui.button("Save order").on_hover_text("Ctrl+S").clicked()
-                    || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+                let save = ui
+                    .add_enabled(b.can_save(), egui::Button::new("Save order"))
+                    .on_hover_text("Ctrl+S · Save the order and export settings together.")
+                    .on_disabled_hover_text("No unsaved changes.");
+                if save.clicked()
+                    || shortcut
+                        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+                        && b.can_save()
                 {
                     self.message = match b.save() {
                         Ok(()) => "Saved".into(),
                         Err(e) => format!("Save failed: {e}"),
                     };
                 }
-                if ui.button("Export").on_hover_text("Ctrl+E").clicked()
+                let (label, help) = if b.pattern_changed() {
+                    (
+                        "Export •",
+                        "Ctrl+E · Export settings have changed. Ctrl+S saves them with the order.",
+                    )
+                } else {
+                    ("Export", "Ctrl+E · Export ordered images.")
+                };
+                if ui.button(label).on_hover_text(help).clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E))
                 {
                     self.export = Some(export::Dialog::new(b));
@@ -179,7 +193,7 @@ impl Editor {
                     self.message = label.into();
                 }
             }
-            if b.dirty {
+            if b.order_dirty {
                 ui.strong("Unsaved");
             }
         }
@@ -195,7 +209,7 @@ impl eframe::App for Editor {
             if ui.ctx().input(|i| i.viewport().close_requested())
                 && (self.confirm.is_some()
                     || self.export.is_some()
-                    || self.board.as_ref().is_some_and(|b| b.dirty))
+                    || self.board.as_ref().is_some_and(Board::has_changes))
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -320,7 +334,7 @@ impl eframe::App for Editor {
             }
         }
         if let Some(b) = &mut self.board
-            && b.dirty
+            && b.order_dirty
             && self.prefs.autosave
             && self.confirm.is_none()
             && self.export.is_none()

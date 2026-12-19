@@ -1057,5 +1057,5 @@ fn ordinary_clicks_and_modified_clicks_have_distinct_actions() {
     assert_eq!(b.selection.len(), 2);
     assert!(click(&mut b, 355., Modifiers::NONE).is_none());
     assert_eq!(b.selection.len(), 0);
-    assert!(!b.dirty && b.deadline.is_none() && !b.can_step(false));
+    assert!(!b.order_dirty && b.deadline.is_none() && !b.can_step(false));
 }

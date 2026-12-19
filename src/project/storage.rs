@@ -1,4 +1,4 @@
-use super::{Changes, Project, Result};
+use super::{Changes, Error, MAX_VERSION, Project, Result};
 use std::{
     fs,
     io::{self, Write},
@@ -48,17 +48,10 @@ impl Recovery {
     pub fn find(dir: PathBuf) -> Result<Option<Self>> {
         let original = previous(&dir)?;
         if let Some(data) = &original {
-            if Project::from_json(data).is_ok() {
-                return Ok(None);
-            }
-            // 新版记录可能使用当前程序还不认识的字段，不能当作损坏记录替换。
-            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(data)
-                && value
-                    .get("version")
-                    .and_then(|v| v.as_u64())
-                    .is_some_and(|v| v > 2)
-            {
-                return Ok(None);
+            match Project::from_json(data) {
+                Ok(_) => return Ok(None),
+                Err(Error::Version(v)) if v > MAX_VERSION => return Ok(None),
+                Err(_) => (),
             }
         }
         let Some(backup) = read_record(&dir, BACKUP)? else {
@@ -113,7 +106,17 @@ impl Recovery {
 
 impl Project {
     pub fn from_json(data: &[u8]) -> Result<Self> {
-        let project: Self = serde_json::from_slice(data)?;
+        let project: Self = serde_json::from_slice(data).map_err(|error| {
+            // 新版工程可能包含当前程序无法反序列化的字段，仍需保护原记录。
+            #[derive(serde::Deserialize)]
+            struct Header {
+                version: u64,
+            }
+            match serde_json::from_slice::<Header>(data) {
+                Ok(h) if h.version > MAX_VERSION => Error::Version(h.version),
+                _ => Error::Json(error),
+            }
+        })?;
         project.files()?;
         Ok(project)
     }
