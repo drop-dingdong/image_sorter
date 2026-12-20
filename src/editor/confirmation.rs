@@ -1,8 +1,8 @@
 //! 切换工程和关闭窗口共用保存流程。替代工程准备好后才释放当前工程。
-use super::{Board, Editor, board::OrderChange};
-use crate::project::{Error, MAX_VERSION, storage::Recovery};
+use super::{Board, Editor, board::OrderChange, scan_job::ScanJob};
+use crate::project::{Error, ImportSettings, MAX_VERSION, ScanProgress, storage::Recovery};
 use egui::{Color32, Ui};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 pub(super) enum Next {
     Open(PathBuf),
@@ -16,8 +16,75 @@ enum Prompt {
         scan_changed: bool,
         details: Vec<String>,
     },
-    Recover(Recovery),
-    Review(Box<Board>),
+    Recover(Arc<Recovery>),
+    Opening {
+        dir: PathBuf,
+        job: ScanJob<OpenResult>,
+        recovery: Option<Arc<Recovery>>,
+    },
+    Review(Box<Prepared>),
+}
+
+struct Prepared {
+    board: Board,
+    recovery: Option<Arc<Recovery>>,
+    warning: Option<String>,
+}
+
+enum OpenResult {
+    Ready(Box<Prepared>),
+    Backup(Recovery),
+}
+
+enum Mode {
+    Open,
+    StartFresh,
+    Restore(Arc<Recovery>),
+}
+
+// 后台只读取记录和扫描图片。确认接收结果之前不能改动备份或当前工程。
+fn prepare(
+    dir: PathBuf,
+    order: ImportSettings,
+    mode: Mode,
+    progress: &ScanProgress,
+) -> Result<OpenResult, String> {
+    let mut warning = None;
+    let mut recovery = None;
+    let result = match mode {
+        Mode::Restore(r) => {
+            let board = Board::from_record(dir, order, Some(r.data().to_vec()), progress);
+            recovery = Some(r);
+            board
+        }
+        Mode::StartFresh => Board::read(dir, order, progress),
+        Mode::Open => {
+            let result = Board::read(dir.clone(), order, progress);
+            progress.check().map_err(|e| e.to_string())?;
+            if !result.as_ref().is_ok_and(|b| b.has_record()) {
+                match Recovery::find(dir) {
+                    Ok(Some(r)) => return Ok(OpenResult::Backup(r)),
+                    Err(e) if result.is_ok() => {
+                        warning = Some(format!("No order record. Could not read the backup. {e}"))
+                    }
+                    Err(e) => return Err(format!("Cannot open the order record or backup. {e}")),
+                    Ok(None) => (),
+                }
+            }
+            result
+        }
+    };
+    let board = result.map_err(|error| match error {
+        Error::Version(v) if v > MAX_VERSION => format!(
+            "Project version {v} requires a newer Image Sorter. This build supports up to version {MAX_VERSION}. The record and backup were left untouched."
+        ),
+        e => format!("Open failed: {e}"),
+    })?;
+    Ok(OpenResult::Ready(Box::new(Prepared {
+        board,
+        recovery,
+        warning,
+    })))
 }
 
 pub(super) struct Dialog {
@@ -144,7 +211,16 @@ impl Dialog {
                     }
                 });
             }
-            Prompt::Review(board) => {
+            Prompt::Opening { dir, job, .. } => {
+                ui.heading("Opening folder…");
+                ui.add(egui::Label::new(dir.display().to_string()).truncate());
+                job.status(ui);
+                if ui.button("Cancel").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            }
+            Prompt::Review(prepared) => {
+                let board = &prepared.board;
                 ui.heading("Review subfolder import");
                 ui.label(board.dir.display().to_string());
                 egui::ScrollArea::vertical()
@@ -219,63 +295,99 @@ impl Editor {
     }
 
     fn open(&mut self, dir: PathBuf) {
-        let result = Board::open(dir.clone(), self.prefs.initial);
-        if !result.as_ref().is_ok_and(|b| b.has_record()) {
-            match Recovery::find(dir) {
-                Ok(Some(r)) => {
-                    self.confirm = Some(Dialog {
-                        prompt: Prompt::Recover(r),
-                        error: None,
-                    });
-                    return;
-                }
-                Err(e) => {
-                    if let Ok(board) = result {
-                        self.install(board);
-                        self.message = format!("No order record. Could not read the backup. {e}");
-                    } else {
-                        self.message = format!("Cannot open the order record or backup. {e}");
-                    }
-                    return;
-                }
-                Ok(None) => (),
-            }
-        }
-        self.finish_open(result);
+        self.start_open(dir, Mode::Open);
     }
 
-    fn finish_open(&mut self, result: Result<Board, Error>) {
-        match result {
-            Ok(b) if !b.notices.is_empty() => {
+    fn start_open(&mut self, dir: PathBuf, mode: Mode) {
+        let recovery = match &mode {
+            Mode::Restore(r) => Some(r.clone()),
+            _ => None,
+        };
+        let order = self.prefs.initial;
+        let root = dir.clone();
+        match ScanJob::spawn(move |progress| prepare(root, order, mode, progress)) {
+            Ok(job) => {
                 self.confirm = Some(Dialog {
-                    prompt: Prompt::Review(Box::new(b)),
+                    prompt: Prompt::Opening { dir, job, recovery },
+                    error: None,
+                })
+            }
+            Err(e) => self.open_failed(recovery, e.to_string()),
+        }
+    }
+
+    fn open_failed(&mut self, recovery: Option<Arc<Recovery>>, message: String) {
+        if let Some(r) = recovery {
+            self.confirm = Some(Dialog {
+                prompt: Prompt::Recover(r),
+                error: Some(format!("Restore failed. {message}")),
+            });
+        } else {
+            self.message = message;
+        }
+    }
+
+    fn poll_open(&mut self) -> bool {
+        let Some(Dialog {
+            prompt: Prompt::Opening { job, recovery, .. },
+            ..
+        }) = &self.confirm
+        else {
+            return false;
+        };
+        let Some(result) = job.poll() else {
+            return false;
+        };
+        let recovery = recovery.clone();
+        self.confirm = None;
+        match result {
+            Err(message) => self.open_failed(recovery, message),
+            Ok(OpenResult::Backup(r)) => {
+                self.confirm = Some(Dialog {
+                    prompt: Prompt::Recover(Arc::new(r)),
+                    error: None,
+                })
+            }
+            Ok(OpenResult::Ready(ready)) if !ready.board.notices.is_empty() => {
+                self.confirm = Some(Dialog {
+                    prompt: Prompt::Review(ready),
                     error: None,
                 });
             }
-            Ok(b) => self.install(b),
-            Err(Error::Version(v)) if v > MAX_VERSION => {
-                self.message = format!(
-                    "Project version {v} requires a newer Image Sorter. This build supports up to version {MAX_VERSION}. The record and backup were left untouched."
-                );
-            }
-            Err(e) => self.message = format!("Open failed: {e}"),
+            Ok(OpenResult::Ready(ready)) => self.accept_open(*ready),
         }
+        true
     }
 
-    fn recover(&mut self, recovery: &Recovery) -> Result<(), Error> {
-        // 在写入前完成扫描。恢复时再次验证原始记录和备份，避免覆盖提示期间的外部修改。
-        let board = Board::from_record(
-            recovery.dir.clone(),
-            self.prefs.initial,
-            Some(recovery.data().to_vec()),
-        )?;
-        let preserved = recovery.restore()?;
+    fn accept_open(&mut self, ready: Prepared) {
+        let Prepared {
+            mut board,
+            recovery,
+            mut warning,
+        } = ready;
+        if let Some(r) = recovery {
+            // 仅在用户未取消、扫描及警告确认完成后执行原有的冲突检查与原子替换。
+            match r.restore() {
+                Ok(Some(path)) => {
+                    warning = Some(format!(
+                        "Backup restored. Damaged file kept at {}",
+                        path.display()
+                    ))
+                }
+                Ok(None) => warning = Some("Backup restored".into()),
+                Err(e) => {
+                    self.open_failed(Some(r), e.to_string());
+                    return;
+                }
+            }
+        }
+        if board.order_dirty {
+            board.changed();
+        }
         self.install(board);
-        self.message = match preserved {
-            Some(path) => format!("Backup restored. Damaged file kept at {}", path.display()),
-            None => "Backup restored".into(),
-        };
-        Ok(())
+        if let Some(message) = warning {
+            self.message = message;
+        }
     }
 
     // 只有成功保存或明确放弃修改才允许退出。
@@ -284,10 +396,13 @@ impl Editor {
             return false;
         };
         match (&dialog.prompt, choice) {
+            (Prompt::Opening { .. }, Choice::Cancel) => {
+                self.message = "Open cancelled".into();
+            }
             (_, Choice::Cancel) => (),
             (Prompt::Review(_), Choice::Accept) => {
-                if let Prompt::Review(board) = dialog.prompt {
-                    self.install(*board);
+                if let Prompt::Review(ready) = dialog.prompt {
+                    self.accept_open(*ready);
                 }
             }
             (Prompt::Save { next, .. }, action @ (Choice::Save | Choice::Discard)) => {
@@ -310,13 +425,10 @@ impl Editor {
                 }
             }
             (Prompt::Recover(r), Choice::Restore) => {
-                if let Err(e) = self.recover(r) {
-                    dialog.error = Some(format!("Restore failed. {e}"));
-                    self.confirm = Some(dialog);
-                }
+                self.start_open(r.dir.clone(), Mode::Restore(r.clone()));
             }
             (Prompt::Recover(r), Choice::StartFresh) if r.missing() => {
-                self.finish_open(Board::open(r.dir.clone(), self.prefs.initial));
+                self.start_open(r.dir.clone(), Mode::StartFresh);
             }
             _ => self.confirm = Some(dialog),
         }
@@ -324,6 +436,20 @@ impl Editor {
     }
 
     pub(super) fn confirmation(&mut self, ui: &Ui) {
+        if let Some(dialog) = &self.confirm
+            && let Prompt::Opening { job, .. } = &dialog.prompt
+        {
+            // 取消和扫描完成落在同一帧时，优先处理取消，尤其是恢复备份时。
+            if ui.input(|i| i.key_pressed(egui::Key::Escape))
+                || (!job.waiting(ui) && matches!(dialog.show(ui), Some(Choice::Cancel)))
+            {
+                self.resolve(Choice::Cancel);
+                ui.ctx().request_repaint();
+            } else if self.poll_open() {
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if let Some(choice) = self.confirm.as_ref().and_then(|dialog| dialog.show(ui)) {
             if self.resolve(choice) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -341,6 +467,20 @@ mod tests {
     use std::fs;
     use tempfile::{TempDir, tempdir};
 
+    fn wait_for_open(editor: &mut Editor) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while matches!(
+            editor.confirm.as_ref().map(|d| &d.prompt),
+            Some(Prompt::Opening { .. })
+        ) {
+            if editor.poll_open() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "folder scan timeout");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn fixture() -> (TempDir, Editor) {
         let dir = tempdir().unwrap();
         for file in ["a.jpg", "b.jpg", "c.jpg"] {
@@ -348,7 +488,127 @@ mod tests {
         }
         let mut editor = Editor::default();
         editor.open(dir.path().into());
+        wait_for_open(&mut editor);
         (dir, editor)
+    }
+
+    #[test]
+    fn cancelling_after_discard_keeps_current_edits_history_and_selection() {
+        let (current, mut editor) = fixture();
+        let target = tempdir().unwrap();
+        fs::write(target.path().join("new.png"), []).unwrap();
+        let b = editor.board.as_mut().unwrap();
+        b.save().unwrap();
+        b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+        b.selection.replace(Ordered, [0]);
+        let edited = b.project.clone();
+        editor.request(Next::Open(target.path().into()));
+        editor.resolve(Choice::Discard);
+        assert!(matches!(
+            editor.confirm.as_ref().unwrap().prompt,
+            Prompt::Opening { .. }
+        ));
+        editor.resolve(Choice::Cancel);
+        assert!(!editor.poll_open());
+        let b = editor.board.as_ref().unwrap();
+        assert_eq!(b.dir, current.path());
+        assert_eq!(b.project, edited);
+        assert!(b.order_dirty && b.can_step(false) && b.selection.contains(Source(Ordered, 0)));
+        assert!(!target.path().join(RECORD).exists());
+        let other = tempdir().unwrap();
+        editor.request(Next::Open(other.path().into()));
+        editor.resolve(Choice::Discard);
+        wait_for_open(&mut editor);
+        assert_eq!(editor.board.unwrap().dir, other.path());
+    }
+
+    #[test]
+    fn cancelled_recovery_does_not_replace_the_record_even_after_scan() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let mut project = Project::default();
+        project
+            .refresh_with_options(
+                root,
+                Default::default(),
+                crate::project::ScanOptions {
+                    depth: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        fs::write(
+            root.join(".image_sorter.json.bak"),
+            serde_json::to_vec(&project).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join(RECORD), b"damaged").unwrap();
+        fs::create_dir(root.join("child")).unwrap();
+        fs::write(root.join("child/a.jpg"), []).unwrap();
+        fs::write(root.join("child").join(RECORD), b"bad child").unwrap();
+        let mut editor = Editor::default();
+        editor.open(root.into());
+        wait_for_open(&mut editor);
+        editor.resolve(Choice::Restore);
+        wait_for_open(&mut editor);
+        assert!(matches!(
+            editor.confirm.as_ref().unwrap().prompt,
+            Prompt::Review(_)
+        ));
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"damaged");
+        editor.resolve(Choice::Cancel);
+        assert!(editor.board.is_none());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"damaged");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+    }
+
+    #[test]
+    #[ignore = "creates 10000 temporary image paths for a real directory scan"]
+    fn large_recursive_open_and_refresh() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        for n in 0..100 {
+            let folder = root.join(format!("album{n}"));
+            fs::create_dir(&folder).unwrap();
+            for i in 0..100 {
+                fs::write(folder.join(format!("{i}.png")), []).unwrap();
+            }
+        }
+        let mut project = Project::default();
+        let progress = ScanProgress::default();
+        let start = std::time::Instant::now();
+        let plan = project
+            .plan_scan_with_progress(
+                root,
+                Default::default(),
+                crate::project::ScanOptions {
+                    depth: 1,
+                    ..Default::default()
+                },
+                &progress,
+            )
+            .unwrap();
+        assert_eq!(progress.counts(), (101, 10000));
+        assert_eq!(plan.changes.added.len(), 10000);
+        plan.apply(&mut project);
+        eprintln!("Initial scan and import: {:?}", start.elapsed());
+        project.save(root).unwrap();
+        let mut editor = Editor::default();
+        let start = std::time::Instant::now();
+        editor.open(root.into());
+        assert!(editor.board.is_none());
+        wait_for_open(&mut editor);
+        eprintln!("Reopen saved project: {:?}", start.elapsed());
+        let b = editor.board.as_mut().unwrap();
+        assert_eq!(b.project, project);
+        assert!(b.new_files.is_empty() && b.missing.is_empty());
+        fs::rename(root.join("album9/4.png"), root.join("album2/new.png")).unwrap();
+        let start = std::time::Instant::now();
+        b.refresh(Default::default()).unwrap();
+        eprintln!("Refresh after rename: {:?}", start.elapsed());
+        assert!(b.new_files.contains("album2/new.png"));
+        assert!(b.missing.contains("album9/4.png"));
+        assert_eq!(b.project.pending().len(), 101);
     }
 
     #[test]
@@ -464,6 +724,7 @@ mod tests {
             assert!(editor.board.as_ref().unwrap().has_changes());
             editor.request(request());
             assert_eq!(editor.resolve(Choice::Save), close);
+            wait_for_open(&mut editor);
             assert_eq!(
                 Project::load(dir.path()).unwrap().export_pattern.as_deref(),
                 Some("a1b2")
@@ -511,6 +772,7 @@ mod tests {
             assert_eq!(fs::read(&record).unwrap(), b"changed");
             fs::write(&record, original).unwrap();
             assert_eq!(editor.resolve(Choice::Save), close);
+            wait_for_open(&mut editor);
             assert_eq!(Project::load(dir.path()).unwrap(), edited);
             assert_eq!(editor.board.is_none(), close);
             if !close {
@@ -539,6 +801,7 @@ mod tests {
         fs::write(child.join("a.png"), []).unwrap();
         fs::write(child.join(RECORD), b"{bad").unwrap();
         editor.open(new.path().into());
+        wait_for_open(&mut editor);
         assert!(matches!(
             editor.confirm.as_ref().unwrap().prompt,
             Prompt::Review(_)
@@ -546,6 +809,7 @@ mod tests {
         editor.resolve(Choice::Cancel);
         assert_eq!(editor.board.as_ref().unwrap().dir, old.path());
         editor.open(new.path().into());
+        wait_for_open(&mut editor);
         editor.resolve(Choice::Accept);
         assert_eq!(editor.board.as_ref().unwrap().dir, new.path());
         assert_eq!(editor.board.as_ref().unwrap().project.pending().len(), 1);
@@ -560,6 +824,7 @@ mod tests {
         assert!(editor.board.as_ref().unwrap().order_dirty);
         editor.request(Next::Open(dir.path().join("not-present")));
         assert!(!editor.resolve(Choice::Discard));
+        wait_for_open(&mut editor);
         assert_eq!(editor.board.as_ref().unwrap().dir, dir.path());
         editor.request(Next::Close);
         assert!(editor.resolve(Choice::Discard));
@@ -577,16 +842,20 @@ mod tests {
         fs::write(&backup, &saved).unwrap();
         fs::write(&record, b"damaged").unwrap();
         editor.request(Next::Open(dir.path().into()));
+        wait_for_open(&mut editor);
         assert!(editor.confirm.is_some());
         editor.resolve(Choice::Cancel);
         assert_eq!(fs::read(&record).unwrap(), b"damaged");
         editor.request(Next::Open(dir.path().into()));
+        wait_for_open(&mut editor);
         fs::write(&backup, b"changed").unwrap();
         editor.resolve(Choice::Restore);
+        wait_for_open(&mut editor);
         assert!(editor.confirm.as_ref().unwrap().error.is_some());
         assert_eq!(fs::read(&record).unwrap(), b"damaged");
         fs::write(&backup, &saved).unwrap();
         editor.resolve(Choice::Restore);
+        wait_for_open(&mut editor);
         assert!(editor.confirm.is_none());
         assert_eq!(fs::read(&record).unwrap(), saved);
         assert_eq!(fs::read(&backup).unwrap(), saved);
@@ -612,22 +881,29 @@ mod tests {
         b.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
         fs::write(&backup, serde_json::to_vec(&b.project).unwrap()).unwrap();
         editor.open(dir.path().into());
+        wait_for_open(&mut editor);
         editor.resolve(Choice::StartFresh);
+        wait_for_open(&mut editor);
         assert!(editor.board.as_ref().unwrap().current().is_empty());
         assert!(!record.exists());
         editor.open(dir.path().into());
+        wait_for_open(&mut editor);
         fs::write(&record, b"other").unwrap();
         editor.resolve(Choice::Restore);
+        wait_for_open(&mut editor);
         assert!(editor.confirm.as_ref().unwrap().error.is_some());
         assert_eq!(fs::read(&record).unwrap(), b"other");
         editor.resolve(Choice::Cancel);
         fs::remove_file(&record).unwrap();
         editor.open(dir.path().into());
+        wait_for_open(&mut editor);
         editor.resolve(Choice::Restore);
+        wait_for_open(&mut editor);
         assert_eq!(editor.board.as_ref().unwrap().current().len(), 1);
         assert_eq!(fs::read(&record).unwrap(), fs::read(&backup).unwrap());
         fs::write(&record, br#"{"version":99,"future":true}"#).unwrap();
         editor.open(dir.path().into());
+        wait_for_open(&mut editor);
         assert!(editor.confirm.is_none());
         assert!(editor.message.contains("version 99 requires a newer"));
         assert_eq!(

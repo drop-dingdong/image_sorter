@@ -5,6 +5,7 @@ mod confirmation;
 mod export;
 mod fonts;
 mod preferences;
+mod scan_job;
 mod scroll;
 mod selection;
 mod subfolders;
@@ -85,18 +86,7 @@ impl Editor {
                     .clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
                 {
-                    if b.project.scan_options().depth > 0 {
-                        self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, true));
-                    } else {
-                        match b.refresh(self.prefs.initial) {
-                            Ok(()) => {
-                                self.message =
-                                    format!("Refresh complete · {} new", b.new_files.len());
-                                self.cache.clear();
-                            }
-                            Err(e) => self.message = format!("Refresh failed: {e}"),
-                        }
-                    }
+                    self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, true));
                 }
                 let save = ui
                     .add_enabled(b.can_save(), egui::Button::new("Save order"))

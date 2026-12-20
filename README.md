@@ -18,6 +18,10 @@ ios中app排列组合动作以及android端firefox标签页的组合动作。
 4. 点击 **Save order** 或按 Ctrl+S 将顺序、分组、待排序和排除列表写入已打开目录的 `.image_sorter.json`。该操作保留原始文件名，不复制图片。切换工程或关闭窗口时，若有未保存的内容，可在确认框中直接保存。
 5. 点击 **Refresh** 或按 F5 重新扫描目录。刷新会显示新增和缺失数量，保留未保存的编辑及撤销历史。即使还没有保存过工程，也只有新发现的文件会按 Import 设置排序。缺失文件显示 Missing 并保留位置，恢复同名文件后可再次刷新。Unreadable 表示预览读取失败。
 
+**Open folder**、**Refresh** 和 **Subfolders** 都在后台扫描。打开和刷新超过约 150 毫秒时才显示进度。目录数包含工作目录，图片数包括已记录的图片和之后会被过滤的导出副本。新增数量以最终结果为准。
+
+扫描时点击 **Cancel** 或按 Esc 可放弃结果，保留当前工程、选择和撤销历史。已经开始的单次磁盘读取或排序可能仍需完成。切换目录时，即使先点了 **Discard**，也会等新工程成功打开后才替换当前工程。选择 **Save and open** 时，切换前的保存仍然有效。
+
 ### 递归导入子目录
 
 首次打开目录时只扫描当前层。要包含子目录，先 **Open folder**，再点击顶部的 **Subfolders**。程序会在后台预览一层子目录。调整选项后点击 **Preview** 重新扫描，检查新增图片、分组、排除数量、导出清单和警告，点击 **Apply** 合并到当前工程。**Cancel** 或 Esc 会放弃这次扫描结果。
@@ -180,8 +184,10 @@ test_dir 以及 asset中的图片源自chatgpt的图片生成。AI (chatgpt, dee
 
 - `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找 JPG、JPEG、PNG 普通文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
 - `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 通过 `recursion` 字段保存这些设置。
-- `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器调用 `refresh_with(dir, order)` 显式指定本次导入偏好。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
+- `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器在后台按本次导入偏好生成扫描结果，确认后再合并到当前工程和编辑历史。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
 - `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组可在 Ordered 与 Pending 之间移动。`pending()` 返回 `&[Item]`，`ungroup_pending(index)` 可解开暂存组。`group`、`ungroup` 和 `rename_group` 用于管理分组。
 - `save(dir)` 保存 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。版本 1 的 `pending` 是文件名数组，版本 2 的 `pending` 与 `ordered` 使用相同的项目结构。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。损坏记录会阻止常规保存，可通过编辑器的恢复提示处理。请避免多个实例同时写入同一工程。
 
 运行 `cargo test --locked --lib project::` 验证模型，使用 `cargo test --locked --doc project` 运行模块示例。
+
+使用 `cargo test --locked --lib large_recursive_open_and_refresh -- --ignored --nocapture` 单独运行大目录测试。它在临时目录中创建 100 个子目录和 1 万个空图片文件，检查首次导入、保存后重开和移动文件后刷新，不测试图片解码。

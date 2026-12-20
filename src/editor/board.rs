@@ -1,6 +1,7 @@
 use super::selection::Selection;
 use crate::project::{
-    Error, Group, ImportSettings, Insertions, Item, Panel, Project, ScanOptions, ScanPlan, storage,
+    Error, Group, ImportSettings, Insertions, Item, Panel, Project, ScanOptions, ScanPlan,
+    ScanProgress, storage,
 };
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -105,22 +106,33 @@ pub struct Board {
 }
 
 impl Board {
+    #[cfg(test)]
     pub fn open(dir: PathBuf, order: ImportSettings) -> Result<Self, Error> {
+        Self::read(dir, order, &ScanProgress::default())
+    }
+
+    pub(super) fn read(
+        dir: PathBuf,
+        order: ImportSettings,
+        progress: &ScanProgress,
+    ) -> Result<Self, Error> {
         let saved = storage::previous(&dir)?;
-        Self::from_record(dir, order, saved)
+        Self::from_record(dir, order, saved, progress)
     }
 
     pub(super) fn from_record(
         dir: PathBuf,
         order: ImportSettings,
         saved: Option<Vec<u8>>,
+        progress: &ScanProgress,
     ) -> Result<Self, Error> {
+        progress.check()?;
         let mut project = match &saved {
             Some(data) => Project::from_json(data)?,
             None => Project::default(),
         };
         let saved_scan = project.scan_options();
-        let plan = project.plan_scan(&dir, order, saved_scan)?;
+        let plan = project.plan_scan_with_progress(&dir, order, saved_scan, progress)?;
         let first = plan
             .apply(&mut project)
             .into_iter()
@@ -150,6 +162,7 @@ impl Board {
         })
     }
 
+    #[cfg(test)]
     pub fn refresh(&mut self, order: ImportSettings) -> Result<(), Error> {
         let plan = self
             .project
@@ -159,6 +172,12 @@ impl Board {
     }
 
     pub(super) fn apply_scan(&mut self, plan: ScanPlan) {
+        if plan.changes.added.is_empty() && self.project.scan_options() == plan.options {
+            self.new_files.clear();
+            self.missing = plan.changes.missing.into_iter().collect();
+            self.notices = plan.notices;
+            return;
+        }
         let positions = plan.apply(&mut self.project);
         self.imported += plan.changes.added.len();
         plan.apply(&mut self.baseline);

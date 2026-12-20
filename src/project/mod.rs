@@ -20,7 +20,7 @@ mod sort;
 pub use sort::{ImportSettings, SortBy};
 pub(crate) mod storage;
 pub use scan::{Changes, ScanOptions};
-pub(crate) use scan::{Insertions, ScanPlan, regular_source};
+pub(crate) use scan::{Insertions, ScanPlan, ScanProgress, regular_source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;

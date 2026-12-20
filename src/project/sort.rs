@@ -60,6 +60,16 @@ impl ImportSettings {
     }
 
     pub(super) fn sort(self, dir: &Path, names: &mut [String]) {
+        self.sort_with_progress(dir, names, &super::ScanProgress::default())
+            .expect("synchronous sort cannot be cancelled");
+    }
+
+    pub(super) fn sort_with_progress(
+        self,
+        dir: &Path,
+        names: &mut [String],
+        progress: &super::ScanProgress,
+    ) -> std::io::Result<()> {
         use SortBy::*;
         let key = |name: &str| -> Option<Key> {
             let path = dir.join(name);
@@ -89,13 +99,15 @@ impl ImportSettings {
         };
         if self.by == Name {
             names.sort_by(|a, b| direction(by_name(a, b)));
-            return;
+            return progress.check();
         }
         // 每个文件仅查询一次元数据。缺少时间等信息的条目始终放在末尾。
-        let mut keyed: Vec<_> = names
-            .iter_mut()
-            .map(|n| (key(n), std::mem::take(n)))
-            .collect();
+        let mut keyed = Vec::with_capacity(names.len());
+        for name in names.iter_mut() {
+            progress.check()?;
+            keyed.push((key(name), std::mem::take(name)));
+        }
+        progress.check()?;
         keyed.sort_by(|(x, a), (y, b)| match (x, y) {
             (Some(l), Some(r)) => direction(l.cmp(r)).then_with(|| by_name(a, b)),
             (None, None) => by_name(a, b),
@@ -105,6 +117,7 @@ impl ImportSettings {
         for (name, (_, value)) in names.iter_mut().zip(keyed) {
             *name = value;
         }
+        Ok(())
     }
 }
 

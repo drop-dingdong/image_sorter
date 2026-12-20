@@ -1,12 +1,12 @@
 //! 子目录扫描只读工程快照。预览期间不改动当前窗口、历史或磁盘。
 use super::Board;
+use super::scan_job::ScanJob;
 use crate::project::{ImportSettings, Item, MAX_GROUP_DEPTH, ScanOptions, ScanPlan};
 use egui::{ScrollArea, Ui};
-use std::thread::JoinHandle;
 
 pub(super) struct Dialog {
     options: ScanOptions,
-    job: Option<JoinHandle<Result<ScanPlan, String>>>,
+    job: Option<ScanJob<ScanPlan>>,
     plan: Option<ScanPlan>,
     error: String,
     refresh: bool,
@@ -35,27 +35,36 @@ impl Dialog {
         let options = self.options;
         self.error.clear();
         self.plan = None;
-        match std::thread::Builder::new()
-            .name("folder-scan".into())
-            .spawn(move || {
-                project
-                    .plan_scan(&root, order, options)
-                    .map_err(|e| e.to_string())
-            }) {
+        match ScanJob::spawn(move |progress| {
+            project
+                .plan_scan_with_progress(&root, order, options, progress)
+                .map_err(|e| e.to_string())
+        }) {
             Ok(job) => self.job = Some(job),
             Err(e) => self.error = e.to_string(),
         }
     }
 
     pub fn show(&mut self, ui: &Ui, board: &Board, order: ImportSettings) -> bool {
-        if self.job.as_ref().is_some_and(|job| job.is_finished()) {
-            match self
-                .job
-                .take()
-                .unwrap()
-                .join()
-                .unwrap_or_else(|_| Err("Scan stopped".into()))
-            {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.plan = None;
+            return true;
+        }
+        let waiting = self.refresh && self.job.as_ref().is_some_and(|job| job.waiting(ui));
+        if !waiting {
+            let dialog = egui::Modal::new("scan-subfolders".into())
+                .show(ui.ctx(), |ui| self.contents(ui, board, order));
+            if dialog.should_close() {
+                self.plan = None;
+                return true;
+            }
+            if dialog.inner {
+                return true;
+            }
+        }
+        if let Some(result) = self.job.as_ref().and_then(ScanJob::poll) {
+            self.job = None;
+            match result {
                 Ok(plan) => {
                     let automatic = self.refresh && plan.notices.is_empty();
                     self.plan = Some(plan);
@@ -66,14 +75,9 @@ impl Dialog {
                 Err(e) => self.error = e,
             }
             self.refresh = false;
+            ui.ctx().request_repaint();
         }
-        let dialog = egui::Modal::new("scan-subfolders".into())
-            .show(ui.ctx(), |ui| self.contents(ui, board, order));
-        if dialog.should_close() {
-            self.plan = None;
-            return true;
-        }
-        dialog.inner
+        false
     }
 
     fn contents(&mut self, ui: &mut Ui, board: &Board, order: ImportSettings) -> bool {
@@ -116,10 +120,8 @@ impl Dialog {
             ),
             |ui| {
                 ui.set_min_height(if self.refresh { 28. } else { height });
-                if self.job.is_some() {
-                    ui.spinner();
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(70));
+                if let Some(job) = &self.job {
+                    job.status(ui);
                 } else if !self.error.is_empty() {
                     ui.colored_label(egui::Color32::DARK_RED, &self.error);
                 } else if let Some(plan) = &self.plan {

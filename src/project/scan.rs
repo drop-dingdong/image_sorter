@@ -4,7 +4,36 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{fs, io, path::Path};
+
+/// 扫描线程只写入计数，调用方可以随时请求取消。计数包含已知图片和导出副本。
+#[derive(Default)]
+pub(crate) struct ScanProgress {
+    cancelled: AtomicBool,
+    folders: AtomicUsize,
+    images: AtomicUsize,
+}
+
+impl ScanProgress {
+    pub fn counts(&self) -> (usize, usize) {
+        (
+            self.folders.load(Ordering::Relaxed),
+            self.images.load(Ordering::Relaxed),
+        )
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn check(&self) -> io::Result<()> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Scan cancelled"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -139,6 +168,7 @@ struct Folder {
 }
 
 struct Scan<'a> {
+    progress: &'a ScanProgress,
     root: &'a Path,
     order: ImportSettings,
     plan: ScanPlan,
@@ -156,7 +186,9 @@ fn remember_dirs(dirs: &mut HashSet<String>, file: &str) {
 
 impl Scan<'_> {
     fn walk(&mut self, prefix: &str, depth: u8) -> Result<()> {
+        self.progress.check()?;
         let dir = self.root.join(prefix);
+        self.progress.folders.fetch_add(1, Ordering::Relaxed);
         if depth > 0 {
             match export::listed_files(&dir) {
                 Ok(Some(files)) => {
@@ -171,6 +203,7 @@ impl Scan<'_> {
             }
         }
         for entry in fs::read_dir(&dir)? {
+            self.progress.check()?;
             let entry = entry?;
             let ty = entry.file_type()?;
             let recurse = ty.is_dir() && depth < self.plan.options.depth;
@@ -190,7 +223,11 @@ impl Scan<'_> {
                 if !staging {
                     self.walk(&format!("{file}/"), depth + 1)?;
                 }
-            } else if !self.known.remove(file.as_str()) {
+            } else {
+                self.progress.images.fetch_add(1, Ordering::Relaxed);
+                if self.known.remove(file.as_str()) {
+                    continue;
+                }
                 if !valid_image_path(&file) {
                     return Err(Error::File(file));
                 }
@@ -221,9 +258,10 @@ impl Scan<'_> {
         prefix: &str,
         depth: usize,
         flat: &mut usize,
-    ) -> Vec<Item> {
+    ) -> Result<Vec<Item>> {
         let mut result = Vec::new();
         for item in items {
+            self.progress.check()?;
             match item {
                 Item::Image { file } => {
                     if let Some(file) = self.take_file(prefix, &file) {
@@ -231,7 +269,7 @@ impl Scan<'_> {
                     }
                 }
                 Item::Group(mut group) => {
-                    group.children = self.inherit(group.children, prefix, depth + 1, flat);
+                    group.children = self.inherit(group.children, prefix, depth + 1, flat)?;
                     if !group.children.is_empty() {
                         if depth >= MAX_GROUP_DEPTH {
                             *flat += 1;
@@ -243,10 +281,11 @@ impl Scan<'_> {
                 }
             }
         }
-        result
+        Ok(result)
     }
 
     fn folder(&mut self, folder: Folder, prefix: &str, depth: usize) -> Result<Vec<Item>> {
+        self.progress.check()?;
         let mut seeded = Vec::new();
         let dir = self.root.join(prefix);
         if self.plan.options.prefer_records
@@ -260,7 +299,7 @@ impl Scan<'_> {
                     self.plan.inherited += 1;
                     child.ordered.extend(child.pending);
                     let mut flat = 0;
-                    seeded = self.inherit(child.ordered, prefix, depth, &mut flat);
+                    seeded = self.inherit(child.ordered, prefix, depth, &mut flat)?;
                     if flat > 0 {
                         self.plan.notices.push(format!("{prefix} · Groups beyond level {MAX_GROUP_DEPTH} to flatten in order: {flat}"));
                     }
@@ -278,7 +317,7 @@ impl Scan<'_> {
             }
         }
         let mut fresh = self.groups(folder.folders, prefix, depth)?;
-        fresh.extend(self.singles(folder.files, prefix));
+        fresh.extend(self.singles(folder.files)?);
         if self.order.prepend {
             fresh.extend(seeded);
             Ok(fresh)
@@ -325,11 +364,12 @@ impl Scan<'_> {
         Ok(groups)
     }
 
-    fn singles(&mut self, mut files: Vec<String>, prefix: &str) -> Vec<Item> {
+    fn singles(&mut self, mut files: Vec<String>) -> Result<Vec<Item>> {
+        self.progress.check()?;
         files.retain(|file| self.remaining.remove(file));
-        self.order.sort(self.root, &mut files);
-        debug_assert!(files.iter().all(|f| f.starts_with(prefix)));
-        files.into_iter().map(|file| Item::Image { file }).collect()
+        self.order
+            .sort_with_progress(self.root, &mut files, self.progress)?;
+        Ok(files.into_iter().map(|file| Item::Image { file }).collect())
     }
 }
 
@@ -363,6 +403,17 @@ impl Project {
         order: ImportSettings,
         options: ScanOptions,
     ) -> Result<ScanPlan> {
+        self.plan_scan_with_progress(dir, order, options, &ScanProgress::default())
+    }
+
+    pub(crate) fn plan_scan_with_progress(
+        &self,
+        dir: &Path,
+        order: ImportSettings,
+        options: ScanOptions,
+        progress: &ScanProgress,
+    ) -> Result<ScanPlan> {
+        progress.check()?;
         options.validate()?;
         let known = self.files()?;
         let mut seen_dirs = HashSet::new();
@@ -370,6 +421,7 @@ impl Project {
             remember_dirs(&mut seen_dirs, file);
         }
         let mut scan = Scan {
+            progress,
             root: dir,
             order,
             known,
@@ -384,14 +436,15 @@ impl Project {
         };
         scan.walk("", 0)?;
         scan.plan.exports.sort();
-        scan.plan.changes.missing = scan
-            .known
-            .iter()
-            .filter(|file| regular_source(dir, file).is_err())
-            .map(|file| file.to_string())
-            .collect();
+        for file in &scan.known {
+            progress.check()?;
+            if regular_source(dir, file).is_err() {
+                scan.plan.changes.missing.push(file.to_string());
+            }
+        }
         let mut root = Folder::default();
         for file in &scan.remaining {
+            progress.check()?;
             let mut folder = &mut root;
             let mut parts = file.split('/').peekable();
             while let Some(part) = parts.next() {
@@ -426,7 +479,8 @@ impl Project {
                 }
             }
         }
-        scan.plan.singles = scan.singles(root.files, "");
+        scan.plan.singles = scan.singles(root.files)?;
+        progress.check()?;
         fn append(items: &[Item], out: &mut Vec<String>) {
             for item in items {
                 match item {
@@ -440,5 +494,41 @@ impl Project {
         append(&plan.singles, &mut plan.changes.added);
         plan.changes.added.extend_from_slice(&plan.excluded);
         Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_stops_scans_and_progress_includes_filtered_and_known_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("known.jpg"), []).unwrap();
+        let (p, _) = Project::open(root).unwrap();
+        fs::create_dir(root.join("export")).unwrap();
+        fs::write(root.join("export/x.jpg"), []).unwrap();
+        fs::write(root.join("export/y.jpg"), []).unwrap();
+        fs::write(
+            root.join("export").join(export::MARKER),
+            br#"{"version":1,"layout":"flat","files":["x.jpg"]}"#,
+        )
+        .unwrap();
+        let progress = ScanProgress::default();
+        let options = ScanOptions {
+            depth: 1,
+            ..Default::default()
+        };
+        let plan = p
+            .plan_scan_with_progress(root, Default::default(), options, &progress)
+            .unwrap();
+        assert_eq!(progress.counts(), (2, 3));
+        assert_eq!(plan.changes.added, ["export/y.jpg"]);
+        progress.cancel();
+        let result = p.plan_scan_with_progress(root, Default::default(), options, &progress);
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(progress.counts(), (2, 3));
+        assert!(!root.join(super::super::RECORD).exists());
     }
 }
