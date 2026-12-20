@@ -1803,8 +1803,10 @@ dependencies = [
  "image 0.25.10",
  "jpeg-decoder",
  "log",
+ "md5",
  "mime",
  "once_cell",
+ "png 0.18.1",
  "rand 0.8.8",
  "rayon",
  "regex",
@@ -1817,6 +1819,7 @@ dependencies = [
  "thumbnailer",
  "tokio",
  "unicode-segmentation",
+ "url",
 ]
 
 [[package]]
@@ -2113,6 +2116,12 @@ dependencies = [
  "cfg-if",
  "rayon",
 ]
+
+[[package]]
+name = "md5"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 
 [[package]]
 name = "memchr"

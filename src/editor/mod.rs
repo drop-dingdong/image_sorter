@@ -10,6 +10,8 @@ mod scan_job;
 mod scroll;
 mod selection;
 mod subfolders;
+#[cfg(target_os = "linux")]
+mod system_thumbnails;
 mod view;
 mod viewer;
 use crate::dir::{InputState, RectHintInput};
@@ -87,7 +89,12 @@ impl Editor {
                     .clicked()
                     || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
                 {
-                    self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, true));
+                    self.scan = Some(subfolders::Dialog::new(
+                        b,
+                        self.prefs.initial,
+                        true,
+                        &self.cache,
+                    ));
                 }
                 let save = ui
                     .add_enabled(b.can_save(), egui::Button::new("Save order"))
@@ -133,7 +140,12 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    self.scan = Some(subfolders::Dialog::new(b, self.prefs.initial, false));
+                    self.scan = Some(subfolders::Dialog::new(
+                        b,
+                        self.prefs.initial,
+                        false,
+                        &self.cache,
+                    ));
                 }
             }
             self.prefs.menu(ui);
@@ -354,9 +366,8 @@ impl eframe::App for Editor {
         if let (Some(dialog), Some(b)) = (&mut self.scan, &mut self.board)
             && dialog.show(ui, b, self.prefs.initial)
         {
-            if let Some(message) = self.scan.take().unwrap().finish(b) {
+            if let Some(message) = self.scan.take().unwrap().finish(b, &mut self.cache) {
                 self.message = message;
-                self.cache.clear();
             }
             ui.ctx().request_repaint();
         }

@@ -103,7 +103,7 @@ pub(super) fn valid_image_path(file: &str) -> bool {
 }
 
 // 不让记录中的相对路径通过中间层符号链接跳出工程。
-pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<()> {
+pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<fs::Metadata> {
     if !valid_image_path(file) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, file.to_owned()));
     }
@@ -111,20 +111,18 @@ pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<()> {
     let mut parts = file.split('/').peekable();
     while let Some(part) = parts.next() {
         path.push(part);
-        let ty = fs::symlink_metadata(&path)?.file_type();
-        let valid = if parts.peek().is_some() {
-            ty.is_dir()
-        } else {
-            ty.is_file()
-        };
-        if !valid {
+        let meta = fs::symlink_metadata(&path)?;
+        if parts.peek().is_none() && meta.is_file() {
+            return Ok(meta);
+        }
+        if parts.peek().is_none() || !meta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("Unexpected file type: {}", path.display()),
             ));
         }
     }
-    Ok(())
+    unreachable!("split always yields a final component")
 }
 
 #[derive(Debug, Default)]

@@ -86,9 +86,8 @@ fn scaled_jpeg(file: &mut BufReader<File>, side: u32) -> Option<(DynamicImage, [
     Some((img.into(), original))
 }
 
-pub(super) fn decode(path: &Path, side: u32) -> Result<Pixels, Failure> {
-    let mut file = BufReader::new(File::open(path)?);
-    let format = ImageReader::new(&mut file)
+pub(super) fn format(file: &mut BufReader<File>) -> Result<ImageFormat, Failure> {
+    let format = ImageReader::new(file)
         .with_guessed_format()?
         .format()
         .ok_or(Failure::Invalid)?;
@@ -103,6 +102,12 @@ pub(super) fn decode(path: &Path, side: u32) -> Result<Pixels, Failure> {
     ) {
         return Err(Failure::Format);
     }
+    Ok(format)
+}
+
+pub(super) fn decode(path: &Path, side: u32) -> Result<Pixels, Failure> {
+    let mut file = BufReader::new(File::open(path)?);
+    let format = format(&mut file)?;
     let (img, original) = if format == ImageFormat::Jpeg
         && let Some(scaled) = scaled_jpeg(&mut file, side)
     {
@@ -117,6 +122,10 @@ pub(super) fn decode(path: &Path, side: u32) -> Result<Pixels, Failure> {
         let original = [img.width(), img.height()];
         (img, original)
     };
+    Ok(pixels(img, original, side))
+}
+
+pub(super) fn pixels(img: DynamicImage, original: [u32; 2], side: u32) -> Pixels {
     let img = if img.width().max(img.height()) > side {
         img.thumbnail(side, side)
     } else {
@@ -127,7 +136,7 @@ pub(super) fn decode(path: &Path, side: u32) -> Result<Pixels, Failure> {
         DynamicImage::ImageRgb8(rgb) => ColorImage::from_rgb(size, &rgb),
         other => ColorImage::from_rgba_unmultiplied(size, &other.into_rgba8()),
     };
-    Ok((pixels, original))
+    (pixels, original)
 }
 
 #[cfg(test)]

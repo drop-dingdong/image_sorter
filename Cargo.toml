@@ -38,3 +38,6 @@ opt-level = 2
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+md5 = "0.8"
+png = "0.18.1"
+url = "2.5"

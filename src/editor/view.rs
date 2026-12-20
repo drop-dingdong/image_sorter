@@ -90,6 +90,9 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) -> Opt
                 Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                 Color32::WHITE,
             );
+            if pic.desktop {
+                return Some("Using a desktop thumbnail. Full preview loads the original.");
+            }
         }
         State::Loading(_) => title(ui, rect, if compact { "…" } else { "Loading" }, ACCENT),
         State::Failed(reason) => {
@@ -481,7 +484,7 @@ fn panel(
                             if !prefs.names {
                                 image.max.y += 22.;
                             }
-                            let issue = picture(ui, b, cache, file, image);
+                            let detail = picture(ui, b, cache, file, image);
                             if prefs.names {
                                 let file = file.rsplit('/').next().unwrap();
                                 let text = if prefs.extensions {
@@ -494,7 +497,7 @@ fn panel(
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            if let Some(reason) = issue {
+                            if let Some(reason) = detail {
                                 response.on_hover_text(format!("{file}\n{reason}"));
                             } else {
                                 response.on_hover_text(file);

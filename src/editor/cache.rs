@@ -3,13 +3,14 @@ use super::decode::{Failure, Pixels, decode};
 use egui::{Context, TextureHandle, TextureOptions};
 use std::{
     collections::HashMap,
+    fs::Metadata,
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -19,11 +20,86 @@ struct Key {
     generation: u64,
 }
 
-type Decoded = (Key, Option<Result<Pixels, Failure>>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn new(meta: &Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
+        })
+    }
+}
+
+// 仅记录在用的路径，缩略图与大图共享一次检查。缺失或无法验证时放弃复用。
+#[derive(Clone, Default)]
+pub(super) struct Validation(HashMap<String, Option<Stamp>>);
+
+impl Validation {
+    pub fn check(
+        &mut self,
+        root: &Path,
+        progress: &crate::project::ScanProgress,
+    ) -> std::io::Result<()> {
+        for (file, slot) in &mut self.0 {
+            progress.check()?;
+            *slot = crate::project::regular_source(root, file)
+                .ok()
+                .and_then(|meta| Stamp::new(&meta));
+        }
+        Ok(())
+    }
+}
+
+struct Loaded {
+    pixels: Pixels,
+    stamp: Option<Stamp>,
+    desktop: bool,
+}
+
+fn load(root: &Path, key: &Key, side: u32) -> Result<Loaded, Failure> {
+    let meta = crate::project::regular_source(root, &key.file)?;
+    let stamp = Stamp::new(&meta);
+    let path = root.join(&key.file);
+    #[cfg(target_os = "linux")]
+    if !key.large
+        && let Ok(Some(pixels)) =
+            std::panic::catch_unwind(|| super::system_thumbnails::lookup(&path, &meta, side))
+    {
+        return Ok(Loaded {
+            pixels,
+            stamp,
+            desktop: true,
+        });
+    }
+    Ok(Loaded {
+        pixels: decode(&path, side)?,
+        stamp,
+        desktop: false,
+    })
+}
+
+type Decoded = (Key, Option<Result<Loaded, Failure>>);
 
 pub struct Picture {
     pub texture: TextureHandle,
     pub original: [u32; 2],
+    stamp: Option<Stamp>,
+    pub desktop: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +148,35 @@ impl Cache {
     pub fn clear(&mut self) {
         self.items.clear();
         self.generation += 1;
+        self.cancel_pending();
+    }
+
+    pub fn validation(&self) -> Validation {
+        Validation(
+            self.items
+                .keys()
+                .chain(self.pending.keys())
+                .filter(|key| key.generation == self.generation)
+                .map(|key| (key.file.clone(), None))
+                .collect(),
+        )
+    }
+
+    pub fn refresh(&mut self, validation: Validation) -> usize {
+        self.cancel_pending();
+        self.items.retain(|key, entry| {
+            let Some(stamp) = validation.0.get(&key.file).copied().flatten() else {
+                return false;
+            };
+            entry
+                .picture
+                .as_ref()
+                .is_ok_and(|picture| picture.stamp == Some(stamp))
+        });
+        self.items.len()
+    }
+
+    fn cancel_pending(&mut self) {
         self.focus = None;
         for job in self.pending.values() {
             job.cancelled.store(true, Ordering::Relaxed);
@@ -107,10 +212,18 @@ impl Cache {
             {
                 self.items.remove(&old);
             }
-            let picture = decoded.map(|(pixels, original)| Picture {
-                texture: ctx.load_texture(&key.file, pixels, TextureOptions::LINEAR),
-                original,
-            });
+            let picture = decoded.map(
+                |Loaded {
+                     pixels: (pixels, original),
+                     stamp,
+                     desktop,
+                 }| Picture {
+                    stamp,
+                    desktop,
+                    texture: ctx.load_texture(&key.file, pixels, TextureOptions::LINEAR),
+                    original,
+                },
+            );
             self.tick += 1;
             self.items.insert(
                 key,
@@ -162,11 +275,8 @@ impl Cache {
         let task = key.clone();
         let run = move || {
             let result = (!cancelled.load(Ordering::Relaxed)).then(|| {
-                std::panic::catch_unwind(|| {
-                    crate::project::regular_source(&root, &task.file)?;
-                    decode(&root.join(&task.file), side)
-                })
-                .unwrap_or(Err(Failure::Decoder))
+                std::panic::catch_unwind(|| load(&root, &task, side))
+                    .unwrap_or(Err(Failure::Decoder))
             });
             let _ = tx.send((task, result));
             repaint.request_repaint();
@@ -299,7 +409,14 @@ mod tests {
         let small = ColorImage::filled([8, 4], egui::Color32::WHITE);
         cache
             .tx
-            .send((cache.key(file, false), Some(Ok((small, [800, 400])))))
+            .send((
+                cache.key(file, false),
+                Some(Ok(Loaded {
+                    pixels: (small, [800, 400]),
+                    desktop: false,
+                    stamp: None,
+                })),
+            ))
             .unwrap();
         cache.receive(&ctx);
         assert!(matches!(
@@ -368,5 +485,123 @@ mod tests {
             State::Loading(None)
         ));
         drain(&mut cache);
+    }
+    #[test]
+    fn refresh_retains_unchanged_textures_and_retries_failed_reads() {
+        use crate::editor::{Board, subfolders::Dialog};
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ctx = Context::default();
+        let mut cache = Cache::default();
+        for file in ["same.png", "changed.png", "gone.png"] {
+            image::RgbImage::new(80, 40).save(root.join(file)).unwrap();
+        }
+        fs::write(root.join("bad.png"), []).unwrap();
+        let mut board = Board::open(root.into(), Default::default()).unwrap();
+        let refresh = |cache: &mut Cache, board: &mut Board| {
+            let mut dialog = Dialog::new(board, Default::default(), true, cache);
+            let start = Instant::now();
+            let mut done = false;
+            while !done {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    done |= dialog.show(ui, board, Default::default());
+                });
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+            dialog.finish(board, cache).unwrap()
+        };
+        let populate = |cache: &mut Cache, file, large| {
+            let key = cache.key(file, large);
+            let decoded = load(root, &key, if large { 3072 } else { 192 });
+            cache.tx.send((key, Some(decoded))).unwrap();
+            cache.receive(&ctx);
+        };
+        for file in ["same.png", "changed.png", "gone.png", "bad.png"] {
+            populate(&mut cache, file, false);
+        }
+        for file in ["same.png", "changed.png"] {
+            populate(&mut cache, file, true);
+        }
+        let texture = |cache: &Cache, large| {
+            cache.items[&cache.key("same.png", large)]
+                .picture
+                .as_ref()
+                .unwrap()
+                .texture
+                .id()
+        };
+        let ids = [texture(&cache, false), texture(&cache, true)];
+        let msg = refresh(&mut cache, &mut board);
+        assert!(msg.ends_with("kept 5"), "{msg}");
+        assert!(!cache.items.contains_key(&cache.key("bad.png", false)));
+        fs::remove_file(root.join("gone.png")).unwrap();
+        image::RgbImage::new(120, 60)
+            .save(root.join("changed.png"))
+            .unwrap();
+        image::RgbImage::new(50, 30)
+            .save(root.join("bad.png"))
+            .unwrap();
+        assert!(refresh(&mut cache, &mut board).ends_with("kept 2"));
+        assert_eq!(ids, [texture(&cache, false), texture(&cache, true)]);
+        assert!(board.missing.contains("gone.png"));
+        for (file, expected) in [("changed.png", [120, 60]), ("bad.png", [50, 30])] {
+            populate(&mut cache, file, false);
+            let State::Ready(pic) = cache.lookup(&cache.key(file, false)) else {
+                panic!()
+            };
+            assert_eq!(pic.original, expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_preserving_length_and_mtime_and_late_results_are_discarded() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ctx = Context::default();
+        let mut cache = Cache::default();
+        let file = "photo.bmp";
+        let path = root.join(file);
+        image::RgbImage::new(32, 32).save(&path).unwrap();
+        let meta = path.metadata().unwrap();
+        let small = cache.key(file, false);
+        let large = cache.key(file, true);
+        let send = |cache: &Cache, key: &Key| {
+            cache
+                .tx
+                .send((key.clone(), Some(load(root, key, 192))))
+                .unwrap();
+        };
+        send(&cache, &small);
+        cache.receive(&ctx);
+        cache.pending.insert(
+            large.clone(),
+            Job {
+                foreground: true,
+                cancelled: Arc::default(),
+            },
+        );
+        send(&cache, &large);
+        let replacement = root.join("new.bmp");
+        image::RgbImage::from_pixel(32, 32, image::Rgb([255, 0, 0]))
+            .save(&replacement)
+            .unwrap();
+        fs::File::open(&replacement)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        fs::rename(replacement, &path).unwrap();
+        let updated = path.metadata().unwrap();
+        assert_eq!(updated.len(), meta.len());
+        assert_eq!(updated.modified().unwrap(), meta.modified().unwrap());
+        let mut checked = cache.validation();
+        checked.check(root, &Default::default()).unwrap();
+        assert_eq!(cache.refresh(checked), 0);
+        cache.receive(&ctx);
+        assert!(cache.items.is_empty() && cache.pending.is_empty());
     }
 }

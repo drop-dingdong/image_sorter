@@ -1,19 +1,21 @@
 //! 子目录扫描只读工程快照。预览期间不改动当前窗口、历史或磁盘。
 use super::Board;
+use super::cache::{Cache, Validation};
 use super::scan_job::ScanJob;
 use crate::project::{ImportSettings, Item, MAX_GROUP_DEPTH, ScanOptions, ScanPlan};
 use egui::{ScrollArea, Ui};
 
 pub(super) struct Dialog {
     options: ScanOptions,
-    job: Option<ScanJob<ScanPlan>>,
-    plan: Option<ScanPlan>,
+    job: Option<ScanJob<(ScanPlan, Validation)>>,
+    plan: Option<(ScanPlan, Validation)>,
+    paths: Validation,
     error: String,
     refresh: bool,
 }
 
 impl Dialog {
-    pub fn new(board: &Board, order: ImportSettings, refresh: bool) -> Self {
+    pub fn new(board: &Board, order: ImportSettings, refresh: bool, cache: &Cache) -> Self {
         let mut options = board.project.scan_options();
         if !refresh && options.depth == 0 {
             options.depth = 1;
@@ -22,6 +24,7 @@ impl Dialog {
             options,
             job: None,
             plan: None,
+            paths: cache.validation(),
             error: String::new(),
             refresh,
         };
@@ -35,10 +38,13 @@ impl Dialog {
         let options = self.options;
         self.error.clear();
         // 同一组选项重新预览时保留上次结果，任务结束前不得应用。
+        let mut checked = self.paths.clone();
         match ScanJob::spawn(move |progress| {
-            project
+            let plan = project
                 .plan_scan_with_progress(&root, order, options, progress)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            checked.check(&root, progress).map_err(|e| e.to_string())?;
+            Ok((plan, checked))
         }) {
             Ok(job) => self.job = Some(job),
             Err(e) => {
@@ -68,12 +74,12 @@ impl Dialog {
         if let Some(result) = self.job.as_ref().and_then(ScanJob::poll) {
             self.job = None;
             match result {
-                Ok(mut plan) => {
+                Ok((mut plan, checked)) => {
                     if board.has_record() {
                         plan.warn_on_upgrade(&board.project);
                     }
                     let automatic = self.refresh && plan.notices.is_empty();
-                    self.plan = Some(plan);
+                    self.plan = Some((plan, checked));
                     if automatic {
                         return true;
                     }
@@ -143,7 +149,7 @@ impl Dialog {
                 job.status(ui);
             } else if !self.error.is_empty() {
                 ui.colored_label(egui::Color32::DARK_RED, &self.error);
-            } else if let Some(plan) = &self.plan {
+            } else if let Some((plan, _)) = &self.plan {
                 Self::preview(ui, plan, height);
             } else if self.job.is_none() {
                 ui.label("Click Preview to scan with these settings.");
@@ -248,11 +254,11 @@ impl Dialog {
             });
     }
 
-    pub fn finish(self, board: &mut Board) -> Option<String> {
+    pub fn finish(self, board: &mut Board, cache: &mut Cache) -> Option<String> {
         if self.job.is_some() {
             return None;
         }
-        let plan = self.plan?;
+        let (plan, checked) = self.plan?;
         let message = format!(
             "{} · {} new · {} missing · Copies skipped {}",
             if self.refresh {
@@ -269,7 +275,8 @@ impl Dialog {
             }
         );
         board.apply_scan(plan);
-        Some(message)
+        let kept = cache.refresh(checked);
+        Some(format!("{message} · Cached previews kept {kept}"))
     }
 }
 
@@ -293,7 +300,8 @@ mod tests {
             .unwrap();
         let dialog = Dialog {
             options,
-            plan: Some(plan),
+            plan: Some((plan, Validation::default())),
+            paths: Validation::default(),
             job: None,
             refresh: false,
             error: String::new(),
@@ -377,9 +385,9 @@ mod tests {
         };
         std::fs::write(dir.path().join("child/new.png"), []).unwrap();
         dialog.start(&board, Default::default());
-        assert_eq!(dialog.plan.as_ref().unwrap().changes.added.len(), 1);
+        assert_eq!(dialog.plan.as_ref().unwrap().0.changes.added.len(), 1);
         poll(&mut dialog);
-        assert_eq!(dialog.plan.as_ref().unwrap().changes.added.len(), 2);
+        assert_eq!(dialog.plan.as_ref().unwrap().0.changes.added.len(), 2);
         dialog.job = Some(ScanJob::spawn(|_| Err("Scan failed".into())).unwrap());
         poll(&mut dialog);
         assert!(dialog.plan.is_none());
@@ -392,7 +400,7 @@ mod tests {
         let (_dir, mut board, mut dialog) = fixture();
         dialog.start(&board, Default::default());
         assert!(dialog.plan.is_some());
-        assert!(dialog.finish(&mut board).is_none());
+        assert!(dialog.finish(&mut board, &mut Cache::default()).is_none());
         assert!(board.project.pending().is_empty() && !board.has_changes());
     }
 }
