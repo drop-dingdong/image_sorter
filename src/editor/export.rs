@@ -66,7 +66,10 @@ impl Dialog {
                     cancel,
                 })
             }
-            Err(e) => self.message = e.to_string(),
+            Err(e) => {
+                self.preview = None;
+                self.message = e.to_string();
+            }
         }
     }
 
@@ -159,11 +162,10 @@ impl Dialog {
                 close = true;
             }
         });
-        if !self.message.is_empty() {
-            ui.colored_label(egui::Color32::DARK_RED, &self.message);
-        }
+        // 即使修改选项后预览已失效，也保留同样的标题和列表空间。
+        ui.separator();
+        let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
         if let Some(plan) = &self.preview {
-            ui.separator();
             ui.strong(format!(
                 "{} + export manifest{}   ·   Current file → Relative path",
                 image_count(plan.entries().len()),
@@ -173,9 +175,8 @@ impl Dialog {
                     ""
                 }
             ));
-            let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
             ScrollArea::both()
-                .auto_shrink([false, true])
+                .auto_shrink(false)
                 .min_scrolled_height(height)
                 .max_height(height)
                 .show_rows(ui, 20., plan.entries().len(), |ui, range| {
@@ -186,6 +187,20 @@ impl Dialog {
                                 ui.colored_label(egui::Color32::DARK_RED, "Missing");
                             }
                         });
+                    }
+                });
+        } else {
+            ui.strong("Export preview");
+            ScrollArea::vertical()
+                .id_salt("export-notice")
+                .auto_shrink(false)
+                .min_scrolled_height(height)
+                .max_height(height)
+                .show(ui, |ui| {
+                    if self.message.is_empty() {
+                        ui.label("Click Preview to check the destination and file names.");
+                    } else {
+                        ui.colored_label(egui::Color32::DARK_RED, &self.message);
                     }
                 });
         }
@@ -285,13 +300,20 @@ mod tests {
                 assert!(!dialog.contents(ui, &board));
                 size = ui.min_size();
             });
-            assert!(output.shapes.iter().any(
-                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("a00.png"))
-            ));
+            let shows_output = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("a00.png")),
+            );
+            assert_eq!(shows_output, dialog.preview.is_some());
             size
         };
         let before = geometry(&mut dialog);
-        dialog.start(dialog.preview.clone().unwrap());
+        let plan = dialog.preview.take().unwrap();
+        assert_eq!(geometry(&mut dialog), before);
+        dialog.message = "This destination already exists. ".repeat(120);
+        assert_eq!(geometry(&mut dialog), before);
+        dialog.message.clear();
+        dialog.preview = Some(plan.clone());
+        dialog.start(plan);
         assert_eq!(geometry(&mut dialog), before);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !dialog.job.as_ref().unwrap().worker.is_finished() {
