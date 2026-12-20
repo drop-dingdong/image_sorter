@@ -139,6 +139,15 @@ impl Dialog {
             ui.checkbox(&mut self.options.write_record, "Include order record")
                 .on_hover_text("Save the groups and order in the destination so it can be opened as a project.");
         });
+        if !self.options.keep_name {
+            self.options.search_above_root = false;
+        }
+        ui.add_enabled(
+            self.options.keep_name,
+            egui::Checkbox::new(&mut self.options.search_above_root, "Search for export manifests above the working folder"),
+        )
+        .on_hover_text("Allow looking up original names outside this project, up to 32 levels from each image folder.")
+        .on_disabled_hover_text("Enable Keep original name to use this option.");
         let pattern_changed = ui
             .horizontal(|ui| {
                 ui.label("Pattern");
@@ -213,7 +222,7 @@ impl Dialog {
                     ""
                 }
             ));
-            let height = (ui.ctx().input(|i| i.content_rect().height()) - 330.).clamp(80., 380.);
+            let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
             ScrollArea::both()
                 .auto_shrink([false, true])
                 .min_scrolled_height(height)

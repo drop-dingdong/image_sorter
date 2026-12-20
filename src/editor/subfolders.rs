@@ -89,7 +89,8 @@ impl Dialog {
             ui.add_enabled_ui(self.job.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Scan depth");
-                    ui.add(egui::Slider::new(&mut self.options.depth, 0..=MAX_GROUP_DEPTH as u8));
+                    ui.add(egui::Slider::new(&mut self.options.depth, 0..=MAX_GROUP_DEPTH as u8))
+                        .on_hover_text("Depth counts folders on disk. A child order can only arrange images found within this depth.");
                     ui.label("0 = current folder only");
                 });
                 ui.add_enabled_ui(self.options.depth > 0, |ui| {
@@ -103,7 +104,7 @@ impl Dialog {
                 self.plan = None;
                 self.error.clear();
             }
-            ui.label("Existing items stay in place. New folder groups go to Pending.");
+            ui.label("Depth counts folders on disk, even with child orders. Existing items stay in place.");
             ui.small("Save to reuse these settings on Open and Refresh. Recursive projects require record version 3.");
         }
         ui.separator();

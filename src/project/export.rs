@@ -20,6 +20,8 @@ pub enum Layout {
 pub struct Options {
     pub layout: Layout,
     pub keep_name: bool,
+    /// 仅在保留原名时生效。默认不读取工作目录上方的导出清单。
+    pub search_above_root: bool,
     pub write_record: bool,
 }
 
@@ -82,18 +84,31 @@ pub(super) fn listed_files(dir: &Path) -> io::Result<Option<Vec<String>>> {
     Ok(read_manifest(dir)?.map(|m| m.files))
 }
 
-// 每个来源目录从自身逐级向上查找。不同子目录共享同一份清单，只解析一次。
-fn source_names<'a>(root: &Path, files: impl Iterator<Item = &'a str>) -> BTreeMap<String, String> {
+// 只为本次导出的图片查找原名。不同子目录共享同一份清单，只解析一次。
+fn source_names(
+    root: &Path,
+    ordered: &[Item],
+    search_above_root: bool,
+) -> BTreeMap<String, String> {
+    fn by_folder<'a>(items: &'a [Item], folders: &mut BTreeMap<&'a str, Vec<&'a str>>) {
+        for item in items {
+            match item {
+                Item::Image { file } => {
+                    let parent = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+                    folders.entry(parent).or_default().push(file);
+                }
+                Item::Group(g) => by_folder(&g.children, folders),
+            }
+        }
+    }
+
     let mut names = BTreeMap::new();
     let Ok(root) = root.canonicalize() else {
         return names;
     };
     let mut cache = BTreeMap::new();
-    let mut folders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for file in files {
-        let parent = file.rsplit_once('/').map_or("", |(dir, _)| dir);
-        folders.entry(parent).or_default().push(file);
-    }
+    let mut folders = BTreeMap::new();
+    by_folder(ordered, &mut folders);
     for (parent, files) in folders {
         let mut dir = root.clone();
         if !parent.is_empty()
@@ -105,6 +120,9 @@ fn source_names<'a>(root: &Path, files: impl Iterator<Item = &'a str>) -> BTreeM
             continue;
         }
         for ancestor in dir.ancestors().take(super::MAX_GROUP_DEPTH + 1) {
+            if !search_above_root && !ancestor.starts_with(&root) {
+                break;
+            }
             let cached = cache.entry(ancestor.to_owned()).or_insert_with(|| {
                 read_manifest(ancestor).map(|manifest| {
                     manifest.map(|mut m| {
@@ -318,12 +336,12 @@ impl Plan {
         pattern: &str,
         options: Options,
     ) -> io::Result<Self> {
-        let files = project.files().map_err(|e| invalid(e.to_string()))?;
+        project.files().map_err(|e| invalid(e.to_string()))?;
         let names = IndexName::new(pattern)
             .ok_or_else(|| invalid("Invalid pattern or capacity overflow. Try a2b3."))?;
         let mut entries = Vec::new();
         let originals = if options.keep_name {
-            source_names(root, files.into_iter())
+            source_names(root, project.ordered(), options.search_above_root)
         } else {
             BTreeMap::new()
         };
@@ -521,7 +539,7 @@ mod tests {
         let options = Options {
             layout: Layout::Folders,
             keep_name: true,
-            write_record: false,
+            ..Options::default()
         };
         let plan = Plan::with_options(&p, dir.path(), &out, "a1b1", options).unwrap();
         assert!(!out.exists());
@@ -544,9 +562,34 @@ mod tests {
         child_project
             .move_item(Pending, 0, Ordered(&[]), 0)
             .unwrap();
-        let again = Plan::with_options(&child_project, &child, &child.join("out"), "a1b2", options)
-            .unwrap();
-        assert_eq!(again.entries()[0].output, "a00_a.JPG");
+        let preview = |options| {
+            let plan =
+                Plan::with_options(&child_project, &child, &child.join("out"), "a1b2", options)
+                    .unwrap();
+            plan.entries()[0].output.clone()
+        };
+        assert_eq!(preview(options), "a00_a0_a.JPG");
+        let search = Options {
+            search_above_root: true,
+            ..options
+        };
+        assert_eq!(preview(search), "a00_a.JPG");
+        assert_eq!(
+            preview(Options {
+                keep_name: false,
+                ..search
+            }),
+            "a00.JPG"
+        );
+        // 工作目录内更近的清单优先，遇到损坏或不匹配的清单也不能继续往上找。
+        fs::write(child.join(MARKER), b"{").unwrap();
+        assert_eq!(preview(search), "a00_a0_a.JPG");
+        fs::write(
+            child.join(MARKER),
+            r#"{"version":1,"layout":"flat","files":["a0_a.JPG"]}"#,
+        )
+        .unwrap();
+        assert_eq!(preview(search), "a00_a0_a.JPG");
     }
 
     #[test]

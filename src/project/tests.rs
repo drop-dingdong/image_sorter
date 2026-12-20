@@ -493,6 +493,67 @@ fn child_is_an_initial_snapshot_with_optional_exclusions_and_new_first() {
 }
 
 #[test]
+fn child_records_do_not_extend_physical_scan_depth_even_with_export_filter_off() {
+    use super::export::{Layout, Options, Plan};
+    let temp = tempdir().unwrap();
+    let root = temp.path();
+    let inner = root.join("inner");
+    let export = root.join("export");
+    fs::create_dir(&inner).unwrap();
+    for file in ["fig1.jpg", "fig2.jpg", "inner/fig3.jpg", "inner/fig4.jpg"] {
+        fs::write(root.join(file), file).unwrap();
+    }
+    let (mut child, _) = Project::open(&inner).unwrap();
+    for i in 0..2 {
+        child.move_item(Pending, 0, Ordered(&[]), i).unwrap();
+    }
+    child.group(&[], 0..2, "Pair".into()).unwrap();
+    child.save(&inner).unwrap();
+
+    let (mut parent, _) = Project::open(root).unwrap();
+    for i in 0..2 {
+        parent.move_item(Pending, 0, Ordered(&[]), i).unwrap();
+    }
+    parent.group(&[], 0..2, "Pair".into()).unwrap();
+    let options = Options {
+        layout: Layout::Folders,
+        write_record: true,
+        ..Default::default()
+    };
+    Plan::with_options(&parent, root, &export, "a1b1", options)
+        .unwrap()
+        .execute(|_| {})
+        .unwrap();
+    assert!(export.join(RECORD).is_file());
+
+    let scan = |depth| super::ScanOptions {
+        depth,
+        skip_exports: false,
+        ..Default::default()
+    };
+    let shallow = parent.plan_scan(root, Default::default(), scan(1)).unwrap();
+    assert_eq!(shallow.changes.added, ["inner/fig3.jpg", "inner/fig4.jpg"]);
+    assert_eq!(shallow.inherited, 1);
+    assert_eq!(shallow.exports, ["export/"]);
+    assert_eq!(shallow.copies, 0);
+    shallow.apply(&mut parent);
+    let deep = parent.plan_scan(root, Default::default(), scan(2)).unwrap();
+    assert_eq!(
+        deep.changes.added,
+        ["export/a0_Pair/a0.jpg", "export/a0_Pair/a1.jpg"]
+    );
+    assert_eq!(deep.inherited, 1);
+    assert_eq!(deep.copies, 2);
+    deep.apply(&mut parent);
+    let before = parent.pending().to_vec();
+    let changes = parent
+        .refresh_with_options(root, Default::default(), scan(1))
+        .unwrap();
+    assert_eq!(changes, Changes::default());
+    assert_eq!(parent.pending(), before);
+}
+
+#[test]
 fn rooted_export_is_readable_while_parent_filters_only_manifest_paths() {
     use super::export::{Layout, Options, Plan};
     let dir = tempdir().unwrap();
@@ -507,6 +568,7 @@ fn rooted_export_is_readable_while_parent_filters_only_manifest_paths() {
             layout: Layout::Folders,
             keep_name,
             write_record: true,
+            ..Options::default()
         };
         Plan::with_options(&p, root, &out, "a1b1", options)
             .unwrap()
