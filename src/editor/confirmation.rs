@@ -221,7 +221,7 @@ impl Dialog {
             }
             Prompt::Review(prepared) => {
                 let board = &prepared.board;
-                ui.heading("Review subfolder import");
+                ui.heading("Review import");
                 ui.label(board.dir.display().to_string());
                 egui::ScrollArea::vertical()
                     .max_height(240.)
@@ -909,6 +909,39 @@ mod tests {
         assert_eq!(
             fs::read(record).unwrap(),
             br#"{"version":99,"future":true}"#
+        );
+    }
+
+    #[test]
+    fn opening_an_old_record_with_new_formats_requires_review_before_auto_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut b = Board::open(root.into(), Default::default()).unwrap();
+        b.save().unwrap();
+        let old = std::fs::read(root.join(crate::project::RECORD)).unwrap();
+        std::fs::write(root.join("new.webp"), []).unwrap();
+        let mut editor = Editor::default();
+        editor.open(root.into());
+        wait_for_open(&mut editor);
+        assert!(matches!(
+            editor.confirm.as_ref().unwrap().prompt,
+            Prompt::Review(_)
+        ));
+        editor.resolve(Choice::Cancel);
+        assert!(editor.board.is_none());
+        assert_eq!(
+            std::fs::read(root.join(crate::project::RECORD)).unwrap(),
+            old
+        );
+        editor.open(root.into());
+        wait_for_open(&mut editor);
+        editor.resolve(Choice::Accept);
+        editor.board.as_mut().unwrap().save().unwrap();
+        assert!(
+            Board::open(root.into(), Default::default())
+                .unwrap()
+                .notices
+                .is_empty()
         );
     }
 }

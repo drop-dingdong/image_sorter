@@ -2,6 +2,7 @@
 mod board;
 mod cache;
 mod confirmation;
+mod decode;
 mod export;
 mod fonts;
 mod preferences;
@@ -248,6 +249,7 @@ impl eframe::App for Editor {
             self.cache.receive(ui.ctx());
             if let (Some(b), Some(viewer)) = (&mut self.board, &mut self.viewer) {
                 if let Some(exit) = viewer.show(ui, b, &mut self.cache) {
+                    self.cache.leave_viewer();
                     viewer.finish(b, exit);
                     if exit == viewer::Exit::Locate {
                         self.group_name = b.group_name().to_owned();

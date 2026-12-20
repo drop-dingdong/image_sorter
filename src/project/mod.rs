@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;
 pub use storage::RECORD;
-pub(crate) const MAX_VERSION: u64 = 3;
+pub(crate) const MAX_VERSION: u64 = 4;
 pub const MAX_GROUP_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -130,9 +130,11 @@ impl Project {
         &self.excluded
     }
 
-    // 未启用递归的工程仍保存为版本 1 或 2。
-    fn record_version(&self) -> u32 {
-        if self.recursion.is_some() {
+    // 旧程序遇到版本 4 会提示升级，避免把新格式当作记录损坏并建议恢复旧备份。
+    fn record_version(&self, extended: bool) -> u32 {
+        if extended {
+            4
+        } else if self.recursion.is_some() {
             3
         } else if self.pending.iter().any(|i| matches!(i, Item::Group(_))) {
             2
@@ -159,7 +161,7 @@ impl Project {
             }
             Ok(())
         }
-        if self.version != self.record_version() {
+        if self.version != self.record_version(self.version == 4) {
             return Err(Error::Version(self.version.into()));
         }
         self.scan_options().validate()?;
@@ -167,6 +169,7 @@ impl Project {
         collect(&self.ordered, 0, &mut files)?;
         collect(&self.pending, 0, &mut files)?;
         let mut unique = BTreeSet::new();
+        let mut extended = false;
         for file in files
             .into_iter()
             .chain(self.excluded.iter().map(String::as_str))
@@ -174,9 +177,13 @@ impl Project {
             if (self.recursion.is_none() && file.contains('/')) || !scan::valid_image_path(file) {
                 return Err(Error::File(file.into()));
             }
+            extended |= scan::extended(file);
             if !unique.insert(file) {
                 return Err(Error::Duplicate(file.into()));
             }
+        }
+        if extended != (self.version == 4) {
+            return Err(Error::Version(self.version.into()));
         }
         Ok(unique)
     }
@@ -186,7 +193,7 @@ impl Project {
         let mut next = self.clone();
         change(&mut next)?;
         prune(&mut next.ordered);
-        next.version = next.record_version();
+        next.version = next.record_version(self.version == 4);
         next.files()?;
         *self = next;
         Ok(())

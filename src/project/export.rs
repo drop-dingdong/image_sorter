@@ -312,9 +312,10 @@ fn output_record(project: &Project, pattern: &str, entries: &[Entry], layout: La
             depth: depth.max(1) as u8,
             ..Default::default()
         });
-        record.version = record.record_version();
     }
     rename(&mut record.ordered, &mut entries.iter());
+    record.version =
+        record.record_version(entries.iter().any(|e| super::scan::extended(&e.output)));
     record
 }
 

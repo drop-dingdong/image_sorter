@@ -702,3 +702,83 @@ fn symlinked_folder_is_never_imported_or_exported() {
     assert!(plan.execute(|_| {}).is_err());
     assert!(!out.exists());
 }
+
+#[test]
+fn extended_formats_survive_refresh_grouping_export_and_reopen() {
+    use super::export::{Layout, Options, Plan};
+    let temp = tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("a.jpg"), b"original").unwrap();
+    let (mut p, _) = Project::open(dir).unwrap();
+    p.save(dir).unwrap();
+    let legacy = fs::read(dir.join(RECORD)).unwrap();
+    for file in [
+        "b.GIF", "c.WebP", "d.bmp", "e.TIF", "f.tiff", "g.txt", ".gif",
+    ] {
+        fs::write(dir.join(file), file).unwrap();
+    }
+    assert_eq!(
+        p.refresh(dir).unwrap().added,
+        ["b.GIF", "c.WebP", "d.bmp", "e.TIF", "f.tiff"]
+    );
+    p.move_item(Pending, 1, Excluded, 0).unwrap();
+    p.move_item(Pending, 0, Ordered(&[]), 0).unwrap();
+    p.save(dir).unwrap();
+    assert_eq!(
+        fs::read(dir.join(".image_sorter.json.bak")).unwrap(),
+        legacy
+    );
+    assert_eq!(p.version, 4);
+    assert_eq!(Project::open(dir).unwrap(), (p.clone(), Changes::default()));
+    let old_output = dir.join("old");
+    Plan::with_options(
+        &p,
+        dir,
+        &old_output,
+        "a2b3",
+        Options {
+            write_record: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .execute(|_| {})
+    .unwrap();
+    assert_eq!(Project::load(&old_output).unwrap().version, 1);
+
+    p.move_item(Pending, 0, Ordered(&[]), 1).unwrap();
+    p.group(&[], 1..2, "group".into()).unwrap();
+    for (name, layout) in [("flat", Layout::Flat), ("folders", Layout::Folders)] {
+        let target = dir.join(name);
+        let plan = Plan::with_options(
+            &p,
+            dir,
+            &target,
+            "a2b3",
+            Options {
+                layout,
+                keep_name: true,
+                write_record: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        plan.execute(|_| {}).unwrap();
+        let (copy, changes) = Project::open(&target).unwrap();
+        assert_eq!(changes, Changes::default());
+        assert_eq!(copy.version, 4);
+        assert!(plan.entries()[1].output.ends_with("c.WebP"));
+        assert_eq!(
+            fs::read(target.join(&plan.entries()[1].output)).unwrap(),
+            b"c.WebP"
+        );
+    }
+    assert!(
+        p.refresh_with_options(dir, Default::default(), recursive(2))
+            .unwrap()
+            .added
+            .is_empty()
+    );
+    p.save(dir).unwrap();
+    assert_eq!(Project::open(dir).unwrap().0, p);
+}

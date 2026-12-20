@@ -69,6 +69,18 @@ impl ScanOptions {
     }
 }
 
+// 记录新增扩展名时要提高工程版本，旧版程序不认识这些路径。
+fn extended_extension(ext: &str) -> bool {
+    ["webp", "gif", "bmp", "tif", "tiff"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+}
+
+pub(super) fn extended(file: &str) -> bool {
+    file.rsplit_once('.')
+        .is_some_and(|(_, ext)| extended_extension(ext))
+}
+
 pub(super) fn supported(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -76,6 +88,7 @@ pub(super) fn supported(path: &Path) -> bool {
             ["jpg", "jpeg", "png"]
                 .iter()
                 .any(|e| ext.eq_ignore_ascii_case(e))
+                || extended_extension(ext)
         })
 }
 
@@ -126,11 +139,21 @@ pub(crate) struct ScanPlan {
     pub copies: usize,
     pub inherited: usize,
     prepend: bool,
+    extended: bool,
 }
 
 pub(crate) type Insertions = [(usize, usize); 2];
 
 impl ScanPlan {
+    pub(crate) fn warn_on_upgrade(&mut self, project: &Project) {
+        if self.extended && project.version < 4 {
+            self.notices.insert(
+                0,
+                "New image formats require v4. Saving or auto-saving prevents opening in older builds.".into(),
+            );
+        }
+    }
+
     pub fn apply(&self, project: &mut Project) -> Insertions {
         let prefix = project
             .pending
@@ -153,7 +176,7 @@ impl ScanPlan {
         if self.options.depth > 0 || project.recursion.is_some() {
             project.recursion = Some(self.options);
         }
-        project.version = project.record_version();
+        project.version = project.record_version(self.extended || project.version == 4);
         [
             (group_at, self.groups.len()),
             (single_at, self.singles.len()),
@@ -493,6 +516,7 @@ impl Project {
         append(&plan.groups, &mut plan.changes.added);
         append(&plan.singles, &mut plan.changes.added);
         plan.changes.added.extend_from_slice(&plan.excluded);
+        plan.extended = plan.changes.added.iter().any(|file| extended(file));
         Ok(plan)
     }
 }

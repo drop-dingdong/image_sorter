@@ -251,13 +251,22 @@ impl Viewer {
         let response = ui.interact(frame, ui.id().with("picture"), Sense::click_and_drag());
         let mut shown = Rect::NOTHING;
         let mut info = page.file.clone();
-        let result = if b.missing.contains(&page.file) {
-            State::Failed
-        } else {
-            cache.get(ui.ctx(), &b.dir, &page.file, true)
-        };
-        if let State::Ready(pic) = result {
-            let size = pic.texture.size_vec2();
+        let neighbors = [self.at.checked_add(1), self.at.checked_sub(1)].map(|index| {
+            self.pages
+                .get(index?)
+                .map(|p| p.file.as_str())
+                .filter(|f| !b.missing.contains(*f))
+        });
+        let result = cache.viewer(
+            ui.ctx(),
+            &b.dir,
+            &page.file,
+            b.missing.contains(&page.file),
+            neighbors,
+        );
+        if let State::Ready(pic) | State::Loading(Some(pic)) = result {
+            // 始终使用原始宽高比，缩略图换成大图时避免舍入导致的位置跳动。
+            let size = vec2(pic.original[0] as f32, pic.original[1] as f32);
             let fit = (frame.size() / size).min_elem();
             let scroll = ui.input(|i| i.smooth_scroll_delta().y);
             self.zoom = (self.zoom * (scroll * 0.003).exp()).clamp(1., 16.);
@@ -275,13 +284,13 @@ impl Viewer {
                 "     {} × {}     {:.1}x",
                 pic.original[0], pic.original[1], self.zoom
             ));
+            if matches!(result, State::Loading(_)) {
+                info = format!("Loading…     {info}");
+            }
         } else {
-            let msg = if b.missing.contains(&page.file) {
-                "Missing"
-            } else if matches!(result, State::Loading) {
-                "Loading…"
-            } else {
-                "Unreadable"
+            let msg = match result {
+                State::Failed(error) => error.detail(),
+                _ => "Loading…",
             };
             ui.painter().text(
                 frame.center(),
@@ -311,12 +320,13 @@ impl Viewer {
                     o.input_options.max_click_dist,
                 )
             });
-            let bounds = (!matches!(result, State::Loading)).then(|| shown.intersect(frame));
+            let bounds = (!matches!(result, State::Loading(None))).then(|| shown.intersect(frame));
             match self.clicks.handle(time, pos, bounds, delay, distance) {
                 Action::Close => exit = Some(Exit::Return),
                 Action::Zoom => {
-                    if let State::Ready(pic) = result {
-                        let fit = (frame.size() / pic.texture.size_vec2()).min_elem();
+                    if let State::Ready(pic) | State::Loading(Some(pic)) = result {
+                        let size = vec2(pic.original[0] as f32, pic.original[1] as f32);
+                        let fit = (frame.size() / size).min_elem();
                         self.zoom = if self.zoom > 1. {
                             1.
                         } else {
@@ -326,16 +336,6 @@ impl Viewer {
                     }
                 }
                 Action::Ignore => {}
-            }
-        }
-        for i in [self.at.checked_add(1), self.at.checked_sub(1)]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(other) = self.pages.get(i)
-                && !b.missing.contains(&other.file)
-            {
-                cache.get(ui.ctx(), &b.dir, &other.file, true);
             }
         }
         exit

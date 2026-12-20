@@ -132,7 +132,10 @@ impl Board {
             None => Project::default(),
         };
         let saved_scan = project.scan_options();
-        let plan = project.plan_scan_with_progress(&dir, order, saved_scan, progress)?;
+        let mut plan = project.plan_scan_with_progress(&dir, order, saved_scan, progress)?;
+        if saved.is_some() {
+            plan.warn_on_upgrade(&project);
+        }
         let first = plan
             .apply(&mut project)
             .into_iter()

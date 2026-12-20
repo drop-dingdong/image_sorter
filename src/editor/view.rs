@@ -70,7 +70,7 @@ fn title(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     );
 }
 
-fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) {
+fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) -> Option<&'static str> {
     let compact = rect.width() < 80.;
     if b.missing.contains(file) {
         title(
@@ -79,9 +79,9 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) {
             if compact { "?" } else { "Missing" },
             Color32::DARK_RED,
         );
-        return;
+        return Some("File missing. Refresh to check the folder.");
     }
-    match cache.get(ui.ctx(), &b.dir, file, false) {
+    match cache.thumbnail(ui.ctx(), &b.dir, file) {
         State::Ready(pic) => {
             let size = pic.texture.size_vec2();
             ui.painter().image(
@@ -91,14 +91,18 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) {
                 Color32::WHITE,
             );
         }
-        State::Loading => title(ui, rect, if compact { "…" } else { "Loading" }, ACCENT),
-        State::Failed => title(
-            ui,
-            rect,
-            if compact { "!" } else { "Unreadable" },
-            Color32::DARK_RED,
-        ),
+        State::Loading(_) => title(ui, rect, if compact { "…" } else { "Loading" }, ACCENT),
+        State::Failed(reason) => {
+            title(
+                ui,
+                rect,
+                if compact { "!" } else { reason.label() },
+                Color32::DARK_RED,
+            );
+            return Some(reason.detail());
+        }
     }
+    None
 }
 
 // 只找前三个叶节点，嵌套组不需要扫描整棵树或加载大图。
@@ -477,7 +481,7 @@ fn panel(
                             if !prefs.names {
                                 image.max.y += 22.;
                             }
-                            picture(ui, b, cache, file, image);
+                            let issue = picture(ui, b, cache, file, image);
                             if prefs.names {
                                 let file = file.rsplit('/').next().unwrap();
                                 let text = if prefs.extensions {
@@ -490,7 +494,11 @@ fn panel(
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            response.on_hover_text(file);
+                            if let Some(reason) = issue {
+                                response.on_hover_text(format!("{file}\n{reason}"));
+                            } else {
+                                response.on_hover_text(file);
+                            }
                         }
                         Tile::Folder(g) => {
                             group_cover(ui, b, cache, g, image);
@@ -879,7 +887,9 @@ pub(super) fn workspace(
             if ui.max_rect().contains_rect(thumb) {
                 ui.painter().rect_filled(thumb, 4., Color32::WHITE);
                 match b.tile(drag.source) {
-                    Tile::File(file) => picture(ui, b, cache, file, thumb.shrink(2.)),
+                    Tile::File(file) => {
+                        picture(ui, b, cache, file, thumb.shrink(2.));
+                    }
                     Tile::Folder(g) => group_cover(ui, b, cache, g, thumb),
                 }
             }

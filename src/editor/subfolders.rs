@@ -68,7 +68,10 @@ impl Dialog {
         if let Some(result) = self.job.as_ref().and_then(ScanJob::poll) {
             self.job = None;
             match result {
-                Ok(plan) => {
+                Ok(mut plan) => {
+                    if board.has_record() {
+                        plan.warn_on_upgrade(&board.project);
+                    }
                     let automatic = self.refresh && plan.notices.is_empty();
                     self.plan = Some(plan);
                     if automatic {
@@ -127,7 +130,7 @@ impl Dialog {
                 self.error.clear();
             }
             ui.label("Depth counts folders on disk, even with child orders. Existing items stay in place.");
-            ui.small("Save to reuse these settings on Open and Refresh. Recursive projects require record version 3.");
+            ui.small("Save to reuse these settings on Open and Refresh. Recursive projects require record version 3 or later.");
         }
         ui.separator();
         let height = (ui.ctx().input(|i| i.content_rect().height()) - 310.).clamp(100., 300.);
