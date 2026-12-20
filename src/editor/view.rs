@@ -91,7 +91,7 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) -> Opt
                 Color32::WHITE,
             );
             if pic.desktop {
-                return Some("Using a desktop thumbnail. Full preview loads the original.");
+                return Some("Using a desktop thumbnail.");
             }
         }
         State::Loading(_) => title(ui, rect, if compact { "…" } else { "Loading" }, ACCENT),

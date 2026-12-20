@@ -39,6 +39,20 @@ pub struct Editor {
     viewer: Option<viewer::Viewer>,
 }
 
+fn lock_workspace(ui: &mut Ui) {
+    // 后台操作即刻锁定编辑。进度窗口出现前保持工作区亮度，避免短任务闪屏。
+    let opacity = ui.opacity();
+    ui.disable();
+    if ui.memory(|m| m.top_modal_layer().is_none()) {
+        ui.set_opacity(opacity);
+    }
+}
+
+// add_enabled 在父级已锁定时会跳过置灰。单独的作用域保留按钮自身的禁用样式。
+fn header_button(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
+    ui.add_enabled_ui(enabled, |ui| ui.button(label)).inner
+}
+
 impl Editor {
     pub fn new() -> Self {
         Self {
@@ -96,8 +110,7 @@ impl Editor {
                         &self.cache,
                     ));
                 }
-                let save = ui
-                    .add_enabled(b.can_save(), egui::Button::new("Save order"))
+                let save = header_button(ui, b.can_save(), "Save order")
                     .on_hover_text("Ctrl+S · Save the order and project settings together.")
                     .on_disabled_hover_text("No unsaved changes.");
                 if save.clicked()
@@ -165,8 +178,7 @@ impl Editor {
                 let count = b.selection.len();
                 let text = if count == 0 { "Preview selection".to_owned() } else { format!("Preview {count} selected") };
                 let help = "Space previews selected images and Ordered groups. Pending groups only show thumbnails.";
-                actions.preview_selection = ui
-                    .add_enabled(b.can_preview_selection(), egui::Button::new(text))
+                actions.preview_selection = header_button(ui, b.can_preview_selection(), &text)
                     .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
                     .on_hover_text(help)
                     .clicked();
@@ -214,11 +226,7 @@ impl Editor {
             let undo_key =
                 keys && !redo_key && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
             for (redo, label, key) in [(false, "Undo", undo_key), (true, "Redo", redo_key)] {
-                if ui
-                    .add_enabled(b.can_step(redo), egui::Button::new(label))
-                    .clicked()
-                    || key && b.can_step(redo)
-                {
+                if header_button(ui, b.can_step(redo), label).clicked() || key && b.can_step(redo) {
                     b.step(redo);
                     self.group_name = b.group_name().into();
                     self.message = label.into();
@@ -251,12 +259,7 @@ impl eframe::App for Editor {
             }
             if self.export.is_some() || self.scan.is_some() || self.confirm.is_some() {
                 self.drag = None;
-                // 后台操作即刻锁定编辑。进度窗口出现前保持工作区亮度，避免短任务闪屏。
-                let opacity = ui.opacity();
-                ui.disable();
-                if ui.memory(|m| m.top_modal_layer().is_none()) {
-                    ui.set_opacity(opacity);
-                }
+                lock_workspace(ui);
             }
             self.cache.receive(ui.ctx());
             if let (Some(b), Some(viewer)) = (&mut self.board, &mut self.viewer) {
@@ -402,5 +405,64 @@ impl eframe::App for Editor {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, RawInput, Rect, Shape};
+
+    #[test]
+    fn locking_workspace_keeps_header_brightness_with_and_without_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("photo.jpg"), []).unwrap();
+        let mut board = Board::open(dir.path().into(), Default::default()).unwrap();
+        board.save().unwrap();
+        let mut editor = Editor {
+            board: Some(board),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let render = |editor: &mut Editor, locked: bool| {
+            let output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280., 720.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    if locked {
+                        lock_workspace(ui);
+                        assert!(!ui.is_enabled());
+                    }
+                    editor.header(ui, &mut view::Actions::default());
+                },
+            );
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| {
+                    let Shape::Text(t) = s.shape else { return None };
+                    let text = t.galley.text();
+                    (matches!(
+                        text,
+                        "Save order" | "Undo" | "Redo" | "Refresh" | "Open folder"
+                    ) || text.starts_with("Preview "))
+                    .then(|| (text.to_owned(), t.pos, t.fallback_color))
+                })
+                .collect::<Vec<_>>()
+        };
+        let idle = render(&mut editor, false);
+        assert_eq!(idle.len(), 6);
+        assert_eq!(idle, render(&mut editor, true));
+        editor
+            .board
+            .as_mut()
+            .unwrap()
+            .selection
+            .replace(Lane::Pending, [0]);
+        let selected = render(&mut editor, false);
+        assert!(selected.iter().any(|(s, _, _)| s == "Preview 1 selected"));
+        assert_eq!(selected, render(&mut editor, true));
     }
 }

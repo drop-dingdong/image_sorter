@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const TIERS: [(&str, u32); 4] = [
-    ("normal", 128),
-    ("large", 256),
-    ("x-large", 512),
-    ("xx-large", 1024),
+// 优先保留 192 像素的清晰度。仅有 normal 时，128 像素已足够覆盖普通缩放下的卡片。
+// 兼容非标准的单数目录，仍执行相同的来源、时间和尺寸检查。
+const TIERS: [(&str, u32); 5] = [
+    ("thumbnails/large", 256),
+    ("thumbnails/x-large", 512),
+    ("thumbnails/xx-large", 1024),
+    ("thumbnails/normal", 128),
+    ("thumbnail/normal", 128),
 ];
 
 pub(super) fn lookup(path: &Path, meta: &Metadata, side: u32) -> Option<Pixels> {
@@ -21,13 +24,25 @@ pub(super) fn lookup(path: &Path, meta: &Metadata, side: u32) -> Option<Pixels> 
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|p| p.join(".cache")))?;
-    find(&base.join("thumbnails"), path, meta, side)
+    find(&base, path, meta, side)
 }
 
 fn find(base: &Path, path: &Path, meta: &Metadata, side: u32) -> Option<Pixels> {
     let uri = url::Url::from_file_path(std::path::absolute(path).ok()?).ok()?;
+    let uri = uri.as_str();
+    // Qt 的 FullyEncoded 还会转义 ^ 和 |。保留原始 URL 写法供其他桌面使用。
+    if uri.contains(['^', '|']) {
+        let qt_uri = uri.replace('^', "%5E").replace('|', "%7C");
+        if let Some(hit) = find_uri(base, path, meta, side, &qt_uri) {
+            return Some(hit);
+        }
+    }
+    find_uri(base, path, meta, side, uri)
+}
+
+fn find_uri(base: &Path, path: &Path, meta: &Metadata, side: u32, uri: &str) -> Option<Pixels> {
     // Freedesktop 以完整 URI 的 MD5 十六进制值命名文件，仍需比对 PNG 内的 URI。
-    let name = format!("{:x}.png", md5::compute(uri.as_str()));
+    let name = format!("{:x}.png", md5::compute(uri));
     let mut original = None;
     for (tier, max) in TIERS {
         let candidate = base.join(tier).join(&name);
@@ -38,10 +53,8 @@ fn find(base: &Path, path: &Path, meta: &Metadata, side: u32) -> Option<Pixels> 
             Some(dims) => dims,
             None => *original.insert(source_dimensions(path)?),
         };
-        let required = side.min(dims[0].max(dims[1]));
-        if max >= required
-            && let Some(img) = read_png(file, max, required, uri.as_str(), meta, dims)
-        {
+        let required = side.min(max).min(dims[0].max(dims[1]));
+        if let Some(img) = read_png(file, max, required, uri, meta, dims) {
             return Some(decode::pixels(img, dims, side));
         }
     }
@@ -220,6 +233,67 @@ mod tests {
     }
 
     #[test]
+    fn dolphin_normal_is_a_fallback_and_never_upscaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let path = base.join("图 #100%+.jpg");
+        image::RgbImage::new(720, 360).save(&path).unwrap();
+        let meta = path.metadata().unwrap();
+        let uri = url::Url::from_file_path(&path).unwrap();
+        let name = format!("{:x}.png", md5::compute(uri.as_str()));
+        let normal = base.join("thumbnails/normal").join(&name);
+        let large = base.join("thumbnails/large").join(&name);
+        let lookup = || find(base, &path, &meta, 192);
+        assert!(lookup().is_none());
+        write_thumb(&normal, 128, 64, uri.as_str(), &meta, None);
+        let (small, dims) = lookup().unwrap();
+        assert_eq!(dims, [720, 360]);
+        assert_eq!(small.size, [128, 64]);
+        assert_eq!(small.pixels[0], egui::Color32::RED);
+        write_thumb(&large, 256, 128, uri.as_str(), &meta, None);
+        assert_eq!(lookup().unwrap().0.size, [192, 96]);
+        fs::write(&large, b"damaged").unwrap();
+        assert_eq!(lookup().unwrap().0.size, [128, 64]);
+        write_thumb(&normal, 96, 48, uri.as_str(), &meta, None);
+        assert!(lookup().is_none());
+        write_thumb(&normal, 128, 64, "file:///other.jpg", &meta, None);
+        assert!(lookup().is_none());
+        write_thumb(&normal, 128, 64, uri.as_str(), &meta, None);
+        let alternate = base.join("thumbnail/normal").join(name);
+        fs::create_dir_all(alternate.parent().unwrap()).unwrap();
+        fs::rename(&normal, &alternate).unwrap();
+        assert_eq!(lookup().unwrap().0.size, [128, 64]);
+        File::open(alternate)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        assert!(lookup().is_none());
+    }
+
+    #[test]
+    fn qt_and_unescaped_uri_names_are_both_checked_against_png_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let path = base.join("a^b|c.png");
+        image::RgbImage::new(720, 360).save(&path).unwrap();
+        let meta = path.metadata().unwrap();
+        let prefix = url::Url::from_directory_path(base).unwrap();
+        let qt = format!("{prefix}a%5Eb%7Cc.png");
+        let raw = format!("{prefix}a^b|c.png");
+        let cached = |uri: &str| {
+            base.join("thumbnails/normal")
+                .join(format!("{:x}.png", md5::compute(uri)))
+        };
+        write_thumb(&cached(&qt), 128, 64, &raw, &meta, None);
+        assert!(find(base, &path, &meta, 192).is_none());
+        for uri in [&qt, &raw] {
+            write_thumb(&cached(uri), 128, 64, uri, &meta, None);
+            assert_eq!(find(base, &path, &meta, 192).unwrap().0.size, [128, 64]);
+            fs::remove_file(cached(uri)).unwrap();
+        }
+    }
+
+    #[test]
     fn read_only_hit_with_escaped_uri_and_fallback_between_tiers() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -229,12 +303,12 @@ mod tests {
         let uri = format!("file://{}/%E5%9B%BE%20%23100%25+.jpg", root.display());
         let name = format!("{:x}.png", md5::compute(&uri));
         let base = root.join("thumbnails");
-        assert!(find(&base, &path, &meta, 192).is_none());
+        assert!(find(root, &path, &meta, 192).is_none());
         assert!(!base.exists());
         let large = base.join("large").join(&name);
         write_thumb(&large, 256, 128, &uri, &meta, None);
         let before = fs::read(&large).unwrap();
-        let (small, dims) = find(&base, &path, &meta, 192).unwrap();
+        let (small, dims) = find(root, &path, &meta, 192).unwrap();
         assert_eq!(dims, [720, 360]);
         assert_eq!(small.size, [192, 96]);
         assert_eq!(small.pixels[0], egui::Color32::RED);
@@ -246,7 +320,7 @@ mod tests {
         fs::write(&large, b"damaged").unwrap();
         let larger = base.join("x-large").join(&name);
         write_thumb(&larger, 512, 256, &uri, &meta, None);
-        assert!(find(&base, &path, &meta, 192).is_some());
+        assert!(find(root, &path, &meta, 192).is_some());
         assert_eq!(fs::read(&large).unwrap(), b"damaged");
     }
 
@@ -259,7 +333,7 @@ mod tests {
         let meta = path.metadata().unwrap();
         let uri = url::Url::from_file_path(&path).unwrap();
         let cached = base
-            .join("large")
+            .join("thumbnails/large")
             .join(format!("{:x}.png", md5::compute(uri.as_str())));
         let miss = || assert!(find(base, &path, &meta, 192).is_none());
         for extra in [
