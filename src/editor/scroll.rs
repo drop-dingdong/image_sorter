@@ -78,9 +78,8 @@ pub(super) fn show_rows(
         pitch: CARD_HEIGHT + ui.spacing().item_spacing.y,
         height: ui.available_height(),
     };
-    let previous = ui
-        .data_mut(|d| d.get_temp::<Position>(id))
-        .filter(|p| p.layout.count == count);
+    let saved = ui.data_mut(|d| d.get_temp::<Position>(id));
+    let previous = saved.filter(|p| p.layout.count == count);
     let target = if let Some(index) = reveal {
         Some(layout.offset(Anchor::Item {
             index,
@@ -91,8 +90,17 @@ pub(super) fn show_rows(
             .filter(|p| p.layout != layout)
             .map(|p| layout.offset(p.anchor))
     };
+    // 滚动条属于面板，位置按工程和组路径独立记忆。切换路径时清除上一层的惯性。
+    let active = ui.make_persistent_id("active-card-list");
+    if let Some((last, scrollbar)) = ui.data_mut(|d| d.get_temp::<(Id, Id)>(active))
+        && last != id
+    {
+        let mut state = egui::scroll_area::State::default();
+        state.offset.y = saved.map_or(0., |p| p.offset.min(layout.max_offset()));
+        state.store(ui.ctx(), scrollbar);
+    }
     let mut scroll = ScrollArea::vertical()
-        .id_salt(id)
+        .id_salt("cards")
         .auto_shrink(false)
         .min_scrolled_height(0.);
     if let Some(y) = target {
@@ -112,7 +120,10 @@ pub(super) fn show_rows(
         offset,
         anchor,
     };
-    ui.data_mut(|d| d.insert_temp(id, position));
+    ui.data_mut(|d| {
+        d.insert_temp(active, (id, output.id));
+        d.insert_temp(id, position);
+    });
     output
 }
 
@@ -144,6 +155,30 @@ mod tests {
             offset = result.state.offset.y;
         });
         offset
+    }
+
+    #[test]
+    fn one_scrollbar_restores_separate_offsets_for_each_group() {
+        let ctx = Context::default();
+        let show = |path, reveal| {
+            let mut y = 0.;
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                let rect = Rect::from_min_size(pos2(0., 0.), vec2(650., 232.));
+                let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                y = show_rows(&mut child, Id::new(path), 121, 5, reveal, |_, _| {})
+                    .state
+                    .offset
+                    .y;
+            });
+            y
+        };
+        let root = show("root", Some(75));
+        assert!(root > 0.);
+        assert_eq!(show("group", None), 0.);
+        let group = show("group", Some(20));
+        assert!(group > 0. && group < root);
+        assert_eq!(show("root", None), root);
+        assert_eq!(show("group", None), group);
     }
 
     #[test]

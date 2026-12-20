@@ -355,13 +355,19 @@ fn panel(
     // 背景先注册，卡片及滚动条优先响应操作。
     let bar = child.spacing().scroll;
     let gutter = (bar.bar_width + 2.).max(bar.allocated_width());
-    let id = child.make_persistent_id((&b.dir, &b.path, lane));
+    // 分组路径只影响 Ordered 的滚动位置。框选区域始终属于同一个面板。
+    let path = if lane == Lane::Ordered {
+        b.path.as_slice()
+    } else {
+        &[]
+    };
+    let id = child.make_persistent_id((&b.dir, path));
     let viewport = child.available_rect_before_wrap();
     let background = child.interact(
         viewport
             .with_min_x(area.left())
             .with_max_x(viewport.right() - gutter),
-        id.with("marquee"),
+        child.make_persistent_id("marquee"),
         Sense::click_and_drag(),
     );
     if background.clicked() || (n == 0 && background.drag_started()) {
@@ -514,6 +520,11 @@ fn panel(
                             };
                             response.on_hover_text(format!("{description}\n{hint}"));
                         }
+                    }
+                    // Split 的 ui.place 消耗一个自动 ID。给普通卡片也保留该位置，
+                    // 避免拆组或移动暂存组时，同一行后续卡片的交互 ID 整体移动。
+                    if lane == Lane::Pending && !staged {
+                        ui.skip_ahead_auto_ids(1);
                     }
                     if lane == Lane::Ordered && prefs.numbers {
                         badge(
@@ -1073,4 +1084,66 @@ fn ordinary_clicks_and_modified_clicks_have_distinct_actions() {
     assert!(click(&mut b, 355., Modifiers::NONE).is_none());
     assert_eq!(b.selection.len(), 0);
     assert!(!b.order_dirty && b.deadline.is_none() && !b.can_step(false));
+}
+
+#[test]
+fn navigating_and_splitting_groups_keeps_widget_ids_stable() {
+    use crate::project::Panel;
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..15 {
+        std::fs::write(dir.path().join(format!("{i}.png")), []).unwrap();
+    }
+    let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+    let mut group = |name: &str| {
+        b.project
+            .move_item(Panel::Pending, 0, Panel::Ordered(&[]), 0)
+            .unwrap();
+        b.project.group(&[], 0..1, name.into()).unwrap();
+    };
+    group("one");
+    group("two");
+    b.project
+        .move_item(Panel::Ordered(&[]), 0, Panel::Pending, 0)
+        .unwrap();
+    let ctx = egui::Context::default();
+    let mut cache = Cache::default();
+    let mut prefs = Preferences::default();
+    let mut frames = |b: &mut Board| {
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1080., 640.))),
+                ..Default::default()
+            },
+            |ui| {
+                workspace(
+                    ui,
+                    b,
+                    &mut String::new(),
+                    &mut Actions::default(),
+                    None,
+                    &mut prefs,
+                    &mut cache,
+                );
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Rect(r) if r.stroke.color == Color32::RED => Some(r.rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    frames(&mut b);
+    frames(&mut b);
+    b.path.push(0);
+    let enter = frames(&mut b);
+    b.path.clear();
+    let leave = frames(&mut b);
+    b.ungroup_pending(0).unwrap();
+    let split = frames(&mut b);
+    assert!(
+        enter.is_empty() && leave.is_empty() && split.is_empty(),
+        "enter {enter:?}, leave {leave:?}, split {split:?}"
+    );
 }

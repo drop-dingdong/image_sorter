@@ -238,7 +238,12 @@ impl eframe::App for Editor {
             }
             if self.export.is_some() || self.scan.is_some() || self.confirm.is_some() {
                 self.drag = None;
+                // 后台操作即刻锁定编辑。进度窗口出现前保持工作区亮度，避免短任务闪屏。
+                let opacity = ui.opacity();
                 ui.disable();
+                if ui.memory(|m| m.top_modal_layer().is_none()) {
+                    ui.set_opacity(opacity);
+                }
             }
             self.cache.receive(ui.ctx());
             if let (Some(b), Some(viewer)) = (&mut self.board, &mut self.viewer) {

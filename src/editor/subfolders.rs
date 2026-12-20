@@ -34,14 +34,17 @@ impl Dialog {
         let root = board.dir.clone();
         let options = self.options;
         self.error.clear();
-        self.plan = None;
+        // 同一组选项重新预览时保留上次结果，任务结束前不得应用。
         match ScanJob::spawn(move |progress| {
             project
                 .plan_scan_with_progress(&root, order, options, progress)
                 .map_err(|e| e.to_string())
         }) {
             Ok(job) => self.job = Some(job),
-            Err(e) => self.error = e.to_string(),
+            Err(e) => {
+                self.plan = None;
+                self.error = e.to_string();
+            }
         }
     }
 
@@ -50,10 +53,10 @@ impl Dialog {
             self.plan = None;
             return true;
         }
-        let waiting = self.refresh && self.job.as_ref().is_some_and(|job| job.waiting(ui));
-        if !waiting {
+        let waiting = self.job.as_ref().is_some_and(|job| job.waiting(ui));
+        if !self.refresh || !waiting {
             let dialog = egui::Modal::new("scan-subfolders".into())
-                .show(ui.ctx(), |ui| self.contents(ui, board, order));
+                .show(ui.ctx(), |ui| self.contents(ui, board, order, waiting));
             if dialog.should_close() {
                 self.plan = None;
                 return true;
@@ -72,7 +75,10 @@ impl Dialog {
                         return true;
                     }
                 }
-                Err(e) => self.error = e,
+                Err(e) => {
+                    self.plan = None;
+                    self.error = e;
+                }
             }
             self.refresh = false;
             ui.ctx().request_repaint();
@@ -80,7 +86,13 @@ impl Dialog {
         false
     }
 
-    fn contents(&mut self, ui: &mut Ui, board: &Board, order: ImportSettings) -> bool {
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        board: &Board,
+        order: ImportSettings,
+        waiting: bool,
+    ) -> bool {
         ui.set_width(600.);
         ui.heading(if self.refresh {
             "Refreshing folders…"
@@ -90,19 +102,25 @@ impl Dialog {
         ui.add(egui::Label::new(board.dir.display().to_string()).truncate());
         if !self.refresh {
             let old = self.options;
-            ui.add_enabled_ui(self.job.is_none(), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Scan depth");
-                    ui.add(egui::Slider::new(&mut self.options.depth, 0..=MAX_GROUP_DEPTH as u8))
-                        .on_hover_text("Depth counts folders on disk. A child order can only arrange images found within this depth.");
-                    ui.label("0 = current folder only");
-                });
-                ui.add_enabled_ui(self.options.depth > 0, |ui| {
-                    ui.checkbox(&mut self.options.prefer_records, "Use child orders on first import")
-                        .on_hover_text("Keep Ordered then Pending in each folder group. Excluded stays excluded. Child records are never written.");
-                    ui.checkbox(&mut self.options.skip_exports, "Skip copies listed in export manifests")
-                        .on_hover_text("Other images added to an export folder are still imported.");
-                });
+            let idle = self.job.is_none();
+            ui.horizontal(|ui| {
+                ui.label("Scan depth");
+                if waiting {
+                    ui.visuals_mut().disabled_alpha = 1.;
+                }
+                ui.add_enabled(idle, egui::Slider::new(&mut self.options.depth, 0..=MAX_GROUP_DEPTH as u8))
+                    .on_hover_text("Depth counts folders on disk. A child order can only arrange images found within this depth.");
+                ui.label("0 = current folder only");
+            });
+            ui.scope(|ui| {
+                if waiting && self.options.depth > 0 {
+                    ui.visuals_mut().disabled_alpha = 1.;
+                }
+                let enabled = idle && self.options.depth > 0;
+                ui.add_enabled(enabled, egui::Checkbox::new(&mut self.options.prefer_records, "Use child orders on first import"))
+                    .on_hover_text("Keep Ordered then Pending in each folder group. Excluded stays excluded. Child records are never written.");
+                ui.add_enabled(enabled, egui::Checkbox::new(&mut self.options.skip_exports, "Skip copies listed in export manifests"))
+                    .on_hover_text("Other images added to an export folder are still imported.");
             });
             if old != self.options {
                 self.plan = None;
@@ -113,36 +131,43 @@ impl Dialog {
         }
         ui.separator();
         let height = (ui.ctx().input(|i| i.content_rect().height()) - 310.).clamp(100., 300.);
-        ui.allocate_ui(
-            egui::vec2(
-                ui.available_width(),
-                if self.refresh { 28. } else { height },
-            ),
-            |ui| {
-                ui.set_min_height(if self.refresh { 28. } else { height });
-                if let Some(job) = &self.job {
-                    job.status(ui);
-                } else if !self.error.is_empty() {
-                    ui.colored_label(egui::Color32::DARK_RED, &self.error);
-                } else if let Some(plan) = &self.plan {
-                    Self::preview(ui, plan, height);
-                } else {
-                    ui.label("Click Preview to scan with these settings.");
-                }
-            },
-        );
+        let height = if self.refresh { 28. } else { height };
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
+            if self.refresh
+                && let Some(job) = &self.job
+            {
+                job.status(ui);
+            } else if !self.error.is_empty() {
+                ui.colored_label(egui::Color32::DARK_RED, &self.error);
+            } else if let Some(plan) = &self.plan {
+                Self::preview(ui, plan, height);
+            } else if self.job.is_none() {
+                ui.label("Click Preview to scan with these settings.");
+            } else if !waiting {
+                ui.label("Scanning subfolders…");
+            }
+        });
         ui.separator();
         ui.horizontal(|ui| {
-            if !self.refresh
-                && ui
-                    .add_enabled(self.job.is_none(), egui::Button::new("Preview"))
-                    .clicked()
-            {
+            let idle = self.job.is_none();
+            // 短任务期间锁定按钮但不闪灰，原本就不可用的 Apply 仍保持灰色。
+            let alpha = ui.visuals().disabled_alpha;
+            if waiting {
+                ui.visuals_mut().disabled_alpha = 1.;
+            }
+            if !self.refresh && ui.add_enabled(idle, egui::Button::new("Preview")).clicked() {
                 self.start(board, order);
                 ui.ctx().request_repaint();
             }
+            if waiting && self.plan.is_none() {
+                ui.visuals_mut().disabled_alpha = alpha;
+            }
             if ui
-                .add_enabled(self.plan.is_some(), egui::Button::new("Apply"))
+                .add_enabled(
+                    self.job.is_none() && self.plan.is_some(),
+                    egui::Button::new("Apply"),
+                )
                 .clicked()
             {
                 return true;
@@ -150,6 +175,13 @@ impl Dialog {
             if ui.button("Cancel").clicked() {
                 self.plan = None;
                 return true;
+            }
+            if !self.refresh
+                && !idle
+                && !waiting
+                && let Some(job) = &self.job
+            {
+                job.status(ui);
             }
             false
         })
@@ -180,6 +212,7 @@ impl Dialog {
         let groups = exports + plan.exports.len();
         let files = groups + plan.groups.len();
         ScrollArea::vertical()
+            .id_salt("subfolder-results")
             .max_height(height - 46.)
             .min_scrolled_height(40.)
             .show_rows(ui, 20., files + paths, |ui, range| {
@@ -213,6 +246,9 @@ impl Dialog {
     }
 
     pub fn finish(self, board: &mut Board) -> Option<String> {
+        if self.job.is_some() {
+            return None;
+        }
         let plan = self.plan?;
         let message = format!(
             "{} · {} new · {} missing · Copies skipped {}",
@@ -231,5 +267,129 @@ impl Dialog {
         );
         board.apply_scan(plan);
         Some(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, Context, RawInput, Rect, Shape, pos2, vec2};
+
+    fn fixture() -> (tempfile::TempDir, Board, Dialog) {
+        let dir = tempfile::tempdir().unwrap();
+        let board = Board::open(dir.path().into(), Default::default()).unwrap();
+        std::fs::create_dir(dir.path().join("child")).unwrap();
+        std::fs::write(dir.path().join("child/picture.jpg"), []).unwrap();
+        let options = ScanOptions {
+            depth: 1,
+            ..Default::default()
+        };
+        let plan = board
+            .project
+            .plan_scan(dir.path(), Default::default(), options)
+            .unwrap();
+        let dialog = Dialog {
+            options,
+            plan: Some(plan),
+            job: None,
+            refresh: false,
+            error: String::new(),
+        };
+        (dir, board, dialog)
+    }
+
+    #[test]
+    fn preview_keeps_settings_and_previous_results_in_place() {
+        for height in [540., 740.] {
+            let (_dir, board, mut dialog) = fixture();
+            let ctx = Context::default();
+            let render = |dialog: &mut Dialog, waiting| {
+                let output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., height))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(!dialog.contents(ui, &board, Default::default(), waiting));
+                    },
+                );
+                let mut labels = Vec::new();
+                for shape in output.shapes {
+                    match shape.shape {
+                        Shape::Text(t) => {
+                            labels.push((t.galley.text().to_owned(), t.pos, t.fallback_color.a()));
+                        }
+                        Shape::Rect(r) => assert_ne!(r.stroke.color, Color32::RED),
+                        _ => (),
+                    }
+                }
+                labels
+            };
+            let original = render(&mut dialog, false);
+            assert!(
+                original
+                    .iter()
+                    .any(|(s, _, _)| s.starts_with("New images 1"))
+            );
+            dialog.start(&board, Default::default());
+            assert_eq!(render(&mut dialog, true), original);
+            let scanning = render(&mut dialog, false);
+            assert!(
+                scanning
+                    .iter()
+                    .any(|(s, _, _)| s.starts_with("Folders scanned"))
+            );
+            for item in &original {
+                if [
+                    "Scan depth",
+                    "0 = ",
+                    "Depth counts",
+                    "Save to reuse",
+                    "New images",
+                    "Pending",
+                    "Cancel",
+                ]
+                .iter()
+                .any(|s| item.0.starts_with(s))
+                {
+                    assert!(scanning.contains(item), "{item:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_preview_replaces_the_result_and_drops_it_on_error() {
+        let (dir, board, mut dialog) = fixture();
+        let ctx = Context::default();
+        let poll = |dialog: &mut Dialog| {
+            let start = std::time::Instant::now();
+            while dialog.job.is_some() {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    assert!(!dialog.show(ui, &board, Default::default()));
+                });
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::yield_now();
+            }
+        };
+        std::fs::write(dir.path().join("child/new.png"), []).unwrap();
+        dialog.start(&board, Default::default());
+        assert_eq!(dialog.plan.as_ref().unwrap().changes.added.len(), 1);
+        poll(&mut dialog);
+        assert_eq!(dialog.plan.as_ref().unwrap().changes.added.len(), 2);
+        dialog.job = Some(ScanJob::spawn(|_| Err("Scan failed".into())).unwrap());
+        poll(&mut dialog);
+        assert!(dialog.plan.is_none());
+        assert_eq!(dialog.error, "Scan failed");
+        assert!(board.project.pending().is_empty());
+    }
+
+    #[test]
+    fn a_preview_waiting_for_new_results_cannot_apply_its_old_plan() {
+        let (_dir, mut board, mut dialog) = fixture();
+        dialog.start(&board, Default::default());
+        assert!(dialog.plan.is_some());
+        assert!(dialog.finish(&mut board).is_none());
+        assert!(board.project.pending().is_empty() && !board.has_changes());
     }
 }

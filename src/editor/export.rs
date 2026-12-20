@@ -27,7 +27,7 @@ pub(super) struct Dialog {
     pattern: String,
     target: String,
     options: Options,
-    preview: Option<Plan>,
+    preview: Option<Arc<Plan>>,
     job: Option<Job>,
     message: String,
 }
@@ -44,7 +44,7 @@ impl Dialog {
         }
     }
 
-    fn start(&mut self, plan: Plan) {
+    fn start(&mut self, plan: Arc<Plan>) {
         let total = plan.entries().len();
         let done = Arc::new(AtomicUsize::new(0));
         let counter = done.clone();
@@ -77,6 +77,7 @@ impl Dialog {
             .is_some_and(|job| job.worker.is_finished())
         {
             let job = self.job.take().unwrap();
+            self.preview = None;
             match job
                 .worker
                 .join()
@@ -111,21 +112,87 @@ impl Dialog {
             "Uses the current order, including unsaved edits. Pending and Excluded are skipped.",
         );
         ui.label("Files are copied as-is, even if a preview cannot be decoded.");
-        if let Some(job) = &self.job {
-            let n = job.done.load(Ordering::Relaxed);
-            ui.add(
-                egui::ProgressBar::new(n as f32 / job.total as f32)
-                    .text(format!("{n} / {}", job.total)),
-            );
-            if job.cancel.load(Ordering::Relaxed) {
-                ui.label("Cancelling…");
-            } else if ui.button("Cancel export").clicked() {
-                job.cancel.store(true, Ordering::Relaxed);
+        // 与导出线程共享只读清单，复制时保持预览列表和窗口高度不变。
+        ui.add_enabled_ui(self.job.is_none(), |ui| self.settings(ui));
+        ui.horizontal(|ui| {
+            if let Some(job) = &self.job {
+                let n = job.done.load(Ordering::Relaxed);
+                ui.add(
+                    egui::ProgressBar::new(n as f32 / job.total as f32)
+                        .desired_width(ui.available_width() - 130.)
+                        .text(format!("{n} / {}", job.total)),
+                );
+                if job.cancel.load(Ordering::Relaxed) {
+                    ui.label("Cancelling…");
+                } else if ui.button("Cancel export").clicked() {
+                    job.cancel.store(true, Ordering::Relaxed);
+                }
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(80));
+                return;
             }
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(80));
-            return false;
+            if ui.button("Preview").clicked() {
+                self.message.clear();
+                self.preview = match Plan::with_options(
+                    &b.project,
+                    &b.dir,
+                    Path::new(&self.target),
+                    &self.pattern,
+                    self.options,
+                ) {
+                    Ok(plan) => Some(Arc::new(plan)),
+                    Err(e) => {
+                        self.message = e.to_string();
+                        None
+                    }
+                };
+            }
+            if ui
+                .add_enabled(self.preview.is_some(), egui::Button::new("Export copies"))
+                .clicked()
+                && let Some(plan) = self.preview.clone()
+            {
+                self.start(plan);
+                ui.ctx().request_repaint();
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+        if !self.message.is_empty() {
+            ui.colored_label(egui::Color32::DARK_RED, &self.message);
         }
+        if let Some(plan) = &self.preview {
+            ui.separator();
+            ui.strong(format!(
+                "{} + export manifest{}   ·   Current file → Relative path",
+                image_count(plan.entries().len()),
+                if self.options.write_record {
+                    " + order record"
+                } else {
+                    ""
+                }
+            ));
+            let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
+            ScrollArea::both()
+                .auto_shrink([false, true])
+                .min_scrolled_height(height)
+                .max_height(height)
+                .show_rows(ui, 20., plan.entries().len(), |ui, range| {
+                    for entry in &plan.entries()[range] {
+                        ui.horizontal(|ui| {
+                            ui.monospace(format!("{}  →  {}", entry.source, entry.output));
+                            if b.missing.contains(&entry.source) {
+                                ui.colored_label(egui::Color32::DARK_RED, "Missing");
+                            }
+                        });
+                    }
+                });
+        }
+        close
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
         ui.add_space(8.);
         let previous = self.options;
         ui.horizontal(|ui| {
@@ -179,66 +246,6 @@ impl Dialog {
                 Err(e) => self.message = e.to_string(),
             }
         }
-        ui.horizontal(|ui| {
-            if ui.button("Preview").clicked() {
-                self.message.clear();
-                self.preview = match Plan::with_options(
-                    &b.project,
-                    &b.dir,
-                    Path::new(&self.target),
-                    &self.pattern,
-                    self.options,
-                ) {
-                    Ok(plan) => Some(plan),
-                    Err(e) => {
-                        self.message = e.to_string();
-                        None
-                    }
-                };
-            }
-            if ui
-                .add_enabled(self.preview.is_some(), egui::Button::new("Export copies"))
-                .clicked()
-                && let Some(plan) = self.preview.take()
-            {
-                self.start(plan);
-                ui.ctx().request_repaint();
-            }
-            if ui.button("Cancel").clicked() {
-                close = true;
-            }
-        });
-        if !self.message.is_empty() {
-            ui.colored_label(egui::Color32::DARK_RED, &self.message);
-        }
-        if let Some(plan) = &self.preview {
-            ui.separator();
-            ui.strong(format!(
-                "{} + export manifest{}   ·   Current file → Relative path",
-                image_count(plan.entries().len()),
-                if self.options.write_record {
-                    " + order record"
-                } else {
-                    ""
-                }
-            ));
-            let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
-            ScrollArea::both()
-                .auto_shrink([false, true])
-                .min_scrolled_height(height)
-                .max_height(height)
-                .show_rows(ui, 20., plan.entries().len(), |ui, range| {
-                    for entry in &plan.entries()[range] {
-                        ui.horizontal(|ui| {
-                            ui.monospace(format!("{}  →  {}", entry.source, entry.output));
-                            if b.missing.contains(&entry.source) {
-                                ui.colored_label(egui::Color32::DARK_RED, "Missing");
-                            }
-                        });
-                    }
-                });
-        }
-        close
     }
 }
 
@@ -270,7 +277,22 @@ mod tests {
         .unwrap();
         assert_eq!(plan.entries()[0].output, "a00.png");
         assert_eq!(Dialog::new(&board).pattern, "a2b3");
-        dialog.start(plan);
+        dialog.preview = Some(Arc::new(plan));
+        let ctx = egui::Context::default();
+        let geometry = |dialog: &mut Dialog| {
+            let mut size = egui::Vec2::ZERO;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                assert!(!dialog.contents(ui, &board));
+                size = ui.min_size();
+            });
+            assert!(output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("a00.png"))
+            ));
+            size
+        };
+        let before = geometry(&mut dialog);
+        dialog.start(dialog.preview.clone().unwrap());
+        assert_eq!(geometry(&mut dialog), before);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !dialog.job.as_ref().unwrap().worker.is_finished() {
             assert!(Instant::now() < deadline);
