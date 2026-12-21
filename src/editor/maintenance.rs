@@ -46,7 +46,10 @@ fn entries(b: &Board, candidates: bool) -> Vec<Entry> {
     let mut list = Vec::new();
     let mut add = |lane, file: &str, path: &[usize], groups: &str| {
         if b.missing.contains(file) != candidates {
-            let location = format!("{lane:?}{groups}  ·  #{}", path.last().unwrap() + 1);
+            let location = format!(
+                "{}  ·  {lane:?}{groups}",
+                super::board::position(path.iter().copied())
+            );
             list.push(Entry {
                 file: file.into(),
                 lane,
@@ -652,6 +655,21 @@ mod tests {
     fn search_locate_and_candidate_priority_use_paths_and_panel_positions() {
         let (_dir, mut b) = fixture();
         let mut d = Dialog::new(&b);
+        assert!(
+            d.missing.entries[0]
+                .location
+                .starts_with("#1.1  ·  Ordered")
+        );
+        assert!(
+            d.missing.entries[1]
+                .location
+                .starts_with("#2.1.1  ·  Ordered")
+        );
+        assert!(
+            d.missing.entries[2]
+                .location
+                .starts_with("#1.1  ·  Pending")
+        );
         d.missing.selected.insert(0);
         d.missing.query = "inside".into();
         d.missing.filter();

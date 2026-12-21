@@ -590,8 +590,6 @@ fn panel(
                                 let area = image.translate(vec2(0., image.height() - 20.));
                                 badge(ui, area, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            let description =
-                                format!("{}\nItems at this level · {}", g.name, g.children.len());
                             let mut split = false;
                             let hint = if staged {
                                 let button =
@@ -603,12 +601,15 @@ fn panel(
                                 {
                                     split = true;
                                 }
-                                "Drag to Ordered to edit or preview. Split to ungroup here."
+                                "Use Find images to preview. Drag to Ordered to edit or Split to ungroup here."
                             } else {
                                 "Click to open the group."
                             };
                             if can_hover {
                                 response.on_hover_ui(|ui| {
+                                    let parent = if staged { &[][..] } else { b.path.as_slice() };
+                                    let place = super::board::position(parent.iter().copied().chain([i]));
+                                    let description = format!("{place}  ·  {}\nItems at this level · {}", g.name, g.children.len());
                                     let size = prefs.hover_preview.then(|| hover_size(ui));
                                     if let Some(rect) =
                                         hover_layout(ui, size, &description, Some(hint))
@@ -709,7 +710,11 @@ fn hidden_ancestors(widths: &[f32], available: f32) -> usize {
 
 fn breadcrumbs(ui: &mut Ui, board: &Board, width: f32) -> Option<usize> {
     let names: Vec<_> = board.group_names().collect();
-    let full = format!("./{}/", names.join("/"));
+    let full = format!(
+        "{}  ·  ./{}/",
+        super::board::position(board.path.iter().copied()),
+        names.join("/")
+    );
     let mut jump = None;
     ui.spacing_mut().item_spacing.x = 2.;
     if ui.link("./").on_hover_text(&full).clicked() {

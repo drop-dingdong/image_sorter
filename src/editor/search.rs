@@ -1,4 +1,5 @@
 //! 查找期间只读工程。结果和预览共享页面序列，定位时才修改工作区导航。
+mod formats;
 use super::{
     Board, Editor, Lane,
     cache::Cache,
@@ -6,6 +7,7 @@ use super::{
     viewer::{Exit, Page, Viewer},
 };
 use egui::{Color32, Key, Modifiers, Rect, Sense, Ui, vec2};
+use formats::{Format, Headers};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -25,18 +27,17 @@ enum Status {
     Missing,
 }
 
-const FORMATS: &[&str] = &["All formats", "JPEG", "PNG", "WebP", "BMP", "GIF", "TIFF"];
-
 #[derive(Default, PartialEq, Eq, Clone)]
 struct Filter {
     query: String,
     scope: Scope,
     status: Status,
-    format: usize,
+    format: Format,
+    by_header: bool,
 }
 
 impl Filter {
-    fn matches(&self, page: &Page, b: &Board, query: &str) -> bool {
+    fn matches(&self, page: &Page, b: &Board, query: &str, headers: &Headers) -> bool {
         let in_scope = match self.scope {
             Scope::All => true,
             Scope::Panel(lane) => page.lane() == lane,
@@ -48,24 +49,23 @@ impl Filter {
             return false;
         }
         let file = page.file(b);
+        let missing = b.missing.contains(file);
         let status = match self.status {
             Status::All => true,
-            Status::Present => !b.missing.contains(file),
+            Status::Present => !missing,
             Status::New => b.new_files.contains(file),
-            Status::Missing => b.missing.contains(file),
+            Status::Missing => missing,
         };
         if !status {
             return false;
         }
-        if self.format != 0 {
-            let ext = file.rsplit_once('.').map_or("", |(_, ext)| ext);
-            let format = FORMATS[self.format];
-            if !(ext.eq_ignore_ascii_case(format)
-                || format == "JPEG" && ext.eq_ignore_ascii_case("jpg")
-                || format == "TIFF" && ext.eq_ignore_ascii_case("tif"))
-            {
-                return false;
-            }
+        let checked = if self.by_header {
+            headers.result.as_ref()
+        } else {
+            None
+        };
+        if !self.format.matches(file, missing, checked) {
+            return false;
         }
         query.is_empty()
             || file.to_lowercase().contains(query)
@@ -80,6 +80,7 @@ pub(super) struct Search {
     all: Arc<[Page]>,
     results: Arc<[Page]>,
     filter: Filter,
+    headers: Headers,
     focus_input: bool,
     viewed: Option<usize>,
     reveal: Option<usize>,
@@ -99,6 +100,7 @@ impl Search {
             results: all.clone(),
             all,
             filter: Filter::default(),
+            headers: Headers::default(),
             focus_input: true,
             viewed: None,
             reveal: Some(0),
@@ -108,12 +110,16 @@ impl Search {
 
     fn filter(&mut self, b: &Board) {
         let query = self.filter.query.trim().to_lowercase();
-        self.results = if self.filter == Filter::default() {
+        self.results = if self.filter.scope == Scope::All
+            && self.filter.status == Status::All
+            && self.filter.format == Format::All
+            && query.is_empty()
+        {
             self.all.clone()
         } else {
             self.all
                 .iter()
-                .filter(|p| self.filter.matches(p, b, &query))
+                .filter(|p| self.filter.matches(p, b, &query, &self.headers))
                 .cloned()
                 .collect()
         };
@@ -142,6 +148,7 @@ impl Search {
             }
             if ui.button("Reset").clicked() {
                 self.filter = Filter::default();
+                self.headers.error = None;
                 input.request_focus();
             }
             close |= ui.button("Close  Esc").clicked();
@@ -157,7 +164,11 @@ impl Search {
             }
             if !b.path.is_empty() {
                 ui.selectable_value(&mut self.filter.scope, Scope::CurrentGroup, "Current group")
-                    .on_hover_text(b.group_names().collect::<Vec<_>>().join(" / "));
+                    .on_hover_text(format!(
+                        "{}  ·  {}",
+                        super::board::position(b.path.iter().copied()),
+                        b.group_names().collect::<Vec<_>>().join(" / ")
+                    ));
             }
             ui.separator();
             let statuses = [
@@ -178,15 +189,28 @@ impl Search {
                         ui.selectable_value(&mut self.filter.status, value, label);
                     }
                 });
-            egui::ComboBox::from_id_salt("search-format")
-                .selected_text(FORMATS[self.filter.format])
-                .show_ui(ui, |ui| {
-                    for (i, &format) in FORMATS.iter().enumerate() {
-                        ui.selectable_value(&mut self.filter.format, i, format);
-                    }
-                });
+            self.filter.format.controls(ui, &mut self.filter.by_header);
         });
-        if old != self.filter {
+        let was_busy = self.headers.busy();
+        self.headers
+            .update(b, &self.all, &mut self.filter.by_header);
+        if self.headers.busy() && !self.headers.waiting(ui) {
+            ui.separator();
+            if self.headers.progress(ui, self.all.len()) {
+                self.filter.by_header = false;
+                self.filter.format.extension_only();
+                self.filter(b);
+                ui.ctx().request_repaint();
+            }
+            return close.then_some(Action::Close);
+        }
+        if !self.filter.by_header {
+            self.filter.format.extension_only();
+        }
+        if let Some(message) = &self.headers.error {
+            ui.colored_label(Color32::DARK_RED, format!("Header check failed: {message}"));
+        }
+        if !self.headers.busy() && (was_busy || old != self.filter) {
             self.filter(b);
         }
         ui.separator();
@@ -209,7 +233,7 @@ impl Search {
         });
         if close {
             Some(Action::Close)
-        } else if preview && !self.results.is_empty() {
+        } else if preview && !self.headers.busy() && !self.results.is_empty() {
             Some(Action::Preview(0))
         } else {
             None
@@ -280,7 +304,7 @@ impl Search {
         let image = Rect::from_min_size(rect.min + vec2(8., 8.), vec2(96., 96.));
         let detail = view::picture(ui, b, cache, file, image);
         let (folder, name) = file.rsplit_once('/').unwrap_or((".", file));
-        let location = format!("{}  ·  #{}", page.label(), page.number());
+        let location = format!("{}  ·  {}", page.position(), page.label());
         let area = rect.shrink(8.).with_min_x(image.right() + 10.);
         let mut text = ui.new_child(
             egui::UiBuilder::new()
@@ -304,6 +328,17 @@ impl Search {
             };
             if ui.button("Locate").on_hover_text(help).clicked() {
                 action = Some(Action::Locate(i));
+            }
+            if self.filter.by_header
+                && let Some(label) = self.headers.note(file)
+            {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(label).color(Color32::DARK_RED))
+                        .selectable(false),
+                )
+                .on_hover_text(
+                    "File header disagrees with the extension or could not be identified.",
+                );
             }
             if b.new_files.contains(file) {
                 ui.add(
@@ -341,7 +376,12 @@ impl Search {
             ui.ctx().request_repaint();
             return None;
         }
-        let action = self.controls(ui, b).or(self.grid(ui, b, cache, hover));
+        let action = self.controls(ui, b);
+        // 等待期间继续显示上次完整结果。新一轮结果就绪后才允许预览和定位。
+        if self.headers.busy() {
+            super::lock_workspace(ui);
+        }
+        let action = action.or(self.grid(ui, b, cache, hover));
         if let Some(Action::Preview(i)) = action {
             self.viewer = Some(Viewer::results(self.results.clone(), i, ui));
             ui.ctx().request_repaint();
@@ -464,12 +504,12 @@ mod tests {
         s.filter(&b);
         assert_eq!(files(&s, &b), ["last.tif"]);
         s.filter = Filter {
-            format: 1,
+            format: Format::Image(image::ImageFormat::Jpeg),
             ..Default::default()
         };
         s.filter(&b);
         assert_eq!(files(&s, &b), ["A/first.jpg", "B/first.jpg", "third.JPEG"]);
-        s.filter.format = 6;
+        s.filter.format = Format::Image(image::ImageFormat::Tiff);
         s.filter(&b);
         assert_eq!(files(&s, &b), ["last.tif", "hidden.TIFF"]);
         s.filter = Filter {
@@ -495,6 +535,10 @@ mod tests {
         let (_dir, mut b) = fixture();
         let s = Search::new(&b);
         let old = b.project.clone();
+        assert_eq!(s.results[0].position(), "#1.1");
+        assert_eq!(s.results[1].position(), "#2.1.1");
+        assert_eq!(s.results[4].position(), "#2.1.1");
+        assert_ne!(s.results[1].lane(), s.results[4].lane());
         s.results[1].locate(&mut b);
         assert_eq!(b.path, [1, 0]);
         assert!(matches!(
@@ -631,6 +675,130 @@ mod tests {
         assert_eq!(b.path, [1]);
         assert!(b.focus == Some(Source(Lane::Ordered, 1)));
         assert!(b.selection.contains(Source(Lane::Ordered, 0)));
+    }
+
+    #[test]
+    fn file_header_mode_is_opt_in_handles_renames_and_preserves_state() {
+        use image::{DynamicImage, ImageFormat};
+        let (dir, b) = fixture();
+        let root = dir.path();
+        let img = DynamicImage::new_rgb8(32, 16);
+        for (file, format) in [
+            ("A/first.jpg", ImageFormat::WebP),
+            ("B/first.jpg", ImageFormat::Jpeg),
+            ("third.JPEG", ImageFormat::Jpeg),
+            ("last.tif", ImageFormat::Png),
+        ] {
+            img.save_with_format(root.join(file), format).unwrap();
+        }
+        let old = b.project.clone();
+        let mut e = Editor {
+            search: Some(Search::new(&b)),
+            board: Some(b),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let s = e.search.as_mut().unwrap();
+        s.filter.format = Format::Image(ImageFormat::Jpeg);
+        s.filter(e.board.as_ref().unwrap());
+        assert_eq!(
+            files(s, e.board.as_ref().unwrap()),
+            ["A/first.jpg", "B/first.jpg", "third.JPEG"]
+        );
+        assert!(s.headers.result.is_none() && !s.headers.busy());
+        click(&ctx, &mut e, "File headers", 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while e.search.as_ref().unwrap().headers.busy() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            frame(&ctx, &mut e, vec![]);
+        }
+        let b = e.board.as_ref().unwrap();
+        let s = e.search.as_mut().unwrap();
+        assert!(s.filter.by_header && s.headers.error.is_none());
+        assert_eq!(files(s, b), ["B/first.jpg", "third.JPEG"]);
+        for (format, expected) in [
+            (Format::Image(ImageFormat::WebP), vec!["A/first.jpg"]),
+            (Format::Image(ImageFormat::Png), vec!["last.tif"]),
+            (Format::Mismatch, vec!["A/first.jpg", "last.tif"]),
+            (Format::Unknown, vec!["hidden.TIFF"]),
+        ] {
+            s.filter.format = format;
+            s.filter(b);
+            assert_eq!(files(s, b), expected);
+        }
+        s.filter.format = Format::All;
+        s.filter.status = Status::Missing;
+        s.filter(b);
+        assert_eq!(files(s, b), ["gone.png"]);
+        s.filter.status = Status::All;
+        s.filter.format = Format::Mismatch;
+        s.filter.scope = Scope::Panel(Lane::Pending);
+        s.filter(b);
+        assert_eq!(files(s, b), ["last.tif"]);
+        click(&ctx, &mut e, "File headers", 0);
+        let s = e.search.as_ref().unwrap();
+        assert!(!s.filter.by_header && s.filter.format == Format::All);
+        let b = e.board.as_ref().unwrap();
+        assert_eq!(files(s, b), ["third.JPEG", "last.tif"]);
+        assert!(old == b.project && !b.order_dirty && !b.can_step(false));
+        assert_eq!(b.path, [1]);
+    }
+
+    #[test]
+    fn header_results_expire_when_search_closes() {
+        use image::{DynamicImage, ImageFormat};
+        let (dir, b) = fixture();
+        let path = dir.path().join("A/first.jpg");
+        let img = DynamicImage::new_rgb8(24, 16);
+        img.save_with_format(&path, ImageFormat::Png).unwrap();
+        let mut s = Search::new(&b);
+        let mut enabled = true;
+        let mut scan = |s: &mut Search| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                s.headers.update(&b, &s.all, &mut enabled);
+                if !s.headers.busy() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(s.headers.error.is_none());
+        };
+        scan(&mut s);
+        assert!(s.headers.note("A/first.jpg").unwrap().contains("PNG"));
+        img.save_with_format(&path, ImageFormat::Jpeg).unwrap();
+        scan(&mut s);
+        assert!(s.headers.note("A/first.jpg").unwrap().contains("PNG"));
+        let mut reopened = Search::new(&b);
+        scan(&mut reopened);
+        assert!(reopened.headers.note("A/first.jpg").is_none());
+    }
+
+    #[test]
+    fn group_positions_follow_moves_and_undo_without_changing_names() {
+        let (_dir, mut b) = fixture();
+        b.path.clear();
+        b.selection.clear();
+        b.place(Source(Lane::Ordered, 0), Target::Gap(Lane::Ordered, 2))
+            .unwrap();
+        let position = |b: &Board| {
+            let s = Search::new(b);
+            let page = s
+                .results
+                .iter()
+                .find(|p| p.file(b) == "A/first.jpg")
+                .unwrap();
+            assert_eq!(page.label(), "Ordered / Travel");
+            page.position()
+        };
+        assert_eq!(position(&b), "#2.1");
+        b.step(false);
+        assert_eq!(position(&b), "#1.1");
+        assert!(!b.order_dirty);
+        b.step(true);
+        assert_eq!(position(&b), "#2.1");
     }
 
     #[test]

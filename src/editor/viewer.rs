@@ -22,10 +22,14 @@ pub(super) struct Page {
 impl Page {
     // 预览期间工作区不可编辑，只为实际显示和预读的页面解析文件名。
     pub(super) fn file<'a>(&self, board: &'a Board) -> &'a str {
+        self.file_in(&board.project)
+    }
+
+    pub(super) fn file_in<'a>(&self, project: &'a crate::project::Project) -> &'a str {
         let mut items = match self.group.lane {
-            Lane::Excluded => return &board.project.excluded()[self.index],
-            Lane::Pending => board.project.pending(),
-            Lane::Ordered => board.project.ordered(),
+            Lane::Excluded => return &project.excluded()[self.index],
+            Lane::Pending => project.pending(),
+            Lane::Ordered => project.ordered(),
         };
         for &i in &self.group.path {
             let Item::Group(g) = &items[i] else {
@@ -57,8 +61,8 @@ impl Page {
     pub(super) fn parent(&self) -> &[usize] {
         &self.group.path
     }
-    pub(super) fn number(&self) -> usize {
-        self.index + 1
+    pub(super) fn position(&self) -> String {
+        super::board::position(self.parent().iter().copied().chain([self.index]))
     }
 
     pub(super) fn locate(&self, b: &mut Board) {
@@ -345,15 +349,11 @@ impl Viewer {
                 Scope::Search => "Results   ",
                 Scope::Panel => "",
             };
-            let position = format!(
-                "{scope}{} / {}     {}",
-                self.at + 1,
-                last + 1,
-                page.group.label
-            );
+            let location = format!("{}   {}", page.position(), page.label());
+            let position = format!("{scope}{} / {}     {location}", self.at + 1, last + 1);
             let label = egui::RichText::new(position).color(Color32::WHITE);
             ui.add(egui::Label::new(label).truncate())
-                .on_hover_text(&page.group.label);
+                .on_hover_text(location);
         });
         let page = &self.pages[self.at];
         let frame = area.shrink2(vec2(38., 50.));

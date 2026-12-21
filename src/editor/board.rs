@@ -45,6 +45,17 @@ pub enum Lane {
     Excluded,
 }
 
+// 数字路径只描述当前排列。界面位置从 1 开始，分组和单图各占一项。
+pub(super) fn position(indices: impl IntoIterator<Item = usize>) -> String {
+    use std::fmt::Write;
+    let mut label = String::new();
+    for index in indices {
+        let separator = if label.is_empty() { '#' } else { '.' };
+        write!(label, "{separator}{}", index + 1).unwrap();
+    }
+    label
+}
+
 impl Lane {
     fn panel(self, path: &[usize]) -> Panel<'_> {
         match self {
