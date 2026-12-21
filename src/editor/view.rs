@@ -1,6 +1,6 @@
 use super::{
     Board, Lane, Source, Target, Tile,
-    cache::{Cache, State},
+    cache::{Cache, Picture, State},
     preferences::Preferences,
     scroll::{self, CARD_HEIGHT},
 };
@@ -112,22 +112,36 @@ fn hover_size(ui: &Ui) -> egui::Vec2 {
     (ui.ctx().input(|i| i.content_rect().size()) * 0.45).min(vec2(256., 224.))
 }
 
-fn hover_image(ui: &mut Ui, cache: &Cache, file: &str, cell: Option<Rect>) {
-    if let Some(pic) = cache.hover(file) {
-        let original = vec2(pic.original[0] as f32, pic.original[1] as f32);
-        let bounds = cell.map_or_else(|| hover_size(ui), |r| r.size());
-        let size = original * (bounds / original).min_elem();
-        let rect = cell.map_or_else(
-            || ui.allocate_space(size).1,
-            |r| Rect::from_center_size(r.center(), size),
-        );
-        ui.painter().image(
-            pic.texture.id(),
-            rect,
-            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-            Color32::WHITE,
-        );
+fn fitted_size(pic: &Picture, bounds: egui::Vec2) -> egui::Vec2 {
+    let original = vec2(pic.original[0] as f32, pic.original[1] as f32);
+    original * (bounds / original).min_elem()
+}
+
+// 先为图像留位，等文件名和提示换行后再按浮窗的实际内容宽度居中。
+fn hover_layout(
+    ui: &mut Ui,
+    size: Option<egui::Vec2>,
+    label: &str,
+    detail: Option<&str>,
+) -> Option<Rect> {
+    ui.set_max_width(ui.spacing().tooltip_width);
+    let slot = size.map(|size| ui.allocate_space(size).1);
+    ui.label(label);
+    if let Some(detail) = detail {
+        ui.small(detail);
     }
+    slot.map(|rect| {
+        Rect::from_center_size(pos2(ui.min_rect().center().x, rect.center().y), rect.size())
+    })
+}
+
+fn hover_image(ui: &Ui, pic: &Picture, rect: Rect) {
+    ui.painter().image(
+        pic.texture.id(),
+        rect,
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        Color32::WHITE,
+    );
 }
 
 // 只找前三个叶节点，嵌套组不需要扫描整棵树或加载大图。
@@ -150,10 +164,10 @@ fn first_file(items: &[Item]) -> Option<&str> {
     }
 }
 
-fn group_cover(ui: &mut Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect, hover: bool) {
+fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect, hover: bool) {
     let mut files = Vec::with_capacity(3);
     cover_files(&group.children, &mut files);
-    let painter = ui.painter().clone();
+    let painter = ui.painter();
     painter.rect_filled(rect, 5., Color32::from_rgb(255, 224, 147));
     let ink = Color32::from_rgb(119, 77, 12);
     let count = group.children.len().to_string();
@@ -195,7 +209,10 @@ fn group_cover(ui: &mut Ui, b: &Board, cache: &mut Cache, group: &Group, rect: R
         }
         painter.rect_filled(cell, 2., Color32::from_gray(250));
         if hover && !b.missing.contains(*file) {
-            hover_image(ui, cache, file, Some(cell));
+            if let Some(pic) = cache.hover(file) {
+                let size = fitted_size(pic, cell.size());
+                hover_image(ui, pic, Rect::from_center_size(cell.center(), size));
+            }
         } else {
             picture(ui, b, cache, file, cell);
         }
@@ -529,13 +546,15 @@ fn panel(
                             }
                             if can_hover {
                                 response.on_hover_ui(|ui| {
-                                    ui.set_max_width(ui.spacing().tooltip_width);
-                                    if prefs.hover_preview && !b.missing.contains(file) {
-                                        hover_image(ui, cache, file, None);
-                                    }
-                                    ui.label(file);
-                                    if let Some(reason) = detail {
-                                        ui.small(reason);
+                                    let pic = if prefs.hover_preview && !b.missing.contains(file) {
+                                        cache.hover(file)
+                                    } else {
+                                        None
+                                    };
+                                    let size = pic.map(|p| fitted_size(p, hover_size(ui)));
+                                    let slot = hover_layout(ui, size, file, detail);
+                                    if let (Some(pic), Some(rect)) = (pic, slot) {
+                                        hover_image(ui, pic, rect);
                                     }
                                 });
                             }
@@ -569,13 +588,12 @@ fn panel(
                             };
                             if can_hover {
                                 response.on_hover_ui(|ui| {
-                                    ui.set_max_width(ui.spacing().tooltip_width);
-                                    if prefs.hover_preview {
-                                        let rect = ui.allocate_space(hover_size(ui)).1;
+                                    let size = prefs.hover_preview.then(|| hover_size(ui));
+                                    if let Some(rect) =
+                                        hover_layout(ui, size, &description, Some(hint))
+                                    {
                                         group_cover(ui, b, cache, g, rect, true);
                                     }
-                                    ui.label(description);
-                                    ui.small(hint);
                                 });
                             }
                             if split {
@@ -1214,16 +1232,35 @@ fn navigating_and_splitting_groups_keeps_widget_ids_stable() {
 
 #[test]
 fn hovering_cards_and_groups_reuses_texture_without_selecting() {
+    check_hover("wide.png", 480, 240);
+}
+
+#[test]
+fn narrow_hover_previews_are_centered_above_long_filenames() {
+    check_hover(
+        "portrait_with_a_filename_wider_than_the_image.png",
+        120,
+        480,
+    );
+    check_hover(
+        "方形图片_带有需要换行的文件名_abcdefghijklmnopqrstuvwxyz_1234567890.png",
+        300,
+        300,
+    );
+}
+
+#[cfg(test)]
+fn check_hover(file: &str, width: u32, height: u32) {
     use egui::{Context, Event, RawInput, Shape};
     use std::time::{Duration, Instant};
     let dir = tempfile::tempdir().unwrap();
-    let file = "wide.png";
-    image::RgbImage::new(480, 240)
+    image::RgbImage::new(width, height)
         .save(dir.path().join(file))
         .unwrap();
     let mut board = Board::open(dir.path().into(), Default::default()).unwrap();
     board.save().unwrap();
     let ctx = Context::default();
+    ctx.global_style_mut(|s| s.visuals.popup_shadow = Default::default());
     let mut cache = Cache::default();
     cache.thumbnail(&ctx, dir.path(), file);
     let start = Instant::now();
@@ -1268,21 +1305,32 @@ fn hovering_cards_and_groups_reuses_texture_without_selecting() {
                 },
             ));
         }
-        let mut sizes = Vec::new();
+        let mut images = Vec::new();
+        let mut popup = None;
         for shape in output.unwrap().shapes {
-            if let Shape::Mesh(mesh) = shape.shape
-                && mesh.texture_id == id
-            {
-                sizes.push(mesh.calc_bounds().size());
+            match shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == id => images.push(mesh.calc_bounds()),
+                Shape::Rect(r) if r.fill == ctx.global_style().visuals.window_fill() => {
+                    popup = Some(r.rect)
+                }
+                _ => (),
             }
         }
-        sizes
+        if images.len() == 2 {
+            let frame = popup.unwrap();
+            let preview = images[1];
+            assert!(
+                (frame.center().x - preview.center().x).abs() <= 1.,
+                "{frame:?} {preview:?}"
+            );
+        }
+        images
     };
     let card = pos2(60., 100.);
-    let sizes = render(&mut board, true, card);
-    assert_eq!(sizes.len(), 2, "{sizes:?}");
-    assert!(sizes[1].x > sizes[0].x * 2.);
-    assert_eq!(sizes[1].x, sizes[1].y * 2.);
+    let images = render(&mut board, true, card);
+    assert_eq!(images.len(), 2, "{images:?}");
+    assert!(images[1].height() > images[0].height() * 2.);
+    assert_eq!(images[1].aspect_ratio(), width as f32 / height as f32);
     assert_eq!(render(&mut board, false, card).len(), 1);
     assert_eq!(render(&mut board, true, pos2(600., 450.)).len(), 1);
     assert!(
@@ -1300,7 +1348,7 @@ fn hovering_cards_and_groups_reuses_texture_without_selecting() {
             0,
         )
         .unwrap();
-    board.project.group(&[], 0..1, "g".into()).unwrap();
+    board.project.group(&[], 0..1, file.into()).unwrap();
     board
         .project
         .move_item(
