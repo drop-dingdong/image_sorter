@@ -1,0 +1,711 @@
+//! 查找期间只读工程。结果和预览共享页面序列，定位时才修改工作区导航。
+use super::{
+    Board, Editor, Lane,
+    cache::Cache,
+    scroll, view,
+    viewer::{Exit, Page, Viewer},
+};
+use egui::{Color32, Key, Modifiers, Rect, Sense, Ui, vec2};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Scope {
+    #[default]
+    All,
+    Panel(Lane),
+    CurrentGroup,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Status {
+    #[default]
+    All,
+    Present,
+    New,
+    Missing,
+}
+
+const FORMATS: &[&str] = &["All formats", "JPEG", "PNG", "WebP", "BMP", "GIF", "TIFF"];
+
+#[derive(Default, PartialEq, Eq, Clone)]
+struct Filter {
+    query: String,
+    scope: Scope,
+    status: Status,
+    format: usize,
+}
+
+impl Filter {
+    fn matches(&self, page: &Page, b: &Board, query: &str) -> bool {
+        let in_scope = match self.scope {
+            Scope::All => true,
+            Scope::Panel(lane) => page.lane() == lane,
+            Scope::CurrentGroup => {
+                page.lane() == Lane::Ordered && page.parent().starts_with(&b.path)
+            }
+        };
+        if !in_scope {
+            return false;
+        }
+        let file = page.file(b);
+        let status = match self.status {
+            Status::All => true,
+            Status::Present => !b.missing.contains(file),
+            Status::New => b.new_files.contains(file),
+            Status::Missing => b.missing.contains(file),
+        };
+        if !status {
+            return false;
+        }
+        if self.format != 0 {
+            let ext = file.rsplit_once('.').map_or("", |(_, ext)| ext);
+            let format = FORMATS[self.format];
+            if !(ext.eq_ignore_ascii_case(format)
+                || format == "JPEG" && ext.eq_ignore_ascii_case("jpg")
+                || format == "TIFF" && ext.eq_ignore_ascii_case("tif"))
+            {
+                return false;
+            }
+        }
+        query.is_empty()
+            || file.to_lowercase().contains(query)
+            || page
+                .label()
+                .split_once(" / ")
+                .is_some_and(|(_, groups)| groups.to_lowercase().contains(query))
+    }
+}
+
+pub(super) struct Search {
+    all: Arc<[Page]>,
+    results: Arc<[Page]>,
+    filter: Filter,
+    focus_input: bool,
+    viewed: Option<usize>,
+    reveal: Option<usize>,
+    viewer: Option<Viewer>,
+}
+
+enum Action {
+    Close,
+    Locate(usize),
+    Preview(usize),
+}
+
+impl Search {
+    pub fn new(b: &Board) -> Self {
+        let all = Page::all(b);
+        Self {
+            results: all.clone(),
+            all,
+            filter: Filter::default(),
+            focus_input: true,
+            viewed: None,
+            reveal: Some(0),
+            viewer: None,
+        }
+    }
+
+    fn filter(&mut self, b: &Board) {
+        let query = self.filter.query.trim().to_lowercase();
+        self.results = if self.filter == Filter::default() {
+            self.all.clone()
+        } else {
+            self.all
+                .iter()
+                .filter(|p| self.filter.matches(p, b, &query))
+                .cloned()
+                .collect()
+        };
+        self.viewed = None;
+        self.reveal = Some(0);
+    }
+
+    fn controls(&mut self, ui: &mut Ui, b: &Board) -> Option<Action> {
+        let old = self.filter.clone();
+        let popup = egui::Popup::is_any_open(ui.ctx());
+        let keys = ui.is_enabled() && !popup;
+        let mut close = keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut preview = false;
+        ui.horizontal(|ui| {
+            ui.heading("Find images");
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.filter.query)
+                    .desired_width((ui.available_width() - 280.).clamp(180., 560.))
+                    .hint_text("File name, relative path or group"),
+            );
+            preview = keys && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if std::mem::take(&mut self.focus_input)
+                || keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))
+            {
+                input.request_focus();
+            }
+            if ui.button("Reset").clicked() {
+                self.filter = Filter::default();
+                input.request_focus();
+            }
+            close |= ui.button("Close  Esc").clicked();
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.filter.scope, Scope::All, "All");
+            for lane in [Lane::Ordered, Lane::Pending, Lane::Excluded] {
+                ui.selectable_value(
+                    &mut self.filter.scope,
+                    Scope::Panel(lane),
+                    format!("{lane:?}"),
+                );
+            }
+            if !b.path.is_empty() {
+                ui.selectable_value(&mut self.filter.scope, Scope::CurrentGroup, "Current group")
+                    .on_hover_text(b.group_names().collect::<Vec<_>>().join(" / "));
+            }
+            ui.separator();
+            let statuses = [
+                (Status::All, "All statuses"),
+                (Status::Present, "Present"),
+                (Status::New, "New"),
+                (Status::Missing, "Missing"),
+            ];
+            let label = statuses
+                .iter()
+                .find(|(s, _)| *s == self.filter.status)
+                .unwrap()
+                .1;
+            egui::ComboBox::from_id_salt("search-status")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (value, label) in statuses {
+                        ui.selectable_value(&mut self.filter.status, value, label);
+                    }
+                });
+            egui::ComboBox::from_id_salt("search-format")
+                .selected_text(FORMATS[self.filter.format])
+                .show_ui(ui, |ui| {
+                    for (i, &format) in FORMATS.iter().enumerate() {
+                        ui.selectable_value(&mut self.filter.format, i, format);
+                    }
+                });
+        });
+        if old != self.filter {
+            self.filter(b);
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "{} / {} images",
+                self.results.len(),
+                self.all.len()
+            ));
+            preview |= ui
+                .add_enabled(
+                    !self.results.is_empty(),
+                    egui::Button::new("Preview results"),
+                )
+                .on_hover_text(
+                    "Start with the first match. You can also press Enter in the search field.",
+                )
+                .clicked();
+            ui.label("Click a thumbnail to preview. Locate returns to the workspace.");
+        });
+        if close {
+            Some(Action::Close)
+        } else if preview && !self.results.is_empty() {
+            Some(Action::Preview(0))
+        } else {
+            None
+        }
+    }
+
+    fn grid(&mut self, ui: &mut Ui, b: &Board, cache: &mut Cache, hover: bool) -> Option<Action> {
+        let n = self.results.len();
+        if n == 0 {
+            ui.add_space(40.);
+            ui.vertical_centered(|ui| {
+                ui.heading("No matches");
+                ui.label("Try another name or reset the filters.");
+            });
+            return None;
+        }
+        let bar = ui.spacing().scroll;
+        let width = ui.available_width() - (bar.bar_width + 2.).max(bar.allocated_width());
+        let gap = ui.spacing().item_spacing.x;
+        let cols = (((width + gap) / (300. + gap)).floor() as usize).max(1);
+        let card = (width + gap) / cols as f32 - gap;
+        let id = ui.make_persistent_id("results");
+        let mut action = None;
+        scroll::show_rows(ui, id, n, cols, self.reveal.take(), |ui, rows| {
+            for row in rows {
+                ui.horizontal(|ui| {
+                    for i in row * cols..((row + 1) * cols).min(n) {
+                        if let Some(clicked) = self.card(ui, b, cache, hover, card, i) {
+                            action = Some(clicked);
+                        }
+                    }
+                });
+            }
+        });
+        action
+    }
+
+    fn card(
+        &self,
+        ui: &mut Ui,
+        b: &Board,
+        cache: &mut Cache,
+        hover: bool,
+        card: f32,
+        i: usize,
+    ) -> Option<Action> {
+        let page = &self.results[i];
+        let mut action = None;
+        let file = page.file(b);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(card, scroll::CARD_HEIGHT), Sense::click());
+        let fill = if self.viewed == Some(i) {
+            Color32::from_rgb(220, 236, 255)
+        } else if response.hovered() {
+            Color32::from_rgb(232, 240, 250)
+        } else {
+            Color32::WHITE
+        };
+        ui.painter().rect_filled(rect, 6., fill);
+        if self.viewed == Some(i) {
+            ui.painter().rect_stroke(
+                rect,
+                6.,
+                (1.5, Color32::from_rgb(25, 96, 163)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let image = Rect::from_min_size(rect.min + vec2(8., 8.), vec2(96., 96.));
+        let detail = view::picture(ui, b, cache, file, image);
+        let (folder, name) = file.rsplit_once('/').unwrap_or((".", file));
+        let location = format!("{}  ·  #{}", page.label(), page.number());
+        let area = rect.shrink(8.).with_min_x(image.right() + 10.);
+        let mut text = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        text.set_clip_rect(text.clip_rect().intersect(area));
+        let name = view::short_name(&text, name, area.width() - 4.);
+        text.add(
+            egui::Label::new(egui::RichText::new(name).size(14.).strong())
+                .truncate()
+                .selectable(false),
+        );
+        text.add(egui::Label::new(folder).truncate().selectable(false));
+        text.add(egui::Label::new(&location).truncate().selectable(false));
+        text.horizontal(|ui| {
+            let help = if page.lane() == Lane::Pending && !page.parent().is_empty() {
+                "Highlight the outermost Pending group."
+            } else {
+                "Highlight this image in its panel."
+            };
+            if ui.button("Locate").on_hover_text(help).clicked() {
+                action = Some(Action::Locate(i));
+            }
+            if b.new_files.contains(file) {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("NEW").color(Color32::from_rgb(0, 115, 91)),
+                    )
+                    .selectable(false),
+                );
+            }
+        });
+        if response.clicked() {
+            action = Some(Action::Preview(i));
+        }
+        response.on_hover_ui(|ui| {
+            let info = match detail {
+                Some(note) => format!("{location}\n{note}"),
+                None => location,
+            };
+            view::file_hover(ui, b, cache, file, Some(&info), hover);
+        });
+        action
+    }
+
+    fn show(&mut self, ui: &mut Ui, b: &Board, cache: &mut Cache, hover: bool) -> Option<Action> {
+        if let Some(viewer) = &mut self.viewer {
+            let exit = viewer.show(ui, b, cache)?;
+            cache.leave_viewer();
+            let i = viewer.position();
+            self.viewer = None;
+            if exit == Exit::Locate {
+                return Some(Action::Locate(i));
+            }
+            self.viewed = Some(i);
+            self.reveal = Some(i);
+            ui.ctx().request_repaint();
+            return None;
+        }
+        let action = self.controls(ui, b).or(self.grid(ui, b, cache, hover));
+        if let Some(Action::Preview(i)) = action {
+            self.viewer = Some(Viewer::results(self.results.clone(), i, ui));
+            ui.ctx().request_repaint();
+            return None;
+        }
+        action
+    }
+}
+
+impl Editor {
+    pub(super) fn search_screen(&mut self, ui: &mut Ui) {
+        let (Some(search), Some(b)) = (&mut self.search, &mut self.board) else {
+            return;
+        };
+        let action = ui
+            .push_id("find-images", |ui| {
+                search.show(ui, b, &mut self.cache, self.prefs.hover_preview)
+            })
+            .inner;
+        let Some(action) = action else { return };
+        if let Action::Locate(i) = action {
+            let page = &search.results[i];
+            page.locate(b);
+            if page.lane() == Lane::Excluded {
+                self.prefs.collapsed = false;
+            }
+            self.group_name = b.group_name().into();
+            self.message = format!("Located · {}", page.file(b));
+        }
+        self.search = None;
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{Source, Target, Tile};
+    use crate::project::{RECORD, ScanOptions};
+    use egui::{Context, Event, PointerButton, Pos2, RawInput, Shape};
+    use std::fs;
+
+    fn fixture() -> (tempfile::TempDir, Board) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for folder in ["A", "B"] {
+            fs::create_dir(root.join(folder)).unwrap();
+        }
+        for f in [
+            "A/first.jpg",
+            "B/first.jpg",
+            "third.JPEG",
+            "last.tif",
+            "hidden.TIFF",
+        ] {
+            fs::write(root.join(f), []).unwrap();
+        }
+        let record = serde_json::json!({
+            "version":4, "recursion":ScanOptions{depth:1,..Default::default()},
+            "ordered":[
+                {"type":"group","name":"Travel","children":[{"type":"image","file":"A/first.jpg"}]},
+                {"type":"group","name":"Travel","children":[
+                    {"type":"group","name":"夏日","children":[{"type":"image","file":"B/first.jpg"}]},
+                    {"type":"image","file":"gone.png"}
+                ]}
+            ],
+            "pending":[
+                {"type":"image","file":"third.JPEG"},
+                {"type":"group","name":"Staged","children":[
+                    {"type":"group","name":"夏日","children":[{"type":"image","file":"last.tif"}]}
+                ]}
+            ],
+            "excluded":["hidden.TIFF"]
+        });
+        fs::write(root.join(RECORD), record.to_string()).unwrap();
+        let mut b = Board::open(root.into(), Default::default()).unwrap();
+        b.path = vec![1];
+        b.selection.replace(Lane::Ordered, [0]);
+        b.focus = Some(Source(Lane::Ordered, 1));
+        (dir, b)
+    }
+
+    fn files<'a>(s: &Search, b: &'a Board) -> Vec<&'a str> {
+        s.results.iter().map(|p| p.file(b)).collect()
+    }
+
+    #[test]
+    fn search_combines_scope_group_path_extension_and_file_status_in_project_order() {
+        let (dir, mut b) = fixture();
+        fs::write(dir.path().join("fresh.png"), []).unwrap();
+        b.refresh(Default::default()).unwrap();
+        let mut s = Search::new(&b);
+        assert!(Arc::ptr_eq(&s.all, &s.results));
+        assert_eq!(
+            files(&s, &b),
+            [
+                "A/first.jpg",
+                "B/first.jpg",
+                "gone.png",
+                "third.JPEG",
+                "last.tif",
+                "fresh.png",
+                "hidden.TIFF"
+            ]
+        );
+        s.filter.query = " FIRST.JpG ".into();
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["A/first.jpg", "B/first.jpg"]);
+        s.filter.scope = Scope::CurrentGroup;
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["B/first.jpg"]);
+        s.filter.scope = Scope::All;
+        s.filter.query = "b/FiR".into();
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["B/first.jpg"]);
+        s.filter.query = "夏日".into();
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["B/first.jpg", "last.tif"]);
+        s.filter.scope = Scope::Panel(Lane::Pending);
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["last.tif"]);
+        s.filter = Filter {
+            format: 1,
+            ..Default::default()
+        };
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["A/first.jpg", "B/first.jpg", "third.JPEG"]);
+        s.filter.format = 6;
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["last.tif", "hidden.TIFF"]);
+        s.filter = Filter {
+            status: Status::Missing,
+            ..Default::default()
+        };
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["gone.png"]);
+        s.filter.status = Status::New;
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["fresh.png"]);
+        s.filter.status = Status::Present;
+        s.filter.query = "travel".into();
+        s.filter(&b);
+        assert_eq!(files(&s, &b), ["A/first.jpg", "B/first.jpg"]);
+        s.filter.query = "does not exist".into();
+        s.filter(&b);
+        assert!(s.results.is_empty());
+    }
+
+    #[test]
+    fn absolute_location_handles_duplicate_names_and_nested_pending_without_editing() {
+        let (_dir, mut b) = fixture();
+        let s = Search::new(&b);
+        let old = b.project.clone();
+        s.results[1].locate(&mut b);
+        assert_eq!(b.path, [1, 0]);
+        assert!(matches!(
+            b.tile(b.focus.unwrap()),
+            Tile::File("B/first.jpg")
+        ));
+        s.results[0].locate(&mut b);
+        assert_eq!(b.path, [0]);
+        assert!(matches!(
+            b.tile(b.focus.unwrap()),
+            Tile::File("A/first.jpg")
+        ));
+        s.results[4].locate(&mut b);
+        assert_eq!(b.path, [0]);
+        assert!(b.focus == Some(Source(Lane::Pending, 1)) && b.reveal);
+        assert!(matches!(b.tile(b.focus.unwrap()),Tile::Folder(g) if g.name=="Staged"));
+        assert_eq!(b.selection.len(), 0);
+        assert!(b.project == old && !b.order_dirty && !b.can_step(false));
+    }
+
+    fn key(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        [true, false]
+            .into_iter()
+            .map(|pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .collect()
+    }
+
+    fn frame(ctx: &Context, e: &mut Editor, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 540.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                e.cache.receive(ui.ctx());
+                if e.search.is_some() {
+                    e.search_screen(ui);
+                } else {
+                    e.header(ui, &mut view::Actions::default());
+                }
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| {
+                let Shape::Text(t) = s.shape else { return None };
+                Some((
+                    t.galley.text().to_owned(),
+                    Rect::from_min_size(t.pos, t.galley.size()),
+                ))
+            })
+            .collect()
+    }
+
+    fn click(ctx: &Context, e: &mut Editor, text: &str, index: usize) {
+        let labels = frame(ctx, e, vec![]);
+        let pos = labels
+            .iter()
+            .filter(|(t, _)| t == text)
+            .nth(index)
+            .unwrap_or_else(|| panic!("{text} in {labels:?}"))
+            .1
+            .center();
+        assert!(pos.x < 800. && pos.y < 540.);
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                e,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_f_preview_only_matches_escape_preserves_editing_state_and_redo() {
+        let (_dir, mut b) = fixture();
+        b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+            .unwrap();
+        b.step(false);
+        let old = b.project.clone();
+        let mut e = Editor {
+            board: Some(b),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        frame(&ctx, &mut e, key(Key::F, Modifiers::COMMAND));
+        frame(&ctx, &mut e, vec![]);
+        frame(&ctx, &mut e, vec![Event::Text("夏日".into())]);
+        assert_eq!(e.search.as_ref().unwrap().results.len(), 2);
+        frame(&ctx, &mut e, key(Key::Enter, Modifiers::NONE));
+        for (k, i) in [
+            (Key::ArrowRight, 1),
+            (Key::ArrowRight, 1),
+            (Key::Home, 0),
+            (Key::End, 1),
+        ] {
+            frame(&ctx, &mut e, key(k, Modifiers::NONE));
+            assert_eq!(
+                e.search
+                    .as_ref()
+                    .unwrap()
+                    .viewer
+                    .as_ref()
+                    .unwrap()
+                    .position(),
+                i
+            );
+        }
+        frame(&ctx, &mut e, key(Key::Escape, Modifiers::NONE));
+        let s = e.search.as_ref().unwrap();
+        assert!(s.viewer.is_none());
+        assert_eq!(s.viewed, Some(1));
+        assert_eq!(s.filter.query, "夏日");
+        frame(&ctx, &mut e, key(Key::Z, Modifiers::COMMAND));
+        frame(&ctx, &mut e, key(Key::Escape, Modifiers::NONE));
+        assert!(e.search.is_none());
+        let b = e.board.unwrap();
+        assert!(b.can_step(true) && !b.can_step(false) && !b.order_dirty && old == b.project);
+        assert_eq!(b.path, [1]);
+        assert!(b.focus == Some(Source(Lane::Ordered, 1)));
+        assert!(b.selection.contains(Source(Lane::Ordered, 0)));
+    }
+
+    #[test]
+    fn ten_thousand_results_draw_visible_rows_and_reveal_last_preview_then_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending: Vec<_> = (0..10000).map(|i| format!("image_{i:05}.jpg")).collect();
+        let record = serde_json::json!({"version":1,"ordered":[],"pending":pending,"excluded":[]});
+        fs::write(dir.path().join(RECORD), record.to_string()).unwrap();
+        let b = Board::open(dir.path().into(), Default::default()).unwrap();
+        let mut e = Editor {
+            search: Some(Search::new(&b)),
+            board: Some(b),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        let labels = frame(&ctx, &mut e, vec![]);
+        assert!(labels.iter().any(|(s, _)| s == "image_00000.jpg"));
+        assert!(
+            labels
+                .iter()
+                .filter(|(s, _)| s.starts_with("image_"))
+                .count()
+                < 20
+        );
+        click(&ctx, &mut e, "Preview results", 0);
+        frame(&ctx, &mut e, key(Key::End, Modifiers::NONE));
+        frame(&ctx, &mut e, key(Key::Escape, Modifiers::NONE));
+        let labels = frame(&ctx, &mut e, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(s, r)| s == "image_09999.jpg" && r.bottom() < 540.),
+            "{labels:?}"
+        );
+        frame(&ctx, &mut e, key(Key::F, Modifiers::COMMAND));
+        let labels = frame(&ctx, &mut e, vec![Event::Text("nonexistent".into())]);
+        assert!(labels.iter().any(|(s, _)| s == "No matches"));
+        frame(&ctx, &mut e, key(Key::Enter, Modifiers::NONE));
+        assert!(e.search.as_ref().unwrap().viewer.is_none());
+        click(&ctx, &mut e, "Reset", 0);
+        let labels = frame(&ctx, &mut e, vec![]);
+        assert!(labels.iter().any(|(s, _)| s == "image_00000.jpg"));
+        assert!(e.search.as_ref().unwrap().viewed.is_none());
+    }
+
+    #[test]
+    fn cards_open_filtered_preview_and_both_locate_buttons_return_to_workspace() {
+        let (_dir, b) = fixture();
+        let mut e = Editor {
+            board: Some(b),
+            ..Default::default()
+        };
+        e.prefs.collapsed = true;
+        let ctx = Context::default();
+        click(&ctx, &mut e, "Find images", 0);
+        click(&ctx, &mut e, "first.jpg", 1);
+        assert_eq!(
+            e.search
+                .as_ref()
+                .unwrap()
+                .viewer
+                .as_ref()
+                .unwrap()
+                .position(),
+            1
+        );
+        frame(&ctx, &mut e, key(Key::End, Modifiers::NONE));
+        click(&ctx, &mut e, "Locate", 0);
+        assert!(e.search.is_none() && !e.prefs.collapsed);
+        assert!(e.board.as_ref().unwrap().focus == Some(Source(Lane::Excluded, 0)));
+        click(&ctx, &mut e, "Find images", 0);
+        click(&ctx, &mut e, "Pending", 0);
+        assert_eq!(e.search.as_ref().unwrap().results.len(), 2);
+        click(&ctx, &mut e, "Locate", 1);
+        assert!(e.search.is_none());
+        assert!(e.board.as_ref().unwrap().focus == Some(Source(Lane::Pending, 1)));
+    }
+}

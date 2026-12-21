@@ -114,6 +114,26 @@ pub(super) fn picture(
     None
 }
 
+pub(super) fn file_hover(
+    ui: &mut Ui,
+    b: &Board,
+    cache: &Cache,
+    file: &str,
+    detail: Option<&str>,
+    hover: bool,
+) {
+    let pic = if hover && !b.missing.contains(file) {
+        cache.hover(file)
+    } else {
+        None
+    };
+    let size = pic.map(|p| fitted_size(p, hover_size(ui)));
+    let slot = hover_layout(ui, size, file, detail);
+    if let (Some(pic), Some(rect)) = (pic, slot) {
+        hover_image(ui, pic, rect);
+    }
+}
+
 fn hover_size(ui: &Ui) -> egui::Vec2 {
     (ui.ctx().input(|i| i.content_rect().size()) * 0.45).min(vec2(256., 224.))
 }
@@ -248,14 +268,18 @@ fn shorten(text: &str, fits: impl Fn(&str) -> bool) -> String {
     best
 }
 
-fn caption_text(ui: &Ui, rect: Rect, text: &str) {
-    let label = shorten(text, |s| {
+pub(super) fn short_name(ui: &Ui, text: &str, width: f32) -> String {
+    shorten(text, |s| {
         ui.painter()
             .layout_no_wrap(s.to_owned(), FontId::proportional(14.), ACCENT)
             .size()
             .x
-            <= rect.width() - 4.
-    });
+            <= width
+    })
+}
+
+fn caption_text(ui: &Ui, rect: Rect, text: &str) {
+    let label = short_name(ui, text, rect.width() - 4.);
     title(ui, rect, &label, ACCENT);
 }
 
@@ -552,16 +576,7 @@ fn panel(
                             }
                             if can_hover {
                                 response.on_hover_ui(|ui| {
-                                    let pic = if prefs.hover_preview && !b.missing.contains(file) {
-                                        cache.hover(file)
-                                    } else {
-                                        None
-                                    };
-                                    let size = pic.map(|p| fitted_size(p, hover_size(ui)));
-                                    let slot = hover_layout(ui, size, file, detail);
-                                    if let (Some(pic), Some(rect)) = (pic, slot) {
-                                        hover_image(ui, pic, rect);
-                                    }
+                                    file_hover(ui, b, cache, file, detail, prefs.hover_preview);
                                 });
                             }
                         }

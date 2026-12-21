@@ -9,6 +9,7 @@ mod maintenance;
 mod preferences;
 mod scan_job;
 mod scroll;
+mod search;
 mod selection;
 mod subfolders;
 #[cfg(target_os = "linux")]
@@ -39,6 +40,7 @@ pub struct Editor {
     prefs: Preferences,
     prefs_dirty: bool,
     viewer: Option<viewer::Viewer>,
+    search: Option<search::Search>,
 }
 
 fn lock_workspace(ui: &mut Ui) {
@@ -194,6 +196,12 @@ impl Editor {
                     .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
                     .on_hover_text(help)
                     .clicked();
+                let find = ui.button("Find images").on_hover_text("Ctrl+F · Search the project and preview matching images.");
+                if shortcut && !self.dialog_open() && (find.clicked()
+                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))) {
+                    self.search = Some(search::Search::new(b));
+                    ui.ctx().request_repaint();
+                }
             }
             if !self.message.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(&self.message).strong()).truncate())
@@ -271,6 +279,10 @@ impl eframe::App for Editor {
                 lock_workspace(ui);
             }
             self.cache.receive(ui.ctx());
+            if self.search.is_some() {
+                self.search_screen(ui);
+                return;
+            }
             if let (Some(b), Some(viewer)) = (&mut self.board, &mut self.viewer) {
                 if let Some(exit) = viewer.show(ui, b, &mut self.cache) {
                     self.cache.leave_viewer();
@@ -289,6 +301,9 @@ impl eframe::App for Editor {
             }
             let mut actions = view::Actions::default();
             self.header(ui, &mut actions);
+            if self.search.is_some() {
+                lock_workspace(ui);
+            }
             ui.separator();
             if let Some(b) = &mut self.board {
                 view::workspace(

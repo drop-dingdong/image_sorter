@@ -8,22 +8,24 @@ use std::sync::Arc;
 
 // 同组图片共享显示路径和导航下标，避免逐张复制长组名。
 struct PageGroup {
+    lane: Lane,
     label: String,
     path: Vec<usize>,
 }
 
-struct Page {
+#[derive(Clone)]
+pub(super) struct Page {
     group: Arc<PageGroup>,
     index: usize,
 }
 
 impl Page {
     // 预览期间工作区不可编辑，只为实际显示和预读的页面解析文件名。
-    fn file<'a>(&self, board: &'a Board, lane: Lane) -> &'a str {
-        let mut items = match lane {
+    pub(super) fn file<'a>(&self, board: &'a Board) -> &'a str {
+        let mut items = match self.group.lane {
             Lane::Excluded => return &board.project.excluded()[self.index],
             Lane::Pending => board.project.pending(),
-            Lane::Ordered => board.current(),
+            Lane::Ordered => board.project.ordered(),
         };
         for &i in &self.group.path {
             let Item::Group(g) = &items[i] else {
@@ -37,8 +39,55 @@ impl Page {
         file
     }
 
-    fn owner(&self) -> usize {
-        self.group.path.first().copied().unwrap_or(self.index)
+    fn owner(&self, b: &Board) -> usize {
+        let depth = if self.lane() == Lane::Ordered {
+            b.path.len()
+        } else {
+            0
+        };
+        self.group.path.get(depth).copied().unwrap_or(self.index)
+    }
+
+    pub(super) fn lane(&self) -> Lane {
+        self.group.lane
+    }
+    pub(super) fn label(&self) -> &str {
+        &self.group.label
+    }
+    pub(super) fn parent(&self) -> &[usize] {
+        &self.group.path
+    }
+    pub(super) fn number(&self) -> usize {
+        self.index + 1
+    }
+
+    pub(super) fn locate(&self, b: &mut Board) {
+        b.locate(self.lane(), self.parent(), self.index);
+    }
+
+    // 查找始终从工程根部开始，包括暂存组。普通面板预览的范围独立决定。
+    pub(super) fn all(b: &Board) -> Arc<[Page]> {
+        let mut pages = Vec::new();
+        for lane in [Lane::Ordered, Lane::Pending, Lane::Excluded] {
+            let root = Arc::new(PageGroup {
+                lane,
+                label: format!("{lane:?}"),
+                path: vec![],
+            });
+            let items = match lane {
+                Lane::Ordered => b.project.ordered(),
+                Lane::Pending => b.project.pending(),
+                Lane::Excluded => {
+                    pages.extend((0..b.project.excluded().len()).map(|index| Page {
+                        group: root.clone(),
+                        index,
+                    }));
+                    continue;
+                }
+            };
+            flatten(items, 0..items.len(), &root, &mut pages);
+        }
+        pages.into()
     }
 }
 
@@ -58,6 +107,7 @@ fn flatten(
                 let mut path = parent.path.clone();
                 path.push(index);
                 let child = Arc::new(PageGroup {
+                    lane: parent.lane,
                     label: format!("{} / {}", parent.label, g.name),
                     path,
                 });
@@ -113,11 +163,17 @@ impl Clicks {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Scope {
+    Panel,
+    Selection,
+    Search,
+}
+
 pub struct Viewer {
     clicks: Clicks,
-    pages: Vec<Page>,
-    lane: Lane,
-    selection_only: bool,
+    pages: Arc<[Page]>,
+    scope: Scope,
     at: usize,
     backwards: bool,
     zoom: f32,
@@ -126,8 +182,8 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(b: &Board, Source(lane, i): Source) -> Self {
-        let mut viewer = Self::from_indices(b, lane, 0..b.len(lane), false);
-        viewer.at = viewer.pages.partition_point(|p| p.owner() < i);
+        let mut viewer = Self::from_indices(b, lane, 0..b.len(lane), Scope::Panel);
+        viewer.at = viewer.pages.partition_point(|p| p.owner(b) < i);
         viewer
     }
 
@@ -136,7 +192,7 @@ impl Viewer {
         if b.selection.len() == 0 {
             return None;
         }
-        let viewer = Self::from_indices(b, lane, b.selection.indices(), true);
+        let viewer = Self::from_indices(b, lane, b.selection.indices(), Scope::Selection);
         (!viewer.pages.is_empty()).then_some(viewer)
     }
 
@@ -144,15 +200,20 @@ impl Viewer {
         b: &Board,
         lane: Lane,
         indices: impl ExactSizeIterator<Item = usize>,
-        selection_only: bool,
+        scope: Scope,
     ) -> Self {
         let root = Arc::new(PageGroup {
+            lane,
             label: if lane == Lane::Ordered && !b.path.is_empty() {
                 b.group_name().to_owned()
             } else {
                 format!("{lane:?}")
             },
-            path: vec![],
+            path: if lane == Lane::Ordered {
+                b.path.clone()
+            } else {
+                vec![]
+            },
         });
         let mut pages = Vec::with_capacity(indices.len());
         // 在当前层按原始索引取卡片，只展开本次浏览范围内的组。
@@ -170,16 +231,29 @@ impl Viewer {
                 })
             }));
         }
+        Self::from_pages(pages.into(), 0, scope)
+    }
+
+    fn from_pages(pages: Arc<[Page]>, at: usize, scope: Scope) -> Self {
         Self {
             clicks: Clicks::default(),
             pages,
-            lane,
-            selection_only,
-            at: 0,
+            scope,
+            at,
             backwards: false,
             zoom: 1.,
             offset: Vec2::ZERO,
         }
+    }
+
+    pub(super) fn results(pages: Arc<[Page]>, at: usize, ui: &Ui) -> Self {
+        let mut viewer = Self::from_pages(pages, at, Scope::Search);
+        viewer.clicks.opening = ui.input(|i| i.pointer.interact_pos().map(|pos| (i.time, pos)));
+        viewer
+    }
+
+    pub(super) fn position(&self) -> usize {
+        self.at
     }
 
     pub fn opened(b: &Board, source: Source, ui: &Ui) -> Self {
@@ -190,16 +264,14 @@ impl Viewer {
 
     pub fn finish(&self, b: &mut Board, exit: Exit) {
         let page = &self.pages[self.at];
-        let index = match exit {
-            Exit::Return => page.owner(),
-            Exit::Locate => {
-                b.selection.clear();
-                b.path.extend_from_slice(&page.group.path);
-                page.index
+        match exit {
+            Exit::Return if self.scope == Scope::Search => (),
+            Exit::Return => {
+                b.focus = Some(Source(page.lane(), page.owner(b)));
+                b.reveal = true;
             }
-        };
-        b.focus = Some(Source(self.lane, index));
-        b.reveal = true;
+            Exit::Locate => page.locate(b),
+        }
     }
 
     fn neighbors<'a>(&self, b: &'a Board) -> [Option<&'a str>; 2] {
@@ -210,7 +282,7 @@ impl Viewer {
         adjacent.map(|index| {
             self.pages
                 .get(index?)
-                .map(|p| p.file(b, self.lane))
+                .map(|p| p.file(b))
                 .filter(|f| !b.missing.contains(*f))
         })
     }
@@ -230,7 +302,11 @@ impl Viewer {
         ui.add_space(10.);
         ui.horizontal(|ui| {
             ui.add_space(12.);
-            if ui.button("Close  Esc").clicked() {
+            let search = self.scope == Scope::Search;
+            if ui
+                .button(if search { "Results  Esc" } else { "Close  Esc" })
+                .clicked()
+            {
                 exit = Some(Exit::Return);
             }
             if ui.button("Previous").clicked() || ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
@@ -254,18 +330,20 @@ impl Viewer {
                 self.offset = Vec2::ZERO;
             }
             let page = &self.pages[self.at];
-            if !page.group.path.is_empty()
+            if (search || page.lane() == Lane::Ordered && page.parent().len() > b.path.len())
                 && ui
-                    .button("Show in group")
-                    .on_hover_text("Open the containing group and highlight this image.")
+                    .button(if search { "Locate" } else { "Show in group" })
+                    .on_hover_text(
+                        "Return to the workspace and highlight this image or its Pending group.",
+                    )
                     .clicked()
             {
                 exit = Some(Exit::Locate);
             }
-            let scope = if self.selection_only {
-                "Selection   "
-            } else {
-                ""
+            let scope = match self.scope {
+                Scope::Selection => "Selection   ",
+                Scope::Search => "Results   ",
+                Scope::Panel => "",
             };
             let position = format!(
                 "{scope}{} / {}     {}",
@@ -281,7 +359,7 @@ impl Viewer {
         let frame = area.shrink2(vec2(38., 50.));
         let response = ui.interact(frame, ui.id().with("picture"), Sense::click_and_drag());
         let mut shown = Rect::NOTHING;
-        let file = page.file(b, self.lane);
+        let file = page.file(b);
         let mut info = file.to_owned();
         if self.at != old {
             self.backwards = self.at < old;
@@ -412,12 +490,9 @@ mod tests {
         b.selection.click(Source(lane, 1), false, true);
         b.focus = Some(Source(lane, 2));
         let mut v = Viewer::selected(&b).unwrap();
-        assert!(v.selection_only && v.at == 0);
+        assert!(v.scope == Scope::Selection && v.at == 0);
         assert_eq!(
-            v.pages
-                .iter()
-                .map(|p| p.file(&b, v.lane))
-                .collect::<Vec<_>>(),
+            v.pages.iter().map(|p| p.file(&b)).collect::<Vec<_>>(),
             ["b.jpg", "c.jpg", "d.jpg", "f.jpg"]
         );
         assert!(Arc::ptr_eq(&v.pages[1].group, &v.pages[2].group));
@@ -428,9 +503,9 @@ mod tests {
         assert!(b.focus == Some(Source(lane, 1)));
         assert_eq!(b.selection.items_for(Source(lane, 3)), [1, 3]);
         let all = Viewer::new(&b, Source(lane, 2));
-        assert!(!all.selection_only);
+        assert!(all.scope == Scope::Panel);
         assert_eq!(all.pages.len(), 6);
-        assert_eq!(all.pages[all.at].file(&b, all.lane), "e.jpg");
+        assert_eq!(all.pages[all.at].file(&b), "e.jpg");
         v.finish(&mut b, Exit::Locate);
         assert_eq!(b.path, [0, 1, 1]);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
@@ -454,7 +529,7 @@ mod tests {
             b.selection.replace(lane, [1, 3]);
             let mut v = Viewer::selected(&b).unwrap();
             assert_eq!(v.pages.len(), 2);
-            assert_eq!(v.pages[0].file(&b, v.lane), "b.jpg");
+            assert_eq!(v.pages[0].file(&b), "b.jpg");
             v.at = 1;
             v.finish(&mut b, Exit::Return);
             assert!(b.focus == Some(Source(lane, 3)));
@@ -489,7 +564,7 @@ mod tests {
         b.selection.replace(Lane::Pending, [1, 2]);
         let v = Viewer::selected(&b).unwrap();
         assert_eq!(v.pages.len(), 1);
-        assert_eq!(v.pages[0].file(&b, v.lane), "d.jpg");
+        assert_eq!(v.pages[0].file(&b), "d.jpg");
         v.finish(&mut b, Exit::Return);
         assert!(b.focus == Some(Source(Lane::Pending, 2)));
         assert_eq!(b.selection.len(), 2);
@@ -506,12 +581,12 @@ mod tests {
         b.selection.replace(Lane::Pending, [123, 9999]);
         let sparse = Viewer::selected(&b).unwrap();
         assert_eq!(sparse.pages.len(), 2);
-        assert_eq!(sparse.pages[1].file(&b, sparse.lane), "9999.jpg");
+        assert_eq!(sparse.pages[1].file(&b), "9999.jpg");
         b.selection.replace(Lane::Pending, 0..10_000);
         let all = Viewer::selected(&b).unwrap();
         assert_eq!(all.pages.len(), 10_000);
         assert!(Arc::ptr_eq(&all.pages[0].group, &all.pages[9999].group));
-        assert_eq!(all.pages[9999].owner(), 9999);
+        assert_eq!(all.pages[9999].owner(&b), 9999);
     }
 
     #[test]
@@ -582,11 +657,7 @@ mod tests {
         b.project.group(&[], 1..2, "outer".into()).unwrap();
         let mut viewer = Viewer::new(&b, Source(Lane::Ordered, 0));
         assert_eq!(
-            viewer
-                .pages
-                .iter()
-                .map(|p| p.file(&b, viewer.lane))
-                .collect::<Vec<_>>(),
+            viewer.pages.iter().map(|p| p.file(&b)).collect::<Vec<_>>(),
             ["a.jpg", "b.jpg", "c.jpg"]
         );
         viewer.at = 2;

@@ -1,5 +1,5 @@
 //! 缺失清单按工程中的位置遍历。相对文件路径与虚拟组路径分别显示。
-use super::{Board, Lane, Source, cache::Cache, scan_job::ScanJob, view};
+use super::{Board, Lane, cache::Cache, scan_job::ScanJob, view};
 use crate::project::{Item, Repair};
 use egui::{Button, Color32, ScrollArea, Ui, vec2};
 use std::collections::BTreeSet;
@@ -13,17 +13,8 @@ struct Entry {
 
 impl Entry {
     fn locate(&self, b: &mut Board) {
-        let index = if self.lane == Lane::Ordered {
-            let (&i, parent) = self.indices.split_last().unwrap();
-            b.path = parent.to_vec();
-            i
-        } else {
-            // Pending 只展示暂存组封面，不能进入组内。
-            self.indices[0]
-        };
-        b.selection.clear();
-        b.focus = Some(Source(self.lane, index));
-        b.reveal = true;
+        let (&i, parent) = self.indices.split_last().unwrap();
+        b.locate(self.lane, parent, i);
     }
 
     fn matches(&self, lane: Option<Lane>, query: &str) -> bool {
@@ -448,6 +439,7 @@ impl super::Editor {
 mod tests {
     use super::super::{Target, board::OrderChange};
     use super::*;
+    use crate::editor::Source;
     use crate::project::{Project, RECORD, ScanOptions, ScanProgress};
     use std::fs;
 

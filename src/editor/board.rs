@@ -594,6 +594,21 @@ impl Board {
         }
     }
 
+    // 查找和维护都使用从面板根部出发的真实下标，避免同名组或同名文件混淆。
+    pub(super) fn locate(&mut self, lane: Lane, parent: &[usize], index: usize) {
+        let card = match lane {
+            Lane::Ordered => {
+                self.path = parent.to_vec();
+                index
+            }
+            Lane::Pending => parent.first().copied().unwrap_or(index),
+            Lane::Excluded => index,
+        };
+        self.selection.clear();
+        self.focus = Some(Source(lane, card));
+        self.reveal = true;
+    }
+
     pub fn can_preview_selection(&self) -> bool {
         self.selection.len() > 0
             && (self.selection.lane() != Some(Lane::Pending)
