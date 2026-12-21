@@ -274,7 +274,11 @@ impl Dialog {
                 0
             }
         );
-        board.apply_scan(plan);
+        let message = if board.apply_scan(plan) {
+            format!("{message} · Restored files invalidated conflicting redo steps")
+        } else {
+            message
+        };
         let kept = cache.refresh(checked);
         Some(format!("{message} · Cached previews kept {kept}"))
     }

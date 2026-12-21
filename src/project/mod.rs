@@ -16,6 +16,8 @@
 //! ```
 pub mod export;
 pub(crate) mod history;
+mod maintenance;
+pub(crate) use maintenance::Repair;
 mod scan;
 mod sort;
 pub use sort::{ImportSettings, SortBy};
@@ -174,7 +176,7 @@ impl Project {
         Ok(())
     }
 
-    fn files(&self) -> Result<BTreeSet<&str>> {
+    pub(crate) fn files(&self) -> Result<BTreeSet<&str>> {
         if self.version != self.record_version(self.version == 4) {
             return Err(Error::Version(self.version.into()));
         }

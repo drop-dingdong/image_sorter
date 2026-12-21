@@ -74,6 +74,17 @@ impl Selection {
         }
     }
 
+    pub fn remap(&mut self, lane: Lane, map: &[Option<usize>]) {
+        if self.lane == Some(lane) {
+            let anchor = self.anchor.and_then(|i| map[i]);
+            self.indices = Arc::new(self.indices().filter_map(|i| map[i]).collect());
+            self.anchor = anchor.or_else(|| self.indices.first().copied());
+            if self.indices.is_empty() {
+                self.clear();
+            }
+        }
+    }
+
     pub fn insert_pending(&mut self, at: usize, count: usize) {
         if self.lane == Some(Lane::Pending) && self.indices.last().is_some_and(|&i| i >= at) {
             let shift = |i| if i >= at { i + count } else { i };

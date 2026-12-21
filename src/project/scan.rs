@@ -36,7 +36,7 @@ impl ScanProgress {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub added: Vec<String>,
     pub missing: Vec<String>,
@@ -126,7 +126,7 @@ pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<fs::Metadata
     unreachable!("split always yields a final component")
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ScanPlan {
     pub options: ScanOptions,
     pub changes: Changes,
@@ -138,7 +138,7 @@ pub(crate) struct ScanPlan {
     pub copies: usize,
     pub inherited: usize,
     prepend: bool,
-    extended: bool,
+    pub(super) extended: bool,
 }
 
 pub(crate) type Insertions = [(usize, usize); 2];

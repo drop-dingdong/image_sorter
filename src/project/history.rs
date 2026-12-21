@@ -155,6 +155,7 @@ impl<T, N> List<T, N> {
 }
 
 pub(crate) struct Order {
+    extended: bool,
     ordered: List<Item, Node>,
     pending: List<Item, Node>,
     excluded: List<String, usize>,
@@ -163,6 +164,7 @@ pub(crate) struct Order {
 impl Order {
     pub fn capture(p: &Project, paths: &mut Paths, previous: Option<&Self>) -> Self {
         Self {
+            extended: p.version == 4,
             ordered: List::capture(&p.ordered, previous.map(|s| &s.ordered), || {
                 paths.items(p.ordered())
             }),
@@ -193,12 +195,13 @@ impl Order {
         p.excluded = self
             .excluded
             .restore(|ids| ids.iter().map(|id| paths.0[*id].clone()).collect());
-        // 扫描设置、导出规则和新格式升级属于整个工程，不随编辑回滚。
-        p.version = p.record_version(p.version == 4);
+        // 扫描设置和导出规则不随编辑回滚。移除最后一张新格式图片时，版本随快照变化。
+        p.version = p.record_version(self.extended);
         *self = current;
     }
 
     pub fn apply(&mut self, plan: &ScanPlan, added: &mut Additions) -> Insertions {
+        self.extended |= plan.extended;
         let prefix = self
             .pending
             .data

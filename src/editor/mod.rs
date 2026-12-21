@@ -5,6 +5,7 @@ mod confirmation;
 mod decode;
 mod export;
 mod fonts;
+mod maintenance;
 mod preferences;
 mod scan_job;
 mod scroll;
@@ -31,6 +32,7 @@ pub struct Editor {
     confirm: Option<confirmation::Dialog>,
     export: Option<export::Dialog>,
     scan: Option<subfolders::Dialog>,
+    maintenance: Option<maintenance::Dialog>,
     drag: Option<view::Drag>,
     group_name: String,
     cache: cache::Cache,
@@ -49,7 +51,7 @@ fn lock_workspace(ui: &mut Ui) {
 }
 
 // add_enabled 在父级已锁定时会跳过置灰。单独的作用域保留按钮自身的禁用样式。
-fn header_button(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
+fn header_button(ui: &mut Ui, enabled: bool, label: impl Into<egui::WidgetText>) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| ui.button(label)).inner
 }
 
@@ -70,11 +72,15 @@ impl Editor {
         editor
     }
 
+    fn dialog_open(&self) -> bool {
+        self.confirm.is_some()
+            || self.export.is_some()
+            || self.scan.is_some()
+            || self.maintenance.is_some()
+    }
+
     fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
-        let shortcut = self.confirm.is_none()
-            && self.export.is_none()
-            && self.scan.is_none()
-            && self.drag.is_none();
+        let shortcut = !self.dialog_open() && self.drag.is_none();
         let mut open = false;
         ui.horizontal(|ui| {
             ui.heading("Image Sorter");
@@ -174,7 +180,13 @@ impl Editor {
                 if !b.missing.is_empty() {
                     missing = missing.color(egui::Color32::DARK_RED);
                 }
-                ui.label(missing);
+                if header_button(ui, !b.missing.is_empty(), missing)
+                    .on_disabled_hover_text("Refresh to check for missing images.")
+                    .on_hover_text("Locate, relink or remove missing image records.")
+                    .clicked() && shortcut && !self.dialog_open()
+                {
+                    self.maintenance = Some(maintenance::Dialog::new(b));
+                }
                 let count = b.selection.len();
                 let text = if count == 0 { "Preview selection".to_owned() } else { format!("Preview {count} selected") };
                 let help = "Space previews selected images and Ordered groups. Pending groups only show thumbnails.";
@@ -246,18 +258,15 @@ impl eframe::App for Editor {
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
             if ui.ctx().input(|i| i.viewport().close_requested())
-                && (self.confirm.is_some()
-                    || self.export.is_some()
-                    || self.scan.is_some()
-                    || self.board.as_ref().is_some_and(Board::has_changes))
+                && (self.dialog_open() || self.board.as_ref().is_some_and(Board::has_changes))
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                if self.export.is_none() && self.scan.is_none() && self.confirm.is_none() {
+                if !self.dialog_open() {
                     self.request(Next::Close);
                 }
             }
-            if self.export.is_some() || self.scan.is_some() || self.confirm.is_some() {
+            if self.dialog_open() {
                 self.drag = None;
                 lock_workspace(ui);
             }
@@ -374,6 +383,7 @@ impl eframe::App for Editor {
             }
             ui.ctx().request_repaint();
         }
+        self.maintenance(ui);
         self.confirmation(ui);
         self.prefs_dirty |= old != self.prefs;
         if self.prefs_dirty && !ui.input(|i| i.pointer.primary_down()) {
@@ -382,12 +392,10 @@ impl eframe::App for Editor {
                 self.message = format!("Preferences: {e}");
             }
         }
-        if let Some(b) = &mut self.board
+        if !self.dialog_open()
+            && let Some(b) = &mut self.board
             && b.order_dirty
             && self.prefs.autosave
-            && self.confirm.is_none()
-            && self.export.is_none()
-            && self.scan.is_none()
         {
             if !old.autosave {
                 b.changed();
@@ -446,14 +454,14 @@ mod tests {
                     let text = t.galley.text();
                     (matches!(
                         text,
-                        "Save order" | "Undo" | "Redo" | "Refresh" | "Open folder"
+                        "Save order" | "Undo" | "Redo" | "Refresh" | "Open folder" | "0 missing"
                     ) || text.starts_with("Preview "))
                     .then(|| (text.to_owned(), t.pos, t.fallback_color))
                 })
                 .collect::<Vec<_>>()
         };
         let idle = render(&mut editor, false);
-        assert_eq!(idle.len(), 6);
+        assert_eq!(idle.len(), 7);
         assert_eq!(idle, render(&mut editor, true));
         editor
             .board

@@ -28,6 +28,7 @@ pub(super) struct Dialog {
     target: String,
     options: Options,
     preview: Option<Arc<Plan>>,
+    missing: usize,
     job: Option<Job>,
     message: String,
 }
@@ -39,6 +40,7 @@ impl Dialog {
             target: board.dir.join("export").display().to_string(),
             options: Options::default(),
             preview: None,
+            missing: 0,
             job: None,
             message: String::new(),
         }
@@ -143,7 +145,14 @@ impl Dialog {
                     &self.pattern,
                     self.options,
                 ) {
-                    Ok(plan) => Some(Arc::new(plan)),
+                    Ok(plan) => {
+                        self.missing = plan
+                            .entries()
+                            .iter()
+                            .filter(|e| b.missing.contains(&e.source))
+                            .count();
+                        Some(Arc::new(plan))
+                    }
                     Err(e) => {
                         self.message = e.to_string();
                         None
@@ -166,15 +175,22 @@ impl Dialog {
         ui.separator();
         let height = (ui.ctx().input(|i| i.content_rect().height()) - 354.).clamp(80., 380.);
         if let Some(plan) = &self.preview {
-            ui.strong(format!(
-                "{} + export manifest{}   ·   Current file → Relative path",
+            let summary = format!(
+                "{} + export manifest{}",
                 image_count(plan.entries().len()),
                 if self.options.write_record {
                     " + order record"
                 } else {
                     ""
                 }
-            ));
+            );
+            if self.missing > 0 {
+                let warning = format!("{} missing in Ordered   ·   {summary}", self.missing);
+                ui.add(egui::Label::new(egui::RichText::new(warning).strong().color(egui::Color32::DARK_RED)).truncate())
+                    .on_hover_text("The last scan found missing sources. Restore them or use the missing button in the main window. Export checks again before copying.");
+            } else {
+                ui.strong(format!("{summary}   ·   Current file → Relative path"));
+            }
             ScrollArea::both()
                 .auto_shrink(false)
                 .min_scrolled_height(height)
@@ -307,6 +323,9 @@ mod tests {
             size
         };
         let before = geometry(&mut dialog);
+        dialog.missing = 1;
+        assert_eq!(geometry(&mut dialog), before);
+        dialog.missing = 0;
         let plan = dialog.preview.take().unwrap();
         assert_eq!(geometry(&mut dialog), before);
         dialog.message = "This destination already exists. ".repeat(120);

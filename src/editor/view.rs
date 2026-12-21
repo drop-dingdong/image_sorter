@@ -70,7 +70,13 @@ fn title(ui: &Ui, rect: Rect, text: &str, color: Color32) {
     );
 }
 
-fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) -> Option<&'static str> {
+pub(super) fn picture(
+    ui: &Ui,
+    b: &Board,
+    cache: &mut Cache,
+    file: &str,
+    rect: Rect,
+) -> Option<&'static str> {
     let compact = rect.width() < 80.;
     if b.missing.contains(file) {
         title(

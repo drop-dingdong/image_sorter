@@ -1,7 +1,7 @@
 use super::selection::Selection;
 use crate::project::history::{Order, Paths};
 use crate::project::{
-    Error, Group, ImportSettings, Insertions, Item, Panel, Project, ScanOptions, ScanPlan,
+    Error, Group, ImportSettings, Insertions, Item, Panel, Project, Repair, ScanOptions, ScanPlan,
     ScanProgress, storage,
 };
 use std::collections::{HashSet, VecDeque};
@@ -13,6 +13,7 @@ struct Snapshot {
     order: Order,
     before: Location,
     after: Location,
+    removed: HashSet<String>,
 }
 
 struct Location {
@@ -101,7 +102,10 @@ pub struct Board {
     saved: Option<Vec<u8>>,
     // 保存时的排列加上之后导入的图片，与历史快照使用相同的插入规则。
     baseline: Project,
+    // 清理也可能恰好撤掉所有未保存的新增图片。用真实保存状态判断 Unsaved。
+    saved_order: Project,
     imported: usize,
+    check_baseline: bool,
     pub deadline: Option<Instant>,
     pub saved_scan: ScanOptions,
     pub notices: Vec<String>,
@@ -134,6 +138,7 @@ impl Board {
             None => Project::default(),
         };
         let saved_scan = project.scan_options();
+        let saved_order = project.clone();
         let mut plan = project.plan_scan_with_progress(&dir, order, saved_scan, progress)?;
         if saved.is_some() {
             plan.warn_on_upgrade(&project);
@@ -156,7 +161,9 @@ impl Board {
             selection: Selection::default(),
             missing: changes.missing.into_iter().collect(),
             order_dirty,
+            saved_order,
             imported: changes.added.len(),
+            check_baseline: false,
             new_files: changes.added.into_iter().collect(),
             focus: first.filter(|_| reveal),
             reveal,
@@ -177,16 +184,43 @@ impl Board {
         Ok(())
     }
 
-    pub(super) fn apply_scan(&mut self, plan: ScanPlan) {
+    // 返回值表示文件恢复是否使一段重做历史失效。
+    pub(super) fn apply_scan(&mut self, mut plan: ScanPlan) -> bool {
+        // 撤销清理后文件已恢复，不再允许重做把真实文件从记录中移除。
+        let missing: HashSet<_> = std::mem::take(&mut plan.changes.missing)
+            .into_iter()
+            .collect();
+        let conflict = self
+            .redo
+            .iter()
+            .rposition(|s| s.removed.iter().any(|f| !missing.contains(f)));
+        if let Some(i) = conflict {
+            self.redo.drain(..=i);
+        }
         if plan.changes.added.is_empty() && self.project.scan_options() == plan.options {
             self.new_files.clear();
-            self.missing = plan.changes.missing.into_iter().collect();
+            self.missing = missing;
             self.notices = plan.notices;
-            return;
+            return conflict.is_some();
         }
         let positions = plan.apply(&mut self.project);
-        self.imported += plan.changes.added.len();
-        plan.apply(&mut self.baseline);
+        let already_saved = if self.check_baseline && !plan.changes.added.is_empty() {
+            let base = self.baseline.files().expect("valid baseline");
+            plan.changes
+                .added
+                .iter()
+                .filter(|f| base.contains(f.as_str()))
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        self.imported += plan.changes.added.len() - already_saved.len();
+        if already_saved.is_empty() {
+            plan.apply(&mut self.baseline);
+        } else {
+            plan.without(&already_saved).apply(&mut self.baseline);
+        }
         for (at, count) in positions {
             if count > 0 {
                 self.selection.insert_pending(at, count);
@@ -199,23 +233,42 @@ impl Board {
             self.focus = Some(Source(Lane::Pending, i));
             self.reveal = true;
         }
-        self.missing = plan.changes.missing.into_iter().collect();
+        self.missing = missing;
         self.new_files = plan.changes.added.into_iter().collect();
         self.notices = plan.notices;
         if !self.new_files.is_empty() {
             self.changed();
         }
+        conflict.is_some()
     }
 
     fn extend_history(&mut self, plan: &ScanPlan, positions: Insertions) {
         // 新路径只登记一次，每个历史状态的插入位置仍取决于各自的前导暂存组。
         let mut added = self.paths.additions(plan);
         let mut after = positions;
+        let mut filtered: Option<ScanPlan> = None;
+        let returned: HashSet<_> = plan.changes.added.iter().map(String::as_str).collect();
         for snapshot in self.undo.iter_mut().rev() {
-            let before = snapshot.order.apply(plan, &mut added);
+            if snapshot
+                .removed
+                .iter()
+                .any(|f| returned.contains(f.as_str()))
+            {
+                // 撤销到清理前，已恢复的文件沿用原位置，不重复导入，也不再标缺失。
+                let next = filtered.as_ref().unwrap_or(plan).without(&snapshot.removed);
+                added = self.paths.additions(&next);
+                filtered = Some(next);
+                snapshot.removed.retain(|f| !returned.contains(f.as_str()));
+            }
+            let before = snapshot
+                .order
+                .apply(filtered.as_ref().unwrap_or(plan), &mut added);
             snapshot.before.insert_pending(before);
             snapshot.after.insert_pending(after);
             after = before;
+        }
+        if filtered.is_some() && !self.redo.is_empty() {
+            added = self.paths.additions(plan);
         }
         let mut before = positions;
         for snapshot in self.redo.iter_mut().rev() {
@@ -238,7 +291,9 @@ impl Board {
         );
         self.baseline = self.project.clone();
         self.saved_scan = self.project.scan_options();
+        self.saved_order = self.project.clone();
         self.imported = 0;
+        self.check_baseline = false;
         self.order_dirty = false;
         Ok(())
     }
@@ -283,7 +338,7 @@ impl Board {
     }
 
     pub fn changed(&mut self) {
-        self.order_dirty = self.imported > 0 || !self.matches_saved_order(&self.project);
+        self.order_dirty = !self.project.same_order(&self.saved_order);
         self.deadline = self
             .order_dirty
             .then(|| Instant::now() + Duration::from_secs(3));
@@ -296,7 +351,7 @@ impl Board {
     // 仅在打开确认框时检查历史。导出规则独立于排序撤销，不能直接比较整个工程。
     pub(super) fn unsaved(&self) -> Unsaved {
         let matches = |s: &Snapshot| s.order.matches(&self.baseline, &self.paths);
-        let order = if self.matches_saved_order(&self.project) {
+        let order = if !self.order_dirty || self.matches_saved_order(&self.project) {
             OrderChange::Unchanged
         } else {
             let undo = self.undo.iter().rev().position(matches);
@@ -310,7 +365,17 @@ impl Board {
         };
         Unsaved {
             order,
-            imported: self.imported,
+            imported: if self.check_baseline && self.imported > 0 {
+                let current = self.project.files().expect("valid project");
+                self.baseline
+                    .files()
+                    .expect("valid baseline")
+                    .difference(&self.saved_order.files().expect("valid saved project"))
+                    .filter(|f| current.contains(**f))
+                    .count()
+            } else {
+                self.imported
+            },
             pattern: self.pattern_changed(),
         }
     }
@@ -343,6 +408,7 @@ impl Board {
                 order,
                 before,
                 after: self.location(),
+                removed: HashSet::new(),
             });
             self.redo.clear();
             self.changed();
@@ -373,11 +439,89 @@ impl Board {
         self.reveal = self.focus.is_some();
         target.order.swap(&mut self.project, &mut self.paths);
         if redo {
+            if !target.removed.is_empty() {
+                self.check_baseline = true;
+                self.missing.retain(|f| !target.removed.contains(f));
+            }
             self.undo.push_back(target);
         } else {
+            self.missing.extend(target.removed.iter().cloned());
             self.redo.push(target);
         }
         self.changed();
+    }
+
+    pub(super) fn apply_repair(&mut self, repair: Repair) -> Result<(), Error> {
+        let Repair {
+            project,
+            missing,
+            replacement,
+        } = repair;
+        if missing.is_empty() || !missing.is_subset(&self.missing) || project == self.project {
+            return Err(Error::Position);
+        }
+        self.edit(|b| {
+            // 关联时，原卡片仍在，只有 Pending 中的来源卡片被取走。
+            if let Some(file) = replacement {
+                b.remap_after_removal(&HashSet::from([file]));
+            } else {
+                b.remap_after_removal(&missing);
+            }
+            b.project = project;
+            b.missing.retain(|f| !missing.contains(f));
+            Ok(())
+        })?;
+        self.undo.back_mut().unwrap().removed = missing;
+        self.check_baseline = true;
+        Ok(())
+    }
+
+    // 删除后保留还存在的分组路径、选择和焦点，包括同名分组。空组退到最近的祖先。
+    fn remap_after_removal(&mut self, removed: &HashSet<String>) {
+        fn keep(item: &Item, removed: &HashSet<String>) -> bool {
+            match item {
+                Item::Image { file } => !removed.contains(file),
+                Item::Group(g) => g.children.iter().any(|i| keep(i, removed)),
+            }
+        }
+        let mut items = self.project.ordered();
+        let mut path = Vec::new();
+        for &idx in &self.path {
+            if !keep(&items[idx], removed) {
+                break;
+            }
+            path.push(items[..idx].iter().filter(|i| keep(i, removed)).count());
+            let Item::Group(group) = &items[idx] else {
+                unreachable!()
+            };
+            items = &group.children;
+        }
+        for lane in [Lane::Ordered, Lane::Pending, Lane::Excluded] {
+            if self.selection.lane() != Some(lane) && !self.focus.is_some_and(|s| s.0 == lane) {
+                continue;
+            }
+            let mut next = 0;
+            let indices: Vec<_> = (0..self.len(lane))
+                .map(|i| {
+                    let survives = match lane {
+                        Lane::Ordered => path.len() == self.path.len() && keep(&items[i], removed),
+                        Lane::Pending => keep(&self.project.pending()[i], removed),
+                        Lane::Excluded => !removed.contains(&self.project.excluded()[i]),
+                    };
+                    survives.then(|| {
+                        next += 1;
+                        next - 1
+                    })
+                })
+                .collect();
+            self.selection.remap(lane, &indices);
+            if let Some(Source(l, i)) = self.focus
+                && l == lane
+            {
+                self.focus = indices[i].map(|index| Source(l, index));
+            }
+        }
+        self.path = path;
     }
 
     pub fn ungroup(&mut self) -> Result<(), Error> {
