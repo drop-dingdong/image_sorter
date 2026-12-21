@@ -125,8 +125,8 @@ impl super::Project {
     pub fn sort_pending(&mut self, dir: &Path, order: ImportSettings) {
         use super::Item;
         // extract_if 保留两类项目各自的相对位置，不递归排序暂存组。
-        let mut files: Vec<_> = self
-            .pending
+        let pending = std::sync::Arc::make_mut(&mut self.pending);
+        let mut files: Vec<_> = pending
             .extract_if(.., |i| matches!(i, Item::Image { .. }))
             .map(|item| match item {
                 Item::Image { file } => file,
@@ -134,7 +134,6 @@ impl super::Project {
             })
             .collect();
         order.sort(dir, &mut files);
-        self.pending
-            .extend(files.into_iter().map(|file| Item::Image { file }));
+        pending.extend(files.into_iter().map(|file| Item::Image { file }));
     }
 }

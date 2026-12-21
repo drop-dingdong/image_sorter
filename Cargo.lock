@@ -1801,6 +1801,7 @@ dependencies = [
  "egui_extras",
  "epaint",
  "image 0.25.10",
+ "indexmap",
  "jpeg-decoder",
  "log",
  "md5",

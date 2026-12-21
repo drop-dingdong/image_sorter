@@ -297,8 +297,10 @@ fn output_record(project: &Project, pattern: &str, entries: &[Entry], layout: La
             }
         }
     }
+    let mut ordered = project.ordered().to_vec();
+    rename(&mut ordered, &mut entries.iter());
     let mut record = Project {
-        ordered: project.ordered().to_vec(),
+        ordered: ordered.into(),
         export_pattern: Some(pattern.to_owned()),
         ..Project::default()
     };
@@ -313,7 +315,6 @@ fn output_record(project: &Project, pattern: &str, entries: &[Entry], layout: La
             ..Default::default()
         });
     }
-    rename(&mut record.ordered, &mut entries.iter());
     record.version =
         record.record_version(entries.iter().any(|e| super::scan::extended(&e.output)));
     record

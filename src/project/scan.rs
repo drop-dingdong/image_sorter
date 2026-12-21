@@ -4,6 +4,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{fs, io, path::Path};
 
@@ -152,33 +153,35 @@ impl ScanPlan {
         }
     }
 
+    pub(super) fn positions(&self, prefix: usize, len: usize) -> Insertions {
+        let group_at = if self.prepend { 0 } else { prefix };
+        let single_at = if self.prepend { prefix } else { len } + self.groups.len();
+        [
+            (group_at, self.groups.len()),
+            (single_at, self.singles.len()),
+        ]
+    }
+
     pub fn apply(&self, project: &mut Project) -> Insertions {
         let prefix = project
             .pending
             .iter()
             .take_while(|i| matches!(i, Item::Group(_)))
             .count();
-        let group_at = if self.prepend { 0 } else { prefix };
-        let single_at = if self.prepend {
-            prefix
-        } else {
-            project.pending.len()
-        } + self.groups.len();
-        project
-            .pending
-            .splice(group_at..group_at, self.groups.iter().cloned());
-        project
-            .pending
-            .splice(single_at..single_at, self.singles.iter().cloned());
-        project.excluded.extend_from_slice(&self.excluded);
+        let positions = self.positions(prefix, project.pending.len());
+        for ((at, count), items) in positions.into_iter().zip([&self.groups, &self.singles]) {
+            if count > 0 {
+                Arc::make_mut(&mut project.pending).splice(at..at, items.iter().cloned());
+            }
+        }
+        if !self.excluded.is_empty() {
+            Arc::make_mut(&mut project.excluded).extend_from_slice(&self.excluded);
+        }
         if self.options.depth > 0 || project.recursion.is_some() {
             project.recursion = Some(self.options);
         }
         project.version = project.record_version(self.extended || project.version == 4);
-        [
-            (group_at, self.groups.len()),
-            (single_at, self.singles.len()),
-        ]
+        positions
     }
 }
 
@@ -316,15 +319,16 @@ impl Scan<'_> {
                 .map_err(Error::from)
                 .and_then(|data| data.map(|d| Project::from_json(&d)).transpose())
             {
-                Ok(Some(mut child)) => {
+                Ok(Some(child)) => {
                     self.plan.inherited += 1;
-                    child.ordered.extend(child.pending);
+                    let mut ordered = Arc::unwrap_or_clone(child.ordered);
+                    ordered.extend(Arc::unwrap_or_clone(child.pending));
                     let mut flat = 0;
-                    seeded = self.inherit(child.ordered, prefix, depth, &mut flat)?;
+                    seeded = self.inherit(ordered, prefix, depth, &mut flat)?;
                     if flat > 0 {
                         self.plan.notices.push(format!("{prefix} · Groups beyond level {MAX_GROUP_DEPTH} to flatten in order: {flat}"));
                     }
-                    for file in child.excluded {
+                    for file in Arc::unwrap_or_clone(child.excluded) {
                         if let Some(file) = self.take_file(prefix, &file) {
                             self.plan.excluded.push(file);
                         }

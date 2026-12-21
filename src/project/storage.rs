@@ -168,6 +168,7 @@ impl Project {
 pub(super) mod pending {
     use crate::project::Item;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::sync::Arc;
 
     pub fn serialize<S: Serializer>(items: &[Item], serializer: S) -> Result<S::Ok, S::Error> {
         if items.iter().any(|i| matches!(i, Item::Group(_))) {
@@ -180,7 +181,9 @@ pub(super) mod pending {
         }
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Item>, D::Error> {
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Arc<Vec<Item>>, D::Error> {
         #[derive(Deserialize)]
         #[serde(untagged)]
         enum Stored {
@@ -190,6 +193,7 @@ pub(super) mod pending {
         Ok(match Stored::deserialize(deserializer)? {
             Stored::Files(files) => files.into_iter().map(|file| Item::Image { file }).collect(),
             Stored::Items(items) => items,
-        })
+        }
+        .into())
     }
 }

@@ -1,4 +1,5 @@
 use super::selection::Selection;
+use crate::project::history::{Order, Paths};
 use crate::project::{
     Error, Group, ImportSettings, Insertions, Item, Panel, Project, ScanOptions, ScanPlan,
     ScanProgress, storage,
@@ -7,9 +8,9 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-// 一步只保存一份工程数据。撤销/重做时交换数据，导航端点不随之后的浏览变化。
+// 每步保存一份紧凑排列，导航端点不随之后的浏览变化。
 struct Snapshot {
-    project: Project,
+    order: Order,
     before: Location,
     after: Location,
 }
@@ -94,6 +95,7 @@ pub struct Board {
     pub focus: Option<Source>,
     pub selection: Selection,
     pub reveal: bool,
+    paths: Paths,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
     saved: Option<Vec<u8>>,
@@ -158,6 +160,7 @@ impl Board {
             new_files: changes.added.into_iter().collect(),
             focus: first.filter(|_| reveal),
             reveal,
+            paths: Paths::default(),
             undo: VecDeque::new(),
             redo: vec![],
             saved,
@@ -189,20 +192,8 @@ impl Board {
                 self.selection.insert_pending(at, count);
             }
         }
-        // 每个历史状态中的前导暂存组数量可能不同，插入位置必须分别计算。
-        let mut after = positions;
-        for snapshot in self.undo.iter_mut().rev() {
-            let before = plan.apply(&mut snapshot.project);
-            snapshot.before.insert_pending(before);
-            snapshot.after.insert_pending(after);
-            after = before;
-        }
-        let mut before = positions;
-        for snapshot in self.redo.iter_mut().rev() {
-            let after = plan.apply(&mut snapshot.project);
-            snapshot.before.insert_pending(before);
-            snapshot.after.insert_pending(after);
-            before = after;
+        if !plan.changes.added.is_empty() && (!self.undo.is_empty() || !self.redo.is_empty()) {
+            self.extend_history(&plan, positions);
         }
         if let Some((i, _)) = positions.into_iter().find(|&(_, n)| n > 0) {
             self.focus = Some(Source(Lane::Pending, i));
@@ -213,6 +204,25 @@ impl Board {
         self.notices = plan.notices;
         if !self.new_files.is_empty() {
             self.changed();
+        }
+    }
+
+    fn extend_history(&mut self, plan: &ScanPlan, positions: Insertions) {
+        // 新路径只登记一次，每个历史状态的插入位置仍取决于各自的前导暂存组。
+        let mut added = self.paths.additions(plan);
+        let mut after = positions;
+        for snapshot in self.undo.iter_mut().rev() {
+            let before = snapshot.order.apply(plan, &mut added);
+            snapshot.before.insert_pending(before);
+            snapshot.after.insert_pending(after);
+            after = before;
+        }
+        let mut before = positions;
+        for snapshot in self.redo.iter_mut().rev() {
+            let after = snapshot.order.apply(plan, &mut added);
+            snapshot.before.insert_pending(before);
+            snapshot.after.insert_pending(after);
+            before = after;
         }
     }
 
@@ -234,9 +244,7 @@ impl Board {
     }
 
     fn matches_saved_order(&self, project: &Project) -> bool {
-        project.ordered() == self.baseline.ordered()
-            && project.pending() == self.baseline.pending()
-            && project.excluded() == self.baseline.excluded()
+        project.same_order(&self.baseline)
     }
 
     pub(super) fn pattern(&self) -> &str {
@@ -287,12 +295,12 @@ impl Board {
 
     // 仅在打开确认框时检查历史。导出规则独立于排序撤销，不能直接比较整个工程。
     pub(super) fn unsaved(&self) -> Unsaved {
-        let matches = |p| self.matches_saved_order(p);
-        let order = if matches(&self.project) {
+        let matches = |s: &Snapshot| s.order.matches(&self.baseline, &self.paths);
+        let order = if self.matches_saved_order(&self.project) {
             OrderChange::Unchanged
         } else {
-            let undo = self.undo.iter().rev().position(|s| matches(&s.project));
-            let redo = self.redo.iter().rev().position(|s| matches(&s.project));
+            let undo = self.undo.iter().rev().position(matches);
+            let redo = self.redo.iter().rev().position(matches);
             match (undo, redo) {
                 (Some(u), Some(r)) if r < u => OrderChange::Redo(r + 1),
                 (Some(u), _) => OrderChange::Undo(u + 1),
@@ -326,8 +334,13 @@ impl Board {
             if self.undo.len() >= 40 {
                 self.undo.pop_front();
             }
+            let order = Order::capture(
+                &project,
+                &mut self.paths,
+                self.undo.back().map(|s| &s.order),
+            );
             self.undo.push_back(Snapshot {
-                project,
+                order,
                 before,
                 after: self.location(),
             });
@@ -358,8 +371,7 @@ impl Board {
         self.focus = location.focus;
         self.selection.clone_from(&location.selection);
         self.reveal = self.focus.is_some();
-        target.project.export_pattern = self.project.export_pattern.clone();
-        std::mem::swap(&mut self.project, &mut target.project);
+        target.order.swap(&mut self.project, &mut self.paths);
         if redo {
             self.undo.push_back(target);
         } else {
@@ -1326,4 +1338,38 @@ mod recursive_history {
         b.save().unwrap();
         assert_eq!(Project::open(dir.path()).unwrap().0.scan_options(), opts);
     }
+}
+
+#[test]
+#[ignore = "10,000 recorded paths, 40 edits, 40 undos and 40 redos in an isolated test process"]
+fn measure_large_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = (0..10_000)
+        .map(|i| format!("test_album_2026_sample_image_{i:05}.jpg"))
+        .collect();
+    let record = serde_json::json!({"version":1,"ordered":[],"pending":files,"excluded":[]});
+    std::fs::write(dir.path().join(crate::project::RECORD), record.to_string()).unwrap();
+    drop(record);
+    let mut board = Board::open(dir.path().into(), Default::default()).unwrap();
+    let started = Instant::now();
+    for i in 0..40 {
+        board
+            .place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, i))
+            .unwrap();
+    }
+    eprintln!("40 edits: {:?}", started.elapsed());
+    assert_eq!(board.undo.len(), 40);
+    assert_eq!(board.unsaved().order, OrderChange::Undo(40));
+    let started = Instant::now();
+    for _ in 0..40 {
+        board.step(false);
+    }
+    assert_eq!(board.project, board.baseline);
+    assert!(!board.order_dirty);
+    for _ in 0..40 {
+        board.step(true);
+    }
+    assert_eq!(board.project.ordered().len(), 40);
+    assert_eq!(board.project.pending().len(), 9960);
+    eprintln!("40 undos + 40 redos: {:?}", started.elapsed());
 }

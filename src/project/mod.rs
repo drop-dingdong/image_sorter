@@ -15,6 +15,7 @@
 //! # Ok::<(), image_sorter::project::Error>(())
 //! ```
 pub mod export;
+pub(crate) mod history;
 mod scan;
 mod sort;
 pub use sort::{ImportSettings, SortBy};
@@ -24,6 +25,7 @@ pub(crate) use scan::{Insertions, ScanPlan, ScanProgress, regular_source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::Arc;
 pub use storage::RECORD;
 pub(crate) const MAX_VERSION: u64 = 4;
 pub const MAX_GROUP_DEPTH: usize = 32;
@@ -66,10 +68,11 @@ pub struct Group {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     version: u32,
-    ordered: Vec<Item>,
+    // 工程基线、扫描任务和事务副本共享面板，只有被写入的列表才分离。
+    ordered: Arc<Vec<Item>>,
     #[serde(with = "storage::pending")]
-    pending: Vec<Item>,
-    excluded: Vec<String>,
+    pending: Arc<Vec<Item>>,
+    excluded: Arc<Vec<String>>,
     #[serde(default, skip_serializing_if = "ImportSettings::is_default")]
     pub import_settings: ImportSettings,
     pub export_pattern: Option<String>,
@@ -81,9 +84,9 @@ impl Default for Project {
     fn default() -> Self {
         Self {
             version: 1,
-            ordered: vec![],
-            pending: vec![],
-            excluded: vec![],
+            ordered: Arc::default(),
+            pending: Arc::default(),
+            excluded: Arc::default(),
             import_settings: ImportSettings::default(),
             export_pattern: None,
             recursion: None,
@@ -130,6 +133,12 @@ impl Project {
         &self.excluded
     }
 
+    pub(crate) fn same_order(&self, other: &Self) -> bool {
+        self.ordered == other.ordered
+            && self.pending == other.pending
+            && self.excluded == other.excluded
+    }
+
     // 旧程序遇到版本 4 会提示升级，避免把新格式当作记录损坏并建议恢复旧备份。
     fn record_version(&self, extended: bool) -> u32 {
         if extended {
@@ -143,44 +152,51 @@ impl Project {
         }
     }
 
-    fn files(&self) -> Result<BTreeSet<&str>> {
-        fn collect<'a>(items: &'a [Item], depth: usize, files: &mut Vec<&'a str>) -> Result<()> {
-            for item in items {
-                match item {
-                    Item::Image { file } => files.push(file),
-                    Item::Group(group) => {
-                        if depth >= MAX_GROUP_DEPTH
-                            || group.name.trim().is_empty()
-                            || group.children.is_empty()
-                        {
-                            return Err(Error::Group);
-                        }
-                        collect(&group.children, depth + 1, files)?;
+    fn visit<'a>(
+        items: &'a [Item],
+        depth: usize,
+        file: &mut impl FnMut(&'a str) -> Result<()>,
+    ) -> Result<()> {
+        for item in items {
+            match item {
+                Item::Image { file: name } => file(name)?,
+                Item::Group(group) => {
+                    if depth >= MAX_GROUP_DEPTH
+                        || group.name.trim().is_empty()
+                        || group.children.is_empty()
+                    {
+                        return Err(Error::Group);
                     }
+                    Self::visit(&group.children, depth + 1, file)?;
                 }
             }
-            Ok(())
         }
+        Ok(())
+    }
+
+    fn files(&self) -> Result<BTreeSet<&str>> {
         if self.version != self.record_version(self.version == 4) {
             return Err(Error::Version(self.version.into()));
         }
         self.scan_options().validate()?;
-        let mut files = vec![];
-        collect(&self.ordered, 0, &mut files)?;
-        collect(&self.pending, 0, &mut files)?;
         let mut unique = BTreeSet::new();
         let mut extended = false;
-        for file in files
-            .into_iter()
-            .chain(self.excluded.iter().map(String::as_str))
-        {
-            if (self.recursion.is_none() && file.contains('/')) || !scan::valid_image_path(file) {
+        let mut check = |file| {
+            if (self.recursion.is_none() && str::contains(file, '/'))
+                || !scan::valid_image_path(file)
+            {
                 return Err(Error::File(file.into()));
             }
             extended |= scan::extended(file);
             if !unique.insert(file) {
                 return Err(Error::Duplicate(file.into()));
             }
+            Ok(())
+        };
+        Self::visit(&self.ordered, 0, &mut check)?;
+        Self::visit(&self.pending, 0, &mut check)?;
+        for file in self.excluded() {
+            check(file)?;
         }
         if extended != (self.version == 4) {
             return Err(Error::Version(self.version.into()));
@@ -192,9 +208,16 @@ impl Project {
     fn edit(&mut self, change: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let mut next = self.clone();
         change(&mut next)?;
-        prune(&mut next.ordered);
+        // 私有编辑只重排已有图片，不改变路径集合。仅检查有变化的树，
+        // 避免每次拖拽都重建全工程路径集合。读写、扫描和导出仍做完整校验。
+        if !Arc::ptr_eq(&next.ordered, &self.ordered) {
+            prune(Arc::make_mut(&mut next.ordered));
+            Self::visit(&next.ordered, 0, &mut |_| Ok(()))?;
+        }
+        if !Arc::ptr_eq(&next.pending, &self.pending) {
+            Self::visit(&next.pending, 0, &mut |_| Ok(()))?;
+        }
         next.version = next.record_version(self.version == 4);
-        next.files()?;
         *self = next;
         Ok(())
     }
@@ -219,9 +242,11 @@ impl Project {
                 .collect())
         }
         let files = match from {
-            Panel::Ordered(path) => return extract(children(&mut self.ordered, path)?, indices),
-            Panel::Pending => return extract(&mut self.pending, indices),
-            Panel::Excluded => &mut self.excluded,
+            Panel::Ordered(path) => {
+                return extract(children(Arc::make_mut(&mut self.ordered), path)?, indices);
+            }
+            Panel::Pending => return extract(Arc::make_mut(&mut self.pending), indices),
+            Panel::Excluded => Arc::make_mut(&mut self.excluded),
         };
         Ok(extract(files, indices)?
             .into_iter()
@@ -257,9 +282,9 @@ impl Project {
                             Err(before) => *branch -= before,
                         }
                     }
-                    children(&mut p.ordered, &path)?
+                    children(Arc::make_mut(&mut p.ordered), &path)?
                 }
-                Panel::Pending => &mut p.pending,
+                Panel::Pending => Arc::make_mut(&mut p.pending),
                 Panel::Excluded => {
                     if at > p.excluded.len() {
                         return Err(Error::Position);
@@ -271,7 +296,7 @@ impl Project {
                             Item::Group(_) => Err(Error::Position),
                         })
                         .collect::<Result<Vec<_>>>()?;
-                    p.excluded.splice(at..at, files);
+                    Arc::make_mut(&mut p.excluded).splice(at..at, files);
                     return Ok(());
                 }
             };
@@ -287,7 +312,7 @@ impl Project {
     pub fn group_items(&mut self, parent: &[usize], indices: &[usize], name: String) -> Result<()> {
         self.edit(|p| {
             let items = p.take_items(Panel::Ordered(parent), indices)?;
-            children(&mut p.ordered, parent)?.insert(
+            children(Arc::make_mut(&mut p.ordered), parent)?.insert(
                 indices[0],
                 Item::Group(Group {
                     name,
@@ -312,7 +337,7 @@ impl Project {
                 return Err(Error::Position);
             }
             let mut moved = p.take_items(from, indices)?;
-            let target = children(&mut p.ordered, parent)?;
+            let target = children(Arc::make_mut(&mut p.ordered), parent)?;
             if !matches!(target.get(at), Some(Item::Image { .. })) {
                 return Err(Error::Position);
             }
@@ -331,7 +356,7 @@ impl Project {
     /// 将同一层中连续的项目按原顺序组成一个组。
     pub fn group(&mut self, parent: &[usize], range: Range<usize>, name: String) -> Result<()> {
         self.edit(|p| {
-            let items = children(&mut p.ordered, parent)?;
+            let items = children(Arc::make_mut(&mut p.ordered), parent)?;
             if range.is_empty() || range.end > items.len() {
                 return Err(Error::Position);
             }
@@ -343,12 +368,12 @@ impl Project {
     }
 
     pub fn ungroup(&mut self, parent: &[usize], index: usize) -> Result<()> {
-        self.edit(|p| Self::expand_group(children(&mut p.ordered, parent)?, index))
+        self.edit(|p| Self::expand_group(children(Arc::make_mut(&mut p.ordered), parent)?, index))
     }
 
     /// 在原位解开暂存组的一层，保留其子组。
     pub fn ungroup_pending(&mut self, index: usize) -> Result<()> {
-        self.edit(|p| Self::expand_group(&mut p.pending, index))
+        self.edit(|p| Self::expand_group(Arc::make_mut(&mut p.pending), index))
     }
 
     fn expand_group(items: &mut Vec<Item>, index: usize) -> Result<()> {
@@ -365,7 +390,9 @@ impl Project {
     pub fn rename_group(&mut self, path: &[usize], name: String) -> Result<()> {
         let (&index, parent) = path.split_last().ok_or(Error::Position)?;
         self.edit(|p| {
-            let Some(Item::Group(group)) = children(&mut p.ordered, parent)?.get_mut(index) else {
+            let Some(Item::Group(group)) =
+                children(Arc::make_mut(&mut p.ordered), parent)?.get_mut(index)
+            else {
                 return Err(Error::Position);
             };
             group.name = name;
