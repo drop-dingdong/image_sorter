@@ -13,12 +13,30 @@ struct PageGroup {
 }
 
 struct Page {
-    file: String,
     group: Arc<PageGroup>,
     index: usize,
 }
 
 impl Page {
+    // 预览期间工作区不可编辑，只为实际显示和预读的页面解析文件名。
+    fn file<'a>(&self, board: &'a Board, lane: Lane) -> &'a str {
+        let mut items = match lane {
+            Lane::Excluded => return &board.project.excluded()[self.index],
+            Lane::Pending => board.project.pending(),
+            Lane::Ordered => board.current(),
+        };
+        for &i in &self.group.path {
+            let Item::Group(g) = &items[i] else {
+                unreachable!("invalid preview group")
+            };
+            items = &g.children;
+        }
+        let Item::Image { file } = &items[self.index] else {
+            unreachable!("invalid preview page")
+        };
+        file
+    }
+
     fn owner(&self) -> usize {
         self.group.path.first().copied().unwrap_or(self.index)
     }
@@ -32,8 +50,7 @@ fn flatten(
 ) {
     for index in indices {
         match &items[index] {
-            Item::Image { file } => pages.push(Page {
-                file: file.clone(),
+            Item::Image { .. } => pages.push(Page {
                 group: Arc::clone(parent),
                 index,
             }),
@@ -102,6 +119,7 @@ pub struct Viewer {
     lane: Lane,
     selection_only: bool,
     at: usize,
+    backwards: bool,
     zoom: f32,
     offset: Vec2,
 }
@@ -143,11 +161,10 @@ impl Viewer {
         } else {
             // Pending 暂存组只显示封面。保留原始下标，以便退出时定位到正确卡片。
             pages.extend(indices.filter_map(|index| {
-                let super::Tile::File(file) = b.tile(Source(lane, index)) else {
+                let super::Tile::File(_) = b.tile(Source(lane, index)) else {
                     return None;
                 };
                 Some(Page {
-                    file: file.to_owned(),
                     group: Arc::clone(&root),
                     index,
                 })
@@ -159,6 +176,7 @@ impl Viewer {
             lane,
             selection_only,
             at: 0,
+            backwards: false,
             zoom: 1.,
             offset: Vec2::ZERO,
         }
@@ -182,6 +200,19 @@ impl Viewer {
         };
         b.focus = Some(Source(self.lane, index));
         b.reveal = true;
+    }
+
+    fn neighbors<'a>(&self, b: &'a Board) -> [Option<&'a str>; 2] {
+        let mut adjacent = [self.at.checked_add(1), self.at.checked_sub(1)];
+        if self.backwards {
+            adjacent.reverse();
+        }
+        adjacent.map(|index| {
+            self.pages
+                .get(index?)
+                .map(|p| p.file(b, self.lane))
+                .filter(|f| !b.missing.contains(*f))
+        })
     }
 
     pub fn show(&mut self, ui: &mut Ui, b: &Board, cache: &mut Cache) -> Option<Exit> {
@@ -250,20 +281,13 @@ impl Viewer {
         let frame = area.shrink2(vec2(38., 50.));
         let response = ui.interact(frame, ui.id().with("picture"), Sense::click_and_drag());
         let mut shown = Rect::NOTHING;
-        let mut info = page.file.clone();
-        let neighbors = [self.at.checked_add(1), self.at.checked_sub(1)].map(|index| {
-            self.pages
-                .get(index?)
-                .map(|p| p.file.as_str())
-                .filter(|f| !b.missing.contains(*f))
-        });
-        let result = cache.viewer(
-            ui.ctx(),
-            &b.dir,
-            &page.file,
-            b.missing.contains(&page.file),
-            neighbors,
-        );
+        let file = page.file(b, self.lane);
+        let mut info = file.to_owned();
+        if self.at != old {
+            self.backwards = self.at < old;
+        }
+        let neighbors = self.neighbors(b);
+        let result = cache.viewer(ui.ctx(), &b.dir, file, b.missing.contains(file), neighbors);
         if let State::Ready(pic) | State::Loading(Some(pic)) = result {
             // 始终使用原始宽高比，缩略图换成大图时避免舍入导致的位置跳动。
             let size = vec2(pic.original[0] as f32, pic.original[1] as f32);
@@ -348,6 +372,26 @@ mod tests {
     use crate::editor::{Target, Tile};
     use crate::project::Panel::*;
     #[test]
+    fn prefetch_respects_direction_selection_missing_and_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            std::fs::write(dir.path().join(name), []).unwrap();
+        }
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        b.selection.replace(Lane::Pending, [0, 2, 3]);
+        let mut v = Viewer::selected(&b).unwrap();
+        assert_eq!(v.neighbors(&b), [Some("c.jpg"), None]);
+        v.at = 1;
+        assert_eq!(v.neighbors(&b), [Some("d.jpg"), Some("a.jpg")]);
+        v.backwards = true;
+        assert_eq!(v.neighbors(&b), [Some("a.jpg"), Some("d.jpg")]);
+        b.missing.insert("a.jpg".into());
+        assert_eq!(v.neighbors(&b), [None, Some("d.jpg")]);
+        v.at = 2;
+        assert_eq!(v.neighbors(&b), [Some("c.jpg"), None]);
+    }
+
+    #[test]
     fn selection_preview_expands_only_selected_groups_and_keeps_real_locations() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"] {
@@ -370,7 +414,10 @@ mod tests {
         let mut v = Viewer::selected(&b).unwrap();
         assert!(v.selection_only && v.at == 0);
         assert_eq!(
-            v.pages.iter().map(|p| p.file.as_str()).collect::<Vec<_>>(),
+            v.pages
+                .iter()
+                .map(|p| p.file(&b, v.lane))
+                .collect::<Vec<_>>(),
             ["b.jpg", "c.jpg", "d.jpg", "f.jpg"]
         );
         assert!(Arc::ptr_eq(&v.pages[1].group, &v.pages[2].group));
@@ -383,7 +430,7 @@ mod tests {
         let all = Viewer::new(&b, Source(lane, 2));
         assert!(!all.selection_only);
         assert_eq!(all.pages.len(), 6);
-        assert_eq!(all.pages[all.at].file, "e.jpg");
+        assert_eq!(all.pages[all.at].file(&b, all.lane), "e.jpg");
         v.finish(&mut b, Exit::Locate);
         assert_eq!(b.path, [0, 1, 1]);
         assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("d.jpg")));
@@ -407,7 +454,7 @@ mod tests {
             b.selection.replace(lane, [1, 3]);
             let mut v = Viewer::selected(&b).unwrap();
             assert_eq!(v.pages.len(), 2);
-            assert_eq!(v.pages[0].file, "b.jpg");
+            assert_eq!(v.pages[0].file(&b, v.lane), "b.jpg");
             v.at = 1;
             v.finish(&mut b, Exit::Return);
             assert!(b.focus == Some(Source(lane, 3)));
@@ -442,7 +489,7 @@ mod tests {
         b.selection.replace(Lane::Pending, [1, 2]);
         let v = Viewer::selected(&b).unwrap();
         assert_eq!(v.pages.len(), 1);
-        assert_eq!(v.pages[0].file, "d.jpg");
+        assert_eq!(v.pages[0].file(&b, v.lane), "d.jpg");
         v.finish(&mut b, Exit::Return);
         assert!(b.focus == Some(Source(Lane::Pending, 2)));
         assert_eq!(b.selection.len(), 2);
@@ -459,7 +506,7 @@ mod tests {
         b.selection.replace(Lane::Pending, [123, 9999]);
         let sparse = Viewer::selected(&b).unwrap();
         assert_eq!(sparse.pages.len(), 2);
-        assert_eq!(sparse.pages[1].file, "9999.jpg");
+        assert_eq!(sparse.pages[1].file(&b, sparse.lane), "9999.jpg");
         b.selection.replace(Lane::Pending, 0..10_000);
         let all = Viewer::selected(&b).unwrap();
         assert_eq!(all.pages.len(), 10_000);
@@ -538,7 +585,7 @@ mod tests {
             viewer
                 .pages
                 .iter()
-                .map(|p| p.file.as_str())
+                .map(|p| p.file(&b, viewer.lane))
                 .collect::<Vec<_>>(),
             ["a.jpg", "b.jpg", "c.jpg"]
         );

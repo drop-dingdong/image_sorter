@@ -13,6 +13,7 @@ pub struct Preferences {
     pub names: bool,
     pub numbers: bool,
     pub extensions: bool,
+    pub hover_preview: bool,
     pub autosave: bool,
     pub split: f32,
     pub pending: f32,
@@ -26,6 +27,7 @@ impl Default for Preferences {
             names: true,
             numbers: true,
             extensions: true,
+            hover_preview: true,
             autosave: false,
             split: 0.68,
             pending: 0.72,
@@ -68,6 +70,7 @@ impl Preferences {
             ui.checkbox(&mut self.names, "File names");
             ui.checkbox(&mut self.extensions, "Extensions");
             ui.checkbox(&mut self.numbers, "Order badges");
+            ui.checkbox(&mut self.hover_preview, "Hover preview");
             ui.checkbox(&mut self.collapsed, "Collapse Excluded");
             ui.separator();
             ui.checkbox(&mut self.autosave, "Auto-save after 3s");
@@ -133,4 +136,17 @@ pub fn pending_menu(ui: &mut Ui) -> Option<ImportSettings> {
         "Move all Pending groups to the front in their current order. Sort only individual images.",
     );
     selected
+}
+
+#[test]
+fn old_preferences_enable_hover_and_a_disabled_preview_round_trips() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"names":false}"#).unwrap();
+    assert!(prefs.hover_preview && !prefs.names);
+    prefs.hover_preview = false;
+    let data = serde_json::to_vec(&prefs).unwrap();
+    assert!(
+        !serde_json::from_slice::<Preferences>(&data)
+            .unwrap()
+            .hover_preview
+    );
 }

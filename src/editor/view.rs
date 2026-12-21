@@ -108,6 +108,28 @@ fn picture(ui: &Ui, b: &Board, cache: &mut Cache, file: &str, rect: Rect) -> Opt
     None
 }
 
+fn hover_size(ui: &Ui) -> egui::Vec2 {
+    (ui.ctx().input(|i| i.content_rect().size()) * 0.45).min(vec2(256., 224.))
+}
+
+fn hover_image(ui: &mut Ui, cache: &Cache, file: &str, cell: Option<Rect>) {
+    if let Some(pic) = cache.hover(file) {
+        let original = vec2(pic.original[0] as f32, pic.original[1] as f32);
+        let bounds = cell.map_or_else(|| hover_size(ui), |r| r.size());
+        let size = original * (bounds / original).min_elem();
+        let rect = cell.map_or_else(
+            || ui.allocate_space(size).1,
+            |r| Rect::from_center_size(r.center(), size),
+        );
+        ui.painter().image(
+            pic.texture.id(),
+            rect,
+            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+            Color32::WHITE,
+        );
+    }
+}
+
 // 只找前三个叶节点，嵌套组不需要扫描整棵树或加载大图。
 fn cover_files<'a>(items: &'a [Item], files: &mut Vec<&'a str>) {
     for item in items {
@@ -128,10 +150,10 @@ fn first_file(items: &[Item]) -> Option<&str> {
     }
 }
 
-fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect) {
+fn group_cover(ui: &mut Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect, hover: bool) {
     let mut files = Vec::with_capacity(3);
     cover_files(&group.children, &mut files);
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     painter.rect_filled(rect, 5., Color32::from_rgb(255, 224, 147));
     let ink = Color32::from_rgb(119, 77, 12);
     let count = group.children.len().to_string();
@@ -172,7 +194,11 @@ fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect)
             cell.min.y = mid.y + 1.;
         }
         painter.rect_filled(cell, 2., Color32::from_gray(250));
-        picture(ui, b, cache, file, cell);
+        if hover && !b.missing.contains(*file) {
+            hover_image(ui, cache, file, Some(cell));
+        } else {
+            picture(ui, b, cache, file, cell);
+        }
     }
 }
 
@@ -479,6 +505,10 @@ fn panel(
                             }
                         });
                     }
+                    let can_hover = drag.is_none()
+                        && response.hovered()
+                        && ui.is_enabled()
+                        && !ui.input(|i| i.pointer.any_down());
                     match b.tile(source) {
                         Tile::File(file) => {
                             if !prefs.names {
@@ -497,14 +527,21 @@ fn panel(
                             if lane == Lane::Pending && b.new_files.contains(file) {
                                 badge(ui, image, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            if let Some(reason) = detail {
-                                response.on_hover_text(format!("{file}\n{reason}"));
-                            } else {
-                                response.on_hover_text(file);
+                            if can_hover {
+                                response.on_hover_ui(|ui| {
+                                    ui.set_max_width(ui.spacing().tooltip_width);
+                                    if prefs.hover_preview && !b.missing.contains(file) {
+                                        hover_image(ui, cache, file, None);
+                                    }
+                                    ui.label(file);
+                                    if let Some(reason) = detail {
+                                        ui.small(reason);
+                                    }
+                                });
                             }
                         }
                         Tile::Folder(g) => {
-                            group_cover(ui, b, cache, g, image);
+                            group_cover(ui, b, cache, g, image, false);
                             caption_text(ui, caption, &g.name);
                             if staged
                                 && !b.new_files.is_empty()
@@ -515,6 +552,7 @@ fn panel(
                             }
                             let description =
                                 format!("{}\nItems at this level · {}", g.name, g.children.len());
+                            let mut split = false;
                             let hint = if staged {
                                 let button =
                                     Rect::from_min_size(image.min + vec2(2., 1.), vec2(39., 19.));
@@ -523,13 +561,26 @@ fn panel(
                                     .on_hover_text("Ungroup here. Nested groups stay intact.")
                                     .clicked()
                                 {
-                                    card_click(ui, b, source, actions, true);
+                                    split = true;
                                 }
                                 "Drag to Ordered to edit or preview. Split to ungroup here."
                             } else {
                                 "Click to open the group."
                             };
-                            response.on_hover_text(format!("{description}\n{hint}"));
+                            if can_hover {
+                                response.on_hover_ui(|ui| {
+                                    ui.set_max_width(ui.spacing().tooltip_width);
+                                    if prefs.hover_preview {
+                                        let rect = ui.allocate_space(hover_size(ui)).1;
+                                        group_cover(ui, b, cache, g, rect, true);
+                                    }
+                                    ui.label(description);
+                                    ui.small(hint);
+                                });
+                            }
+                            if split {
+                                card_click(ui, b, source, actions, true);
+                            }
                         }
                     }
                     // Split 的 ui.place 消耗一个自动 ID。给普通卡片也保留该位置，
@@ -893,7 +944,7 @@ pub(super) fn workspace(
                     Tile::File(file) => {
                         picture(ui, b, cache, file, thumb.shrink(2.));
                     }
-                    Tile::Folder(g) => group_cover(ui, b, cache, g, thumb),
+                    Tile::Folder(g) => group_cover(ui, b, cache, g, thumb, false),
                 }
             }
         }
@@ -1159,4 +1210,105 @@ fn navigating_and_splitting_groups_keeps_widget_ids_stable() {
         enter.is_empty() && leave.is_empty() && split.is_empty(),
         "enter {enter:?}, leave {leave:?}, split {split:?}"
     );
+}
+
+#[test]
+fn hovering_cards_and_groups_reuses_texture_without_selecting() {
+    use egui::{Context, Event, RawInput, Shape};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let file = "wide.png";
+    image::RgbImage::new(480, 240)
+        .save(dir.path().join(file))
+        .unwrap();
+    let mut board = Board::open(dir.path().into(), Default::default()).unwrap();
+    board.save().unwrap();
+    let ctx = Context::default();
+    let mut cache = Cache::default();
+    cache.thumbnail(&ctx, dir.path(), file);
+    let start = Instant::now();
+    while cache.hover(file).is_none() {
+        cache.receive(&ctx);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let id = cache.hover(file).unwrap().texture.id();
+    let screen = Rect::from_min_size(pos2(0., 0.), vec2(900., 720.));
+    let mut time = 0.;
+    let mut render = |board: &mut Board, enabled: bool, pos| {
+        let mut prefs = Preferences {
+            hover_preview: enabled,
+            ..Default::default()
+        };
+        let mut output = None;
+        for i in 0..5 {
+            time += 0.5;
+            output = Some(ctx.run_ui(
+                RawInput {
+                    time: Some(time),
+                    screen_rect: Some(screen),
+                    events: if i == 0 {
+                        vec![Event::PointerMoved(pos)]
+                    } else {
+                        vec![]
+                    },
+                    ..Default::default()
+                },
+                |ui| {
+                    panel(
+                        ui,
+                        board,
+                        Lane::Pending,
+                        screen,
+                        &mut Actions::default(),
+                        None,
+                        &mut prefs,
+                        &mut cache,
+                    );
+                },
+            ));
+        }
+        let mut sizes = Vec::new();
+        for shape in output.unwrap().shapes {
+            if let Shape::Mesh(mesh) = shape.shape
+                && mesh.texture_id == id
+            {
+                sizes.push(mesh.calc_bounds().size());
+            }
+        }
+        sizes
+    };
+    let card = pos2(60., 100.);
+    let sizes = render(&mut board, true, card);
+    assert_eq!(sizes.len(), 2, "{sizes:?}");
+    assert!(sizes[1].x > sizes[0].x * 2.);
+    assert_eq!(sizes[1].x, sizes[1].y * 2.);
+    assert_eq!(render(&mut board, false, card).len(), 1);
+    assert_eq!(render(&mut board, true, pos2(600., 450.)).len(), 1);
+    assert!(
+        board.selection.len() == 0
+            && board.focus.is_none()
+            && !board.can_step(false)
+            && !board.has_changes()
+    );
+    board
+        .project
+        .move_item(
+            crate::project::Panel::Pending,
+            0,
+            crate::project::Panel::Ordered(&[]),
+            0,
+        )
+        .unwrap();
+    board.project.group(&[], 0..1, "g".into()).unwrap();
+    board
+        .project
+        .move_item(
+            crate::project::Panel::Ordered(&[]),
+            0,
+            crate::project::Panel::Pending,
+            0,
+        )
+        .unwrap();
+    assert_eq!(render(&mut board, true, card).len(), 2);
 }

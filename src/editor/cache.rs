@@ -13,6 +13,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+const LARGE_SIDE: u32 = 3072;
+// 预算仍能容纳当前页和左右两张最大纹理。较小图片可以多保留几页。
+const LARGE_BYTES: usize = 3 * LARGE_SIDE as usize * LARGE_SIDE as usize * 4;
+const LARGE_COUNT: usize = 12;
+const THUMB_COUNT: usize = 384;
+
 #[derive(Clone, Hash, Eq, PartialEq)]
 struct Key {
     file: String,
@@ -192,8 +198,55 @@ impl Cache {
         }
     }
 
+    fn make_room(&mut self, large: bool, incoming: usize, budget: usize) {
+        let max = if large { LARGE_COUNT } else { THUMB_COUNT };
+        let mut count = 0;
+        let mut bytes = incoming;
+        for (key, entry) in &self.items {
+            if key.large == large {
+                count += 1;
+                if large && let Ok(pic) = &entry.picture {
+                    bytes += pic.texture.byte_size();
+                }
+            }
+        }
+        while count >= max || (large && bytes > budget) {
+            let Some(old) = self
+                .items
+                .iter()
+                .filter(|(k, _)| {
+                    k.large == large
+                        && !(large && self.focus.as_ref().is_some_and(|(file, _)| *file == k.file))
+                })
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(Entry {
+                picture: Ok(pic), ..
+            }) = self.items.remove(&old)
+                && large
+            {
+                bytes -= pic.texture.byte_size();
+            }
+            count -= 1;
+        }
+    }
+
+    // 悬停只借用现有纹理，不占用解码名额，也不影响大图的淘汰顺序。
+    pub fn hover(&self, file: &str) -> Option<&Picture> {
+        [true, false].into_iter().find_map(|large| {
+            self.items
+                .get(&self.key(file, large))?
+                .picture
+                .as_ref()
+                .ok()
+        })
+    }
+
     pub fn receive(&mut self, ctx: &Context) {
-        for (key, decoded) in self.rx.try_iter() {
+        while let Ok((key, decoded)) = self.rx.try_recv() {
             let job = self.pending.remove(&key);
             let Some(decoded) = decoded else { continue };
             if key.generation != self.generation
@@ -201,17 +254,10 @@ impl Cache {
             {
                 continue;
             }
-            let max = if key.large { 3 } else { 384 };
-            if self.items.keys().filter(|k| k.large == key.large).count() >= max
-                && let Some(old) = self
-                    .items
-                    .iter()
-                    .filter(|(k, _)| k.large == key.large)
-                    .min_by_key(|(_, e)| e.used)
-                    .map(|(k, _)| k.clone())
-            {
-                self.items.remove(&old);
-            }
+            let bytes = decoded
+                .as_ref()
+                .map_or(0, |loaded| loaded.pixels.0.pixels.len() * 4);
+            self.make_room(key.large, bytes, LARGE_BYTES);
             let picture = decoded.map(
                 |Loaded {
                      pixels: (pixels, original),
@@ -269,9 +315,9 @@ impl Cache {
         let tx = self.tx.clone();
         let repaint = ctx.clone();
         let root = dir.to_owned();
-        let side = ctx
-            .input(|i| i.max_texture_side as u32)
-            .min(if key.large { 3072 } else { 192 });
+        let side =
+            ctx.input(|i| i.max_texture_side as u32)
+                .min(if key.large { LARGE_SIDE } else { 192 });
         let task = key.clone();
         let run = move || {
             let result = (!cancelled.load(Ordering::Relaxed)).then(|| {
@@ -339,12 +385,22 @@ impl Cache {
             Duration::from_millis(120).saturating_sub(self.focus.as_ref().unwrap().1.elapsed());
         if !delay.is_zero() {
             ctx.request_repaint_after(delay);
-        } else if missing
-            || self.items.contains_key(&current)
-            || self.pending.contains_key(&current)
-        {
+        } else if missing || self.items.contains_key(&current) {
+            // 当前图完成后才预读。按翻页方向依次处理，最多一个后台大图在途。
+            // 同时更新已有邻页的使用时间，避免另一张邻图到达时将它淘汰。
+            let mut next = None;
             for other in neighbors.into_iter().flatten() {
-                self.request(ctx, dir, &self.key(other, true), false);
+                let key = self.key(other, true);
+                if self.items.contains_key(&key) {
+                    self.lookup(&key);
+                } else if next.is_none() {
+                    next = Some(key);
+                }
+            }
+            if let Some(key) = next
+                && !self.pending.keys().any(|k| k.large)
+            {
+                self.request(ctx, dir, &key, false);
             }
         }
         if missing {
@@ -381,12 +437,12 @@ mod tests {
         cache.clear();
         cache.receive(&ctx);
         assert!(cache.items.is_empty());
-        for i in 0..4 {
+        for i in 0..=LARGE_COUNT {
             send(&cache, i, true);
             send(&cache, i, false);
         }
         cache.receive(&ctx);
-        assert_eq!(cache.items.len(), 7);
+        assert_eq!(cache.items.len(), LARGE_COUNT * 2 + 1);
         assert!(!cache.items.contains_key(&cache.key("0.jpg", true)));
         assert!(cache.items.contains_key(&cache.key("0.jpg", false)));
     }
@@ -474,10 +530,16 @@ mod tests {
             panic!()
         };
         assert_eq!(large.texture.size(), [240, 120]);
-        assert_eq!(cache.pending.len(), 2);
+        assert_eq!(cache.pending.len(), 1);
+        assert!(cache.pending.contains_key(&cache.key("a.png", true)));
+        drain(&mut cache);
+        cache.viewer(&ctx, root, "b.png", false, neighbors);
+        assert_eq!(cache.pending.len(), 1);
+        assert!(cache.pending.contains_key(&cache.key("c.png", true)));
         cache.leave_viewer();
         drain(&mut cache);
-        assert!(!cache.items.contains_key(&cache.key("a.png", true)));
+        assert!(cache.items.contains_key(&cache.key("a.png", true)));
+        assert!(!cache.items.contains_key(&cache.key("c.png", true)));
         assert!(cache.items.contains_key(&cache.key("b.png", true)));
         cache.clear();
         assert!(matches!(
@@ -603,5 +665,45 @@ mod tests {
         assert_eq!(cache.refresh(checked), 0);
         cache.receive(&ctx);
         assert!(cache.items.is_empty() && cache.pending.is_empty());
+    }
+    #[test]
+    fn hover_only_borrows_cached_pixels_and_budget_protects_the_current_page() {
+        let ctx = Context::default();
+        let mut cache = Cache::default();
+        assert!(cache.hover("unknown.png").is_none());
+        let push = |cache: &mut Cache, file, large| {
+            let size = if large { [16, 8] } else { [4, 2] };
+            let pixels = ColorImage::filled(size, egui::Color32::WHITE);
+            cache
+                .tx
+                .send((
+                    cache.key(file, large),
+                    Some(Ok(Loaded {
+                        pixels: (pixels, [160, 80]),
+                        stamp: None,
+                        desktop: false,
+                    })),
+                ))
+                .unwrap();
+            cache.receive(&ctx);
+        };
+        push(&mut cache, "a.png", false);
+        assert_eq!(cache.hover("a.png").unwrap().texture.size(), [4, 2]);
+        for file in ["a.png", "b.png", "c.png", "d.png"] {
+            push(&mut cache, file, true);
+        }
+        let tick = cache.tick;
+        assert_eq!(cache.hover("a.png").unwrap().texture.size(), [16, 8]);
+        assert!(cache.pending.is_empty());
+        assert_eq!(cache.tick, tick);
+        cache.focus = Some(("a.png".into(), Instant::now()));
+        let bytes = 16 * 8 * 4;
+        cache.make_room(true, bytes, 3 * bytes);
+        assert!(cache.items.contains_key(&cache.key("a.png", true)));
+        assert!(cache.items.contains_key(&cache.key("a.png", false)));
+        assert!(cache.items.contains_key(&cache.key("d.png", true)));
+        assert_eq!(cache.items.len(), 3);
+        cache.clear();
+        assert!(cache.hover("a.png").is_none());
     }
 }
