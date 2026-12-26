@@ -816,6 +816,19 @@ fn breadcrumbs(ui: &mut Ui, board: &Board, actions: &mut Actions) -> egui::Pos2 
 
 const HEADER_HEIGHT: f32 = 26.;
 
+// 浅色主题的默认按钮与面板底色几乎相同。只调整标题行，保留禁用时的透明度。
+fn header_button_colors(ui: &mut Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.weak_bg_fill = Color32::from_rgb(245, 249, 253);
+    widgets.inactive.bg_stroke = egui::Stroke::new(1., Color32::from_rgb(103, 124, 144));
+    widgets.hovered.weak_bg_fill = Color32::from_rgb(218, 236, 255);
+    widgets.hovered.bg_stroke = egui::Stroke::new(1., ACCENT);
+    for state in [&mut widgets.active, &mut widgets.open] {
+        state.weak_bg_fill = Color32::from_rgb(188, 218, 248);
+        state.bg_stroke = egui::Stroke::new(1., ACCENT);
+    }
+}
+
 fn panel_header(
     ui: &mut Ui,
     b: &Board,
@@ -825,6 +838,7 @@ fn panel_header(
     prefs: &mut Preferences,
 ) {
     ui.horizontal(|ui| {
+        header_button_colors(ui);
         ui.set_height(HEADER_HEIGHT);
         ui.spacing_mut().item_spacing.x = 6.;
         ui.spacing_mut().interact_size.y = 22.;
