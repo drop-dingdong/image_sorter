@@ -11,18 +11,18 @@ mod scan_job;
 mod scroll;
 mod search;
 mod selection;
+mod status;
 mod subfolders;
 #[cfg(target_os = "linux")]
 mod system_thumbnails;
+mod toolbar;
 mod view;
 mod viewer;
-use crate::dir::{InputState, RectHintInput};
 
 use board::{Board, Lane, Source, Target, Tile};
 use confirmation::Next;
-use egui::{Key, Modifiers, Ui, vec2};
-use preferences::{Preferences, sort_controls};
-use std::path::PathBuf;
+use egui::{Key, Modifiers, Ui};
+use preferences::Preferences;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -80,183 +80,6 @@ impl Editor {
             || self.scan.is_some()
             || self.maintenance.is_some()
     }
-
-    fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
-        let shortcut = !self.dialog_open() && self.drag.is_none();
-        let mut open = false;
-        ui.horizontal(|ui| {
-            ui.heading("Image Sorter");
-            let width = (ui.available_width() - 505.).clamp(170., 620.);
-            let rect = ui.allocate_space(vec2(width, 30.)).1;
-            RectHintInput::new_with_specifal_font_size(
-                &mut self.directory,
-                &mut InputState::Active,
-                "project-dir",
-                17.,
-                rect,
-            )
-            .show_with_action(ui, None);
-            open = ui
-                .button("Open folder")
-                .on_hover_text(
-                    "Open from disk using the saved order. Only new files use Import settings.",
-                )
-                .clicked();
-            if let Some(b) = &mut self.board {
-                if ui
-                    .button("Refresh")
-                    .on_hover_text(
-                        "F5 · Scan for new and missing images. Keep unsaved edits and history.",
-                    )
-                    .clicked()
-                    || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5))
-                {
-                    self.scan = Some(subfolders::Dialog::new(
-                        b,
-                        self.prefs.initial,
-                        true,
-                        &self.cache,
-                    ));
-                }
-                let save = header_button(ui, b.can_save(), "Save order")
-                    .on_hover_text("Ctrl+S · Save the order and project settings together.")
-                    .on_disabled_hover_text("No unsaved changes.");
-                if save.clicked()
-                    || shortcut
-                        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
-                        && b.can_save()
-                {
-                    self.message = match b.save() {
-                        Ok(()) => "Saved".into(),
-                        Err(e) => format!("Save failed: {e}"),
-                    };
-                }
-                let (label, help) = if b.pattern_changed() {
-                    (
-                        "Export •",
-                        "Ctrl+E · Export settings have changed. Ctrl+S saves them with the order.",
-                    )
-                } else {
-                    ("Export", "Ctrl+E · Export ordered images.")
-                };
-                if ui.button(label).on_hover_text(help).clicked()
-                    || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E))
-                {
-                    self.export = Some(export::Dialog::new(b));
-                    self.drag = None;
-                }
-                let depth = b.project.scan_options().depth;
-                let mut label = if depth > 0 {
-                    format!("Subfolders {depth}")
-                } else {
-                    "Subfolders".to_owned()
-                };
-                if b.scan_changed() {
-                    label.push_str(" •");
-                }
-                if ui
-                    .button(label)
-                    .on_hover_text(
-                        "Preview subfolders and change the scan depth for the open project.",
-                    )
-                    .clicked()
-                {
-                    self.scan = Some(subfolders::Dialog::new(
-                        b,
-                        self.prefs.initial,
-                        false,
-                        &self.cache,
-                    ));
-                }
-            }
-            self.prefs.menu(ui);
-        });
-        if open {
-            self.request(Next::Open(PathBuf::from(&self.directory)));
-        }
-        ui.horizontal_wrapped(|ui| self.controls(ui, shortcut));
-        ui.horizontal(|ui| {
-            if let Some(b) = &self.board {
-                let mut missing =
-                    egui::RichText::new(format!("{} missing", b.missing.len())).strong();
-                if !b.missing.is_empty() {
-                    missing = missing.color(egui::Color32::DARK_RED);
-                }
-                if header_button(ui, !b.missing.is_empty(), missing)
-                    .on_disabled_hover_text("Refresh to check for missing images.")
-                    .on_hover_text("Locate, relink or remove missing image records.")
-                    .clicked() && shortcut && !self.dialog_open()
-                {
-                    self.maintenance = Some(maintenance::Dialog::new(b));
-                }
-                let count = b.selection.len();
-                let text = if count == 0 { "Preview selection".to_owned() } else { format!("Preview {count} selected") };
-                let help = "Space previews selected images and Ordered groups. Pending groups only show thumbnails.";
-                actions.preview_selection = header_button(ui, b.can_preview_selection(), &text)
-                    .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
-                    .on_hover_text(help)
-                    .clicked();
-                let find = ui.button("Find images").on_hover_text("Ctrl+F · Search the project and preview matching images.");
-                if shortcut && !self.dialog_open() && (find.clicked()
-                    || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))) {
-                    self.search = Some(search::Search::new(b));
-                    ui.ctx().request_repaint();
-                }
-            }
-            if !self.message.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(&self.message).strong()).truncate())
-                    .on_hover_text(&self.message);
-            }
-            if let Some(b) = &self.board {
-                ui.add(egui::Label::new(b.dir.display().to_string()).truncate())
-                    .on_hover_text(b.dir.display().to_string());
-            }
-        });
-    }
-
-    fn controls(&mut self, ui: &mut Ui, shortcut: bool) {
-        ui.strong("Import").on_hover_text(
-            "Sort new files on Open or Refresh. Use Sort Pending for existing files.",
-        );
-        sort_controls(ui, &mut self.prefs.initial);
-        ui.checkbox(&mut self.prefs.initial.prepend, "New first")
-            .on_hover_text(
-                "Insert new images before the first individual image in Pending. Leave existing cards in order.\nUse Sort Pending to move all groups to the front.",
-            );
-        if let Some(b) = &mut self.board {
-            ui.separator();
-            if let Some(order) = preferences::pending_menu(ui) {
-                let result = b.edit(|b| {
-                    b.project.sort_pending(&b.dir, order);
-                    if b.selection.lane() == Some(Lane::Pending) {
-                        b.selection.clear();
-                    }
-                    b.focus = None;
-                    Ok(())
-                });
-                self.message = match result {
-                    Ok(()) => "Pending sorted".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
-            let keys = shortcut && !ui.ctx().egui_wants_keyboard_input();
-            // egui 允许额外的 Shift，先消费更具体的重做组合键。
-            let redo_key = keys
-                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
-            let undo_key =
-                keys && !redo_key && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
-            for (redo, label, key) in [(false, "Undo", undo_key), (true, "Redo", redo_key)] {
-                if header_button(ui, b.can_step(redo), label).clicked() || key && b.can_step(redo) {
-                    b.step(redo);
-                    self.group_name = b.group_name().into();
-                    self.message = label.into();
-                }
-            }
-            if b.order_dirty {
-                ui.strong("Unsaved");
-            }
-        }
-    }
 }
 
 impl eframe::App for Editor {
@@ -301,6 +124,7 @@ impl eframe::App for Editor {
             }
             let mut actions = view::Actions::default();
             self.header(ui, &mut actions);
+            self.status_bar(ui);
             if self.search.is_some() {
                 lock_workspace(ui);
             }
@@ -434,7 +258,7 @@ impl eframe::App for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{Context, RawInput, Rect, Shape};
+    use egui::{Context, RawInput, Rect, Shape, vec2};
 
     #[test]
     fn locking_workspace_keeps_header_brightness_with_and_without_selection() {
@@ -459,6 +283,7 @@ mod tests {
                         assert!(!ui.is_enabled());
                     }
                     editor.header(ui, &mut view::Actions::default());
+                    editor.status_bar(ui);
                 },
             );
             output
@@ -469,7 +294,7 @@ mod tests {
                     let text = t.galley.text();
                     (matches!(
                         text,
-                        "Save order" | "Undo" | "Redo" | "Refresh" | "Open folder" | "0 missing"
+                        "Save order" | "Undo" | "Redo" | "Refresh" | "Open" | "Missing 0"
                     ) || text.starts_with("Preview "))
                     .then(|| (text.to_owned(), t.pos, t.fallback_color))
                 })
@@ -485,7 +310,7 @@ mod tests {
             .selection
             .replace(Lane::Pending, [0]);
         let selected = render(&mut editor, false);
-        assert!(selected.iter().any(|(s, _, _)| s == "Preview 1 selected"));
+        assert!(selected.iter().any(|(s, _, _)| s == "Preview selection"));
         assert_eq!(selected, render(&mut editor, true));
     }
 }

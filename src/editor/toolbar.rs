@@ -1,0 +1,336 @@
+//! 两行工具栏。文件夹和导入偏好始终可用，当前工程的命令集中在第二行。
+use super::{Editor, Lane, Next, export, header_button, preferences, search, subfolders, view};
+use crate::dir::{InputState, RectHintInput};
+use egui::{Button, Key, Modifiers, Ui, vec2};
+
+impl Editor {
+    pub(super) fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
+        let shortcut = !self.dialog_open() && self.drag.is_none();
+        let open = ui.horizontal(|ui| self.folder_row(ui, shortcut)).inner;
+        if open {
+            self.request(Next::Open(self.directory.clone().into()));
+        }
+        let shortcut = shortcut && !self.dialog_open();
+        ui.horizontal(|ui| self.command_row(ui, shortcut, actions));
+    }
+
+    fn folder_row(&mut self, ui: &mut Ui, shortcut: bool) -> bool {
+        const OPEN: f32 = 64.;
+        const REFRESH: f32 = 68.;
+        const SUBFOLDERS: f32 = 122.;
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.set_height(30.);
+        ui.spacing_mut().interact_size.y = 24.;
+        ui.strong("Folder");
+        let compact = ui.available_width() < 810.;
+        let import_width = if compact { 92. } else { 236. };
+        let width = ui.available_width()
+            - import_width
+            - OPEN
+            - REFRESH
+            - SUBFOLDERS
+            - 4. * ui.spacing().item_spacing.x;
+        let rect = ui.allocate_space(vec2(width.max(120.), 30.)).1;
+        RectHintInput::new_with_specifal_font_size(
+            &mut self.directory,
+            &mut InputState::Active,
+            "project-dir",
+            17.,
+            rect,
+        )
+        .show_with_action(ui, None);
+        let open = ui
+            .add_sized([OPEN, 24.], Button::new("Open"))
+            .on_hover_text(
+                "Open from disk using the saved order. Only new files use Import settings.",
+            )
+            .clicked();
+        let refresh = ui.add_enabled_ui(self.board.is_some(), |ui| {
+                ui.add_sized([REFRESH, 24.], Button::new("Refresh"))
+                    .on_hover_text("F5 · Scan for new and missing images. Keep unsaved edits, history and browsing position.")
+                    .clicked()
+            }).inner;
+        preferences::import_menu(ui, &mut self.prefs.initial, import_width, compact);
+        let mut label = "Subfolders".to_owned();
+        if let Some(b) = &self.board {
+            let depth = b.project.scan_options().depth;
+            if depth > 0 {
+                label.push_str(&format!(" {depth}"));
+            }
+            if b.scan_changed() {
+                label.push_str(" •");
+            }
+        }
+        let subfolders = ui
+            .add_enabled_ui(self.board.is_some(), |ui| {
+                ui.add_sized([SUBFOLDERS, 24.], Button::new(label))
+                    .on_hover_text(
+                        "Preview subfolders and change the scan depth for the open project.",
+                    )
+                    .clicked()
+            })
+            .inner;
+        if let Some(b) = &self.board {
+            let refresh =
+                refresh || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5));
+            if refresh || subfolders {
+                self.scan = Some(subfolders::Dialog::new(
+                    b,
+                    self.prefs.initial,
+                    refresh,
+                    &self.cache,
+                ));
+            }
+        }
+        open
+    }
+
+    fn command_row(&mut self, ui: &mut Ui, shortcut: bool, actions: &mut view::Actions) {
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 900. { 5. } else { 9. };
+        ui.spacing_mut().interact_size.y = 24.;
+        if let Some(b) = &mut self.board {
+            let keys = shortcut && !ui.ctx().egui_wants_keyboard_input();
+            // egui 允许额外的 Shift，先消费更具体的重做组合键。
+            let redo_key = keys
+                && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z));
+            let undo_key =
+                keys && !redo_key && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z));
+            for (redo, label, key, hint) in [
+                (false, "Undo", undo_key, "Ctrl+Z"),
+                (true, "Redo", redo_key, "Ctrl+Shift+Z"),
+            ] {
+                if header_button(ui, b.can_step(redo), label)
+                    .on_hover_text(hint)
+                    .clicked()
+                    || key && b.can_step(redo)
+                {
+                    b.step(redo);
+                    self.group_name = b.group_name().into();
+                    self.message = label.into();
+                }
+            }
+            ui.separator();
+            let save = header_button(ui, b.can_save(), "Save order")
+                .on_hover_text("Ctrl+S · Save the order and project settings together.")
+                .on_disabled_hover_text("No unsaved changes.");
+            if save.clicked()
+                || shortcut
+                    && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S))
+                    && b.can_save()
+            {
+                self.message = match b.save() {
+                    Ok(()) => "Saved".into(),
+                    Err(e) => format!("Save failed: {e}"),
+                };
+            }
+        }
+        ui.checkbox(&mut self.prefs.autosave, "Auto-save")
+                .on_hover_text("Save the project after 3 seconds without order edits. Settings alone do not trigger auto-save.");
+        if let Some(b) = &mut self.board {
+            ui.separator();
+            let (label, help) = if b.pattern_changed() {
+                (
+                    "Export •",
+                    "Ctrl+E · Export settings have changed. Ctrl+S saves them with the order.",
+                )
+            } else {
+                (
+                    "Export",
+                    "Ctrl+E · Export all ordered images, including all groups.",
+                )
+            };
+            if ui
+                .add_sized([72., 24.], Button::new(label))
+                .on_hover_text(help)
+                .clicked()
+                || shortcut && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::E))
+            {
+                self.export = Some(export::Dialog::new(b));
+                self.drag = None;
+            }
+            ui.separator();
+            let find = ui
+                .button("Find images")
+                .on_hover_text("Ctrl+F · Search the project and preview matching images.");
+            if shortcut
+                && self.export.is_none()
+                && (find.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)))
+            {
+                self.search = Some(search::Search::new(b));
+                ui.ctx().request_repaint();
+            }
+            actions.preview_selection = header_button(ui, b.can_preview_selection(), "Preview selection")
+                    .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
+                    .on_hover_text("Space previews selected images and Ordered groups. Pending groups only show thumbnails.")
+                    .clicked();
+            ui.separator();
+            if let Some(order) = preferences::pending_menu(ui) {
+                let result = b.edit(|b| {
+                    b.project.sort_pending(&b.dir, order);
+                    if b.selection.lane() == Some(Lane::Pending) {
+                        b.selection.clear();
+                    }
+                    b.focus = None;
+                    Ok(())
+                });
+                self.message = match result {
+                    Ok(()) => "Pending sorted".into(),
+                    Err(e) => e.to_string(),
+                };
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.prefs.menu(ui)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{editor::Board, project::SortBy};
+    use egui::{Context, Event, PointerButton, RawInput, Rect, Shape};
+    use std::{collections::HashMap, fs};
+
+    fn frame(
+        ctx: &Context,
+        editor: &mut Editor,
+        width: f32,
+        events: Vec<Event>,
+    ) -> HashMap<String, Rect> {
+        let out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 540.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::Frame::new().inner_margin(16).show(ui, |ui| {
+                    editor.header(ui, &mut view::Actions::default());
+                    editor.status_bar(ui);
+                    assert!(ui.available_height() > 385.);
+                });
+            },
+        );
+        out.shapes
+            .into_iter()
+            .filter_map(|s| {
+                let Shape::Text(t) = s.shape else { return None };
+                Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                ))
+            })
+            .collect()
+    }
+
+    fn click(ctx: &Context, editor: &mut Editor, text: &str) {
+        let pos = frame(ctx, editor, 800., vec![])[text].center();
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                editor,
+                800.,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn layout_is_stable_across_import_options_and_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.jpg"), []).unwrap();
+        let mut editor = Editor {
+            directory: dir.path().display().to_string(),
+            board: Some(Board::open(dir.path().into(), Default::default()).unwrap()),
+            message: "Long scan feedback ".repeat(8),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        for width in [800., 900., 1180., 1600.] {
+            editor.board.as_mut().unwrap().status.show_selection = false;
+            let labels = frame(&ctx, &mut editor, width, vec![]);
+            assert!(labels.contains_key("Images 1"));
+            assert!(labels["New 1"].top() > 475.);
+            assert!(
+                labels["Unsaved"].right() <= width - 15.,
+                "{width} {labels:?}"
+            );
+            assert!(
+                labels["Images 1"].right() < labels["New 1"].left(),
+                "{width} {labels:?}"
+            );
+            assert!(labels["View"].right() <= width - 15., "{width} {labels:?}");
+            assert!(labels["Subfolders"].right() < width - 16.);
+            assert!(labels["Sort Pending"].right() < labels["View"].left());
+            for by in [
+                SortBy::Name,
+                SortBy::Created,
+                SortBy::Modified,
+                SortBy::Extension,
+                SortBy::Size,
+            ] {
+                for descending in [false, true] {
+                    editor.prefs.initial.by = by;
+                    editor.prefs.initial.descending = descending;
+                    editor.prefs.initial.prepend = descending;
+                    let current = frame(&ctx, &mut editor, width, vec![]);
+                    assert_eq!(
+                        current["Subfolders"], labels["Subfolders"],
+                        "{width} {current:?}"
+                    );
+                }
+            }
+            editor
+                .board
+                .as_mut()
+                .unwrap()
+                .selection
+                .replace(Lane::Pending, [0]);
+            let current = frame(&ctx, &mut editor, width, vec![]);
+            assert!(current.contains_key("Selected 1"));
+            assert_eq!(current["Preview selection"], labels["Preview selection"]);
+            editor.board.as_mut().unwrap().selection.clear();
+            assert!(frame(&ctx, &mut editor, width, vec![]).contains_key("Selected 0"));
+        }
+    }
+
+    #[test]
+    fn status_actions_and_import_menu_work_at_minimum_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.png");
+        fs::write(&old, []).unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        fs::remove_file(old).unwrap();
+        fs::write(dir.path().join("new.png"), []).unwrap();
+        b.refresh(Default::default()).unwrap();
+        let mut editor = Editor {
+            board: Some(b),
+            ..Default::default()
+        };
+        let ctx = Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        click(&ctx, &mut editor, "Import");
+        click(&ctx, &mut editor, "Modified");
+        click(&ctx, &mut editor, "Descending");
+        click(&ctx, &mut editor, "New first");
+        assert_eq!(editor.prefs.initial.by, SortBy::Modified);
+        assert!(editor.prefs.initial.descending && editor.prefs.initial.prepend);
+        click(&ctx, &mut editor, "Import");
+        click(&ctx, &mut editor, "Auto-save");
+        assert!(editor.prefs.autosave);
+        click(&ctx, &mut editor, "New 1");
+        assert!(editor.board.as_ref().unwrap().reveal);
+        click(&ctx, &mut editor, "Missing 1");
+        assert!(editor.maintenance.is_some());
+    }
+}

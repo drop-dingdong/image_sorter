@@ -72,8 +72,6 @@ impl Preferences {
             ui.checkbox(&mut self.numbers, "Order badges");
             ui.checkbox(&mut self.hover_preview, "Hover preview");
             ui.checkbox(&mut self.collapsed, "Collapse Excluded");
-            ui.separator();
-            ui.checkbox(&mut self.autosave, "Auto-save after 3s");
         });
     }
 }
@@ -86,28 +84,39 @@ const CHOICES: [(SortBy, &str); 5] = [
     (Size, "File size"),
     (Extension, "File type"),
 ];
-pub fn sort_controls(ui: &mut Ui, order: &mut ImportSettings) {
-    let hint = "Sort only newly discovered images on Open or Refresh. Use Sort Pending for existing files.";
+pub fn import_menu(ui: &mut Ui, order: &mut ImportSettings, width: f32, compact: bool) {
+    let by = CHOICES.iter().find(|(k, _)| *k == order.by).unwrap().1;
+    let direction = if order.descending {
+        "Descending"
+    } else {
+        "Ascending"
+    };
+    let label = if compact {
+        "Import".to_string()
+    } else {
+        format!("Import · {by} · {direction}")
+    };
     egui::ComboBox::from_id_salt("import")
-        .selected_text(CHOICES.iter().find(|(k, _)| *k == order.by).unwrap().1)
+        .width(width)
+        .height(300.)
+        .truncate()
+        .selected_text(label)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            ui.strong("Sort new images");
             for (key, label) in CHOICES {
                 ui.selectable_value(&mut order.by, key, label);
             }
+            ui.separator();
+            ui.radio_value(&mut order.descending, false, "Ascending");
+            ui.radio_value(&mut order.descending, true, "Descending");
+            ui.separator();
+            ui.checkbox(&mut order.prepend, "New first").on_hover_text(
+                "Insert new images before the first individual image in Pending. Keep existing cards in order.",
+            );
         })
         .response
-        .on_hover_text(hint);
-    if ui
-        .button(if order.descending {
-            "Descending"
-        } else {
-            "Ascending"
-        })
-        .on_hover_text(hint)
-        .clicked()
-    {
-        order.descending = !order.descending;
-    }
+        .on_hover_text(format!("{by} · {direction}\nSort new files on Open or Refresh. Use Sort Pending for existing files."));
 }
 
 pub fn pending_menu(ui: &mut Ui) -> Option<ImportSettings> {

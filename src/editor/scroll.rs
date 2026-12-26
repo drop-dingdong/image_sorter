@@ -34,15 +34,17 @@ impl Layout {
         if offset >= self.max_offset() - 0.5 {
             return Anchor::Bottom;
         }
+        let (index, clipped) = self.visible_item(offset);
+        Anchor::Item { index, clipped }
+    }
+
+    fn visible_item(self, offset: f32) -> (usize, f32) {
         let mut row = (offset / self.pitch).floor() as usize;
         // 顶边落在行间空隙时，保留下方首张可见图片及其上方空隙。
         if offset - row as f32 * self.pitch >= CARD_HEIGHT {
             row += 1;
         }
-        Anchor::Item {
-            index: row * self.cols,
-            clipped: offset - row as f32 * self.pitch,
-        }
+        (row * self.cols, offset - row as f32 * self.pitch)
     }
 
     fn offset(self, anchor: Anchor) -> f32 {
@@ -70,6 +72,7 @@ pub(super) fn show_rows(
     count: usize,
     cols: usize,
     reveal: Option<usize>,
+    inserted: Option<crate::project::Insertions>,
     draw: impl FnOnce(&mut Ui, Range<usize>),
 ) -> ScrollAreaOutput<()> {
     let layout = Layout {
@@ -85,6 +88,17 @@ pub(super) fn show_rows(
             index,
             clipped: (CARD_HEIGHT - layout.height) / 2.,
         }))
+    } else if let (Some(p), Some(insertions)) = (saved, inserted)
+        && p.layout.count + insertions.iter().map(|(_, n)| n).sum::<usize>() == count
+    {
+        // 刷新锚定旧首行。即使之前在底部，末尾追加图片也不跟随新末尾。
+        let (mut index, clipped) = p.layout.visible_item(p.offset);
+        for (at, n) in insertions {
+            if index >= at {
+                index += n;
+            }
+        }
+        Some(layout.offset(Anchor::Item { index, clipped }))
     } else {
         previous
             .filter(|p| p.layout != layout)
@@ -148,13 +162,53 @@ mod tests {
             let rect = Rect::from_min_size(pos2(0., 0.), vec2(650., height));
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
             child.spacing_mut().item_spacing.y = 4.;
-            let result = show_rows(&mut child, Id::new("cards"), 121, cols, reveal, |ui, _| {
-                ui.set_min_width(96. * cols as f32);
-            });
+            let result = show_rows(
+                &mut child,
+                Id::new("cards"),
+                121,
+                cols,
+                reveal,
+                None,
+                |ui, _| {
+                    ui.set_min_width(96. * cols as f32);
+                },
+            );
             assert_eq!(result.inner_rect.right(), rect.right());
             offset = result.state.offset.y;
         });
         offset
+    }
+
+    #[test]
+    fn refresh_keeps_the_same_partially_visible_row_across_both_insertions() {
+        let ctx = Context::default();
+        let show = |n, reveal, inserted| {
+            let mut y = 0.;
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                let rect = Rect::from_min_size(pos2(0., 0.), vec2(650., 232.));
+                let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                child.spacing_mut().item_spacing.y = 4.;
+                y = show_rows(
+                    &mut child,
+                    Id::new("pending"),
+                    n,
+                    5,
+                    reveal,
+                    inserted,
+                    |_, _| {},
+                )
+                .state
+                .offset
+                .y;
+            });
+            y
+        };
+        let start = show(121, Some(50), None);
+        let shifted = show(128, None, Some([(0, 3), (10, 4)]));
+        assert_eq!(shifted, start + 116.);
+        assert_eq!(show(128, None, None), shifted);
+        let bottom = show(128, Some(127), None);
+        assert_eq!(show(140, None, Some([(0, 0), (128, 12)])), bottom);
     }
 
     #[test]
@@ -165,7 +219,7 @@ mod tests {
             let _ = ctx.run_ui(Default::default(), |ui| {
                 let rect = Rect::from_min_size(pos2(0., 0.), vec2(650., 232.));
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-                y = show_rows(&mut child, Id::new(path), 121, 5, reveal, |_, _| {})
+                y = show_rows(&mut child, Id::new(path), 121, 5, reveal, None, |_, _| {})
                     .state
                     .offset
                     .y;

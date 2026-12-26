@@ -257,7 +257,7 @@ impl Search {
         let card = (width + gap) / cols as f32 - gap;
         let id = ui.make_persistent_id("results");
         let mut action = None;
-        scroll::show_rows(ui, id, n, cols, self.reveal.take(), |ui, rows| {
+        scroll::show_rows(ui, id, n, cols, self.reveal.take(), None, |ui, rows| {
             for row in rows {
                 ui.horizontal(|ui| {
                     for i in row * cols..((row + 1) * cols).min(n) {

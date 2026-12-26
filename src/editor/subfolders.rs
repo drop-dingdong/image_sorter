@@ -12,6 +12,8 @@ pub(super) struct Dialog {
     paths: Validation,
     error: String,
     refresh: bool,
+    // 出现升级提示后刷新也会显示预览窗口，保留原始操作类型。
+    from_refresh: bool,
 }
 
 impl Dialog {
@@ -27,6 +29,7 @@ impl Dialog {
             paths: cache.validation(),
             error: String::new(),
             refresh,
+            from_refresh: refresh,
         };
         dialog.start(board, order);
         dialog
@@ -274,7 +277,7 @@ impl Dialog {
                 0
             }
         );
-        let message = if board.apply_scan(plan) {
+        let message = if board.apply_scan(plan, self.from_refresh) {
             format!("{message} · Restored files invalidated conflicting redo steps")
         } else {
             message
@@ -308,6 +311,7 @@ mod tests {
             paths: Validation::default(),
             job: None,
             refresh: false,
+            from_refresh: false,
             error: String::new(),
         };
         (dir, board, dialog)

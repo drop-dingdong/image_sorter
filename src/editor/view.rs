@@ -183,13 +183,6 @@ fn cover_files<'a>(items: &'a [Item], files: &mut Vec<&'a str>) {
     }
 }
 
-fn first_file(items: &[Item]) -> Option<&str> {
-    match items.first()? {
-        Item::Image { file } => Some(file),
-        Item::Group(g) => first_file(&g.children),
-    }
-}
-
 fn group_cover(ui: &Ui, b: &Board, cache: &mut Cache, group: &Group, rect: Rect, hover: bool) {
     let mut files = Vec::with_capacity(3);
     cover_files(&group.children, &mut files);
@@ -463,7 +456,12 @@ fn panel(
         Some(Source(l, i)) if b.reveal && l == lane => Some(i),
         _ => None,
     };
-    scroll::show_rows(&mut child, id, n, cols, reveal, |ui, rows| {
+    let inserted = if lane == Lane::Pending {
+        b.pending_insertions.take()
+    } else {
+        None
+    };
+    scroll::show_rows(&mut child, id, n, cols, reveal, inserted, |ui, rows| {
         let pitch = vec2(CARD_WIDTH + gap, CARD_HEIGHT + ui.spacing().item_spacing.y);
         let origin = ui.max_rect().min - vec2(0., rows.start as f32 * pitch.y);
         let band = marquee(ui, &background, origin);
@@ -583,9 +581,7 @@ fn panel(
                         Tile::Folder(g) => {
                             group_cover(ui, b, cache, g, image, false);
                             caption_text(ui, caption, &g.name);
-                            if staged
-                                && !b.new_files.is_empty()
-                                && first_file(&g.children).is_some_and(|f| b.new_files.contains(f))
+                            if staged && b.statistics().new_cards.binary_search(&i).is_ok()
                             {
                                 let area = image.translate(vec2(0., image.height() - 20.));
                                 badge(ui, area, "NEW", Color32::from_rgb(0, 115, 91));

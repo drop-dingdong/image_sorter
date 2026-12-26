@@ -25,13 +25,18 @@ struct Location {
 impl Location {
     fn insert_pending(&mut self, insertions: Insertions) {
         for (at, count) in insertions {
-            if count == 0 {
-                continue;
+            if count > 0 {
+                self.selection.insert_pending(at, count);
             }
-            self.selection.insert_pending(at, count);
-            if let Some(Source(Lane::Pending, i)) = &mut self.focus
-                && *i >= at
-            {
+        }
+        shift_pending_focus(&mut self.focus, insertions);
+    }
+}
+
+fn shift_pending_focus(focus: &mut Option<Source>, insertions: Insertions) {
+    if let Some(Source(Lane::Pending, i)) = focus {
+        for (at, count) in insertions {
+            if *i >= at {
                 *i += count;
             }
         }
@@ -104,6 +109,8 @@ pub struct Board {
     pub missing: HashSet<String>,
     pub order_dirty: bool,
     pub new_files: HashSet<String>,
+    pub(super) status: super::status::Status,
+    pub(super) pending_insertions: Option<Insertions>,
     pub focus: Option<Source>,
     pub selection: Selection,
     pub reveal: bool,
@@ -176,6 +183,8 @@ impl Board {
             imported: changes.added.len(),
             check_baseline: false,
             new_files: changes.added.into_iter().collect(),
+            status: Default::default(),
+            pending_insertions: None,
             focus: first.filter(|_| reveal),
             reveal,
             paths: Paths::default(),
@@ -191,12 +200,16 @@ impl Board {
         let plan = self
             .project
             .plan_scan(&self.dir, order, self.project.scan_options())?;
-        self.apply_scan(plan);
+        self.apply_scan(plan, true);
         Ok(())
     }
 
     // 返回值表示文件恢复是否使一段重做历史失效。
-    pub(super) fn apply_scan(&mut self, mut plan: ScanPlan) -> bool {
+    pub(super) fn apply_scan(&mut self, mut plan: ScanPlan, refresh: bool) -> bool {
+        self.status.invalidate();
+        if !refresh && self.selection.len() == 0 {
+            self.status.show_selection = false;
+        }
         // 撤销清理后文件已恢复，不再允许重做把真实文件从记录中移除。
         let missing: HashSet<_> = std::mem::take(&mut plan.changes.missing)
             .into_iter()
@@ -241,8 +254,14 @@ impl Board {
             self.extend_history(&plan, positions);
         }
         if let Some((i, _)) = positions.into_iter().find(|&(_, n)| n > 0) {
-            self.focus = Some(Source(Lane::Pending, i));
-            self.reveal = true;
+            if refresh {
+                // 普通刷新保留正在浏览的卡片，New first 会改变它的下标。
+                self.pending_insertions = Some(positions);
+                shift_pending_focus(&mut self.focus, positions);
+            } else {
+                self.focus = Some(Source(Lane::Pending, i));
+                self.reveal = true;
+            }
         }
         self.missing = missing;
         self.new_files = plan.changes.added.into_iter().collect();
@@ -407,6 +426,7 @@ impl Board {
         let project = self.project.clone();
         operation(self)?;
         if self.project != project {
+            self.status.invalidate();
             if self.undo.len() >= 40 {
                 self.undo.pop_front();
             }
@@ -448,6 +468,7 @@ impl Board {
         self.focus = location.focus;
         self.selection.clone_from(&location.selection);
         self.reveal = self.focus.is_some();
+        self.status.invalidate();
         target.order.swap(&mut self.project, &mut self.paths);
         if redo {
             if !target.removed.is_empty() {
@@ -1017,11 +1038,14 @@ mod tests {
                 b.refresh(order).unwrap();
                 for board in [&b, &reopened] {
                     assert_eq!(names(board.project.pending()), expected);
-                    assert!(matches!(
-                        board.tile(board.focus.unwrap()),
-                        Tile::File("fig4.jpg")
-                    ));
                 }
+                assert!(matches!(
+                    reopened.tile(reopened.focus.unwrap()),
+                    Tile::File("fig4.jpg")
+                ));
+                assert!(!b.reveal);
+                b.locate_new();
+                assert!(matches!(b.tile(b.focus.unwrap()), Tile::File("fig4.jpg")));
             }
         }
     }
@@ -1049,7 +1073,7 @@ mod tests {
             names(b.project.pending()),
             ["G", "new.jpg", "c.jpg", "d.jpg"]
         );
-        assert!(b.focus == Some(Source(Pending, 1)));
+        assert!(b.focus == Some(Source(Pending, 0)));
         assert_eq!(b.selection.items_for(Source(Pending, 0)), [0, 3]);
         b.step(true);
         assert_eq!(
@@ -1190,6 +1214,8 @@ mod tests {
             names(b.project.pending()),
             ["b.jpg", "c.jpg", "d.jpg", "f.jpg", "e.jpg"]
         );
+        assert!(b.focus.is_none() && !b.reveal);
+        b.locate_new();
         assert!(b.focus == Some(Source(Pending, 3)) && b.reveal);
         assert!(matches!(b.tile(Source(Ordered, 0)), Tile::File("a.jpg")));
         b.step(false);
@@ -1443,7 +1469,7 @@ mod recursive_history {
             };
             let plan = board.project.plan_scan(root, order, options).unwrap();
             assert_eq!(board.project.pending().len(), 2);
-            board.apply_scan(plan);
+            board.apply_scan(plan, false);
             assert_eq!(board.project.pending().len(), 3);
             assert_eq!(board.unsaved().imported, 4);
             assert!(board.scan_changed() && !board.can_step(false));
@@ -1502,7 +1528,7 @@ mod recursive_history {
             .project
             .plan_scan(dir.path(), Default::default(), opts)
             .unwrap();
-        b.apply_scan(plan);
+        b.apply_scan(plan, false);
         assert!(b.scan_changed() && b.has_changes());
         assert!(!b.order_dirty && b.deadline.is_none() && !b.can_step(false));
         b.save().unwrap();
