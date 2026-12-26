@@ -288,6 +288,7 @@ impl Editor {
     fn install(&mut self, b: Board) {
         self.message = format!("{} new", b.new_files.len());
         self.board = Some(b);
+        self.restore_directory();
         self.drag = None;
         self.viewer = None;
         self.cache.clear();
@@ -396,9 +397,10 @@ impl Editor {
         };
         match (&dialog.prompt, choice) {
             (Prompt::Opening { .. }, Choice::Cancel) => {
+                self.restore_directory();
                 self.message = "Open cancelled".into();
             }
-            (_, Choice::Cancel) => (),
+            (_, Choice::Cancel) => self.restore_directory(),
             (Prompt::Review(_), Choice::Accept) => {
                 if let Prompt::Review(ready) = dialog.prompt {
                     self.accept_open(*ready);

@@ -1,4 +1,5 @@
 //! 工程窗口只维护选择和导航。图片顺序及分组始终从 Project 读取。
+mod address;
 mod board;
 mod cache;
 mod confirmation;
@@ -32,6 +33,7 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct Editor {
     directory: String,
+    address: address::Address,
     board: Option<Board>,
     message: String,
     confirm: Option<confirmation::Dialog>,
@@ -89,7 +91,21 @@ impl Editor {
             || self.help
     }
 
+    fn restore_directory(&mut self) {
+        if let Some(b) = &self.board {
+            self.directory = b.dir.display().to_string();
+        }
+        self.address.reset();
+    }
+
     fn show(&mut self, ui: &mut Ui) {
+        // 仅在有地址草稿时观察工程变化。Project 的三个面板共享 Arc，
+        // 不复制图片列表；浏览、选择和导入偏好变化都不丢弃草稿。
+        let before = self
+            .board
+            .as_ref()
+            .filter(|b| b.dir.as_os_str() != self.directory.as_str())
+            .map(|b| b.project.clone());
         ui.painter()
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
@@ -241,6 +257,12 @@ impl Editor {
         }
         self.maintenance(ui);
         self.confirmation(ui);
+        if let (Some(before), Some(b)) = (before, &self.board)
+            && before != b.project
+        {
+            self.restore_directory();
+            ui.ctx().request_repaint();
+        }
     }
 }
 

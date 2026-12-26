@@ -346,3 +346,190 @@ fn current_name_context_menu_and_f2_leave_staged_groups_read_only() {
     assert!(w.editor.rename.is_none());
     assert!(w.board().selection.contains(Source(Lane::Pending, 0)));
 }
+
+impl Window {
+    fn address(&mut self, text: &str) {
+        self.frame(vec![Event::Key {
+            key: Key::L,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        self.idle();
+        self.frame(vec![Event::Paste(text.into())]);
+        assert_eq!(self.editor.directory, text);
+    }
+
+    fn wait_for(&mut self, test: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        while !test(self) {
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "Timed out: {:?}",
+                self.labels
+            );
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            self.frame(vec![]);
+        }
+        self.idle();
+    }
+
+    fn wait_for_label(&mut self, label: &str) {
+        self.wait_for(|w| w.labels.iter().any(|(t, _)| t == label));
+    }
+}
+
+#[test]
+fn address_completion_keys_do_not_open_or_edit_the_board() {
+    let mut w = Window::new();
+    w.load();
+    let dir = w._dir.path().to_path_buf();
+    for name in ["图乙", "图甲", "图丙"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("图文件"), []).unwrap();
+    let prefix = dir.join("图").display().to_string();
+    w.address(&prefix);
+    let slash = std::path::MAIN_SEPARATOR;
+    w.wait_for_label(&format!("图乙{slash}"));
+    assert!(!w.labels.iter().any(|(t, _)| t.starts_with("图文件")));
+    w.key(Key::ArrowLeft);
+    w.key(Key::ArrowRight);
+    w.key(Key::ArrowRight);
+    assert_eq!(w.editor.directory, prefix);
+    w.key(Key::ArrowDown);
+    w.key(Key::ArrowDown);
+    assert!(
+        w.labels.iter().any(|(s, _)| s == &format!("乙{slash}")),
+        "{:?}",
+        w.labels
+    );
+    w.key(Key::Enter);
+    assert_eq!(w.editor.directory, format!("{prefix}乙{slash}"));
+    assert_eq!(w.board().dir, dir);
+    assert!(w.editor.confirm.is_none());
+    w.frame(vec![Event::Text("next".into())]);
+    assert_eq!(w.editor.directory, format!("{prefix}乙{slash}next"));
+    w.wait_for_label("No matching folder");
+    w.key(Key::Escape);
+    assert_eq!(w.editor.directory, format!("{prefix}乙{slash}next"));
+    w.key(Key::Escape);
+    assert_eq!(w.editor.directory, dir.display().to_string());
+    w.address(&prefix);
+    w.key(Key::Tab);
+    w.wait_for(|w| w.editor.directory == format!("{prefix}丙{slash}"));
+    w.key(Key::Enter);
+    w.wait_for(|w| w.board().dir == dir.join("图丙"));
+    assert_eq!(w.editor.directory, w.board().dir.display().to_string());
+}
+
+#[test]
+fn address_mouse_scroll_refresh_and_background_results() {
+    let mut w = Window::new();
+    let dir = w._dir.path().to_path_buf();
+    for i in (0..30).rev() {
+        std::fs::create_dir(dir.join(format!("Photo {i:02}"))).unwrap();
+    }
+    let slash = std::path::MAIN_SEPARATOR;
+    w.address(&dir.join("Bad parent").join("X").display().to_string());
+    w.address(&dir.join("Pho").display().to_string());
+    w.wait_for_label(&format!("Photo 00{slash}"));
+    w.key(Key::ArrowUp);
+    w.wait_for_label(&format!("Photo 29{slash}"));
+    w.press(&format!("Photo 29{slash}"));
+    let at = format!("{}{slash}", dir.join("Photo 29").display());
+    assert_eq!(w.editor.directory, at);
+    w.frame(vec![Event::Text("new".into())]);
+    w.wait_for_label("No matching folder");
+    std::fs::create_dir(dir.join("Photo 29").join("new folder")).unwrap();
+    w.key(Key::F5);
+    w.wait_for_label(&format!("new folder{slash}"));
+    w.press(&format!("new folder{slash}"));
+    assert_eq!(w.editor.directory, format!("{at}new folder{slash}"));
+    assert!(w.editor.board.is_none());
+}
+
+#[test]
+fn address_draft_survives_preferences_but_edits_and_cancel_restore_current_folder() {
+    let mut w = Window::new();
+    w.load();
+    let old = w.editor.directory.clone();
+    let path = w._dir.path().join("another");
+    std::fs::create_dir(&path).unwrap();
+    let next = path.display().to_string();
+    w.address(&next);
+    w.press("Import");
+    w.press("Modified");
+    w.press("Import");
+    assert_eq!(w.editor.directory, next);
+    assert_eq!(w.board().dir, w._dir.path());
+    w.press("Sort");
+    w.press("Descending");
+    assert_eq!(w.editor.directory, old);
+    assert!(w.board().can_step(false));
+    w.address(&next);
+    w.key(Key::Enter);
+    w.wait_for_label("Save before opening the folder?");
+    w.press("Cancel");
+    assert_eq!(w.editor.directory, old);
+    assert!(w.board().can_step(false));
+    w.address(&next);
+    w.press("Undo");
+    assert_eq!(w.editor.directory, old);
+    assert!(w.board().can_step(true));
+}
+
+#[test]
+fn address_exact_enter_and_live_refresh_leave_the_project_alone_until_open() {
+    let mut w = Window::new();
+    w.load();
+    let dir = w._dir.path().to_path_buf();
+    let next = dir.join("album");
+    std::fs::create_dir(dir.join("album-b")).unwrap();
+    let path = next.display().to_string();
+    w.address(&path);
+    let slash = std::path::MAIN_SEPARATOR;
+    let other = format!("album-b{slash}");
+    w.wait_for_label(&other);
+    let end = w.rect(&path).right();
+    assert!(w.rect(&other).left() < end, "{:?}", w.labels);
+    assert!(w.rect(&other).left() > end - 55.);
+    assert!(w.labels.iter().any(|(s, _)| s == &format!("-b{slash}")));
+    // 不触发手动刷新。焦点仍在输入框时，缓存到期应能发现后来创建的目录。
+    std::fs::create_dir(&next).unwrap();
+    w.wait_for_label(&format!("album{slash}"));
+    assert_eq!(w.board().dir, dir);
+    w.key(Key::Enter);
+    w.wait_for(|w| w.board().dir == next);
+    assert_eq!(w.editor.directory, path);
+    assert!(!w.editor.dialog_open());
+}
+
+#[test]
+fn address_bad_parent_and_failed_open_preserve_the_old_project() {
+    let mut w = Window::new();
+    w.load();
+    let old = w.editor.directory.clone();
+    let path = w
+        ._dir
+        .path()
+        .join("not here")
+        .join("missing")
+        .display()
+        .to_string();
+    w.address(&path);
+    w.wait_for(|w| {
+        w.labels
+            .iter()
+            .any(|(s, _)| s.starts_with("Cannot read folder"))
+    });
+    w.key(Key::Enter);
+    w.wait_for(|w| w.editor.message.contains("failed"));
+    assert_eq!(w.editor.directory, path);
+    assert_eq!(w.board().dir, w._dir.path());
+    assert_eq!(w.board().current().len(), 3);
+    w.address(&path);
+    w.key(Key::Escape);
+    assert_eq!(w.editor.directory, old);
+}

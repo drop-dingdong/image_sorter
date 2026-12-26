@@ -1,6 +1,5 @@
 //! 两行工具栏。文件夹和导入偏好始终可用，当前工程的命令集中在第二行。
 use super::{Editor, Next, export, header_button, preferences, search, subfolders, view};
-use crate::dir::{InputState, RectHintInput};
 use egui::{Button, Key, Modifiers, Ui, vec2};
 
 impl Editor {
@@ -23,35 +22,39 @@ impl Editor {
         ui.set_height(26.);
         ui.spacing_mut().interact_size.y = 24.;
         ui.strong("Folder");
-        let compact = ui.available_width() < 810.;
-        let import_width = if compact { 92. } else { 236. };
+        // 优先留出可编辑的路径宽度，剩余空间连续分配给 Import。
+        let import_width = (ui.available_width() - 650.).clamp(92., 236.);
         let width = ui.available_width()
             - import_width
             - OPEN
             - REFRESH
             - SUBFOLDERS
             - 4. * ui.spacing().item_spacing.x;
-        let rect = ui.allocate_space(vec2(width.max(120.), 24.)).1;
-        RectHintInput::new_with_specifal_font_size(
+        let enter = self.address.show(
+            ui,
             &mut self.directory,
-            &mut InputState::Active,
-            "project-dir",
-            17.,
-            rect,
-        )
-        .show_with_action(ui, None);
+            self.board.as_ref().map(|b| b.dir.as_path()),
+            width.max(120.),
+            shortcut,
+        );
         let open = ui
-            .add_sized([OPEN, 24.], Button::new("Open"))
+            .add_enabled_ui(!self.directory.is_empty(), |ui| {
+                ui.add_sized(vec2(OPEN, 24.), Button::new("Open"))
+            })
+            .inner
             .on_hover_text(
                 "Open from disk using the saved order. Only new files use Import settings.",
             )
-            .clicked();
+            .clicked()
+            || enter;
         let refresh = ui.add_enabled_ui(self.board.is_some(), |ui| {
                 ui.add_sized([REFRESH, 24.], Button::new("Refresh"))
-                    .on_hover_text("F5 · Scan for new and missing images. Keep unsaved edits, history and browsing position.")
+                    .on_hover_text("Refresh the open project and keep unsaved edits, history and browsing position. F5 in the address only reloads suggestions.")
                     .clicked()
             }).inner;
-        preferences::import_menu(ui, &mut self.prefs.initial, import_width, compact);
+        ui.allocate_ui(vec2(import_width, 24.), |ui| {
+            preferences::import_menu(ui, &mut self.prefs.initial, import_width);
+        });
         let mut label = "Subfolders".to_owned();
         if let Some(b) = &self.board {
             let depth = b.project.scan_options().depth;
@@ -87,7 +90,7 @@ impl Editor {
     }
 
     fn command_row(&mut self, ui: &mut Ui, shortcut: bool, actions: &mut view::Actions) {
-        ui.spacing_mut().item_spacing.x = if ui.available_width() < 900. { 5. } else { 9. };
+        ui.spacing_mut().item_spacing.x = ((ui.available_width() - 768.) / 33. + 5.).clamp(5., 9.);
         ui.spacing_mut().interact_size.y = 24.;
         let loaded = self.board.is_some();
         let keys = shortcut && loaded && !ui.ctx().egui_wants_keyboard_input();
@@ -249,6 +252,27 @@ mod tests {
                     },
                 ],
             );
+        }
+    }
+
+    #[test]
+    fn import_resizes_continuously_without_shifting_the_address_or_other_controls() {
+        let ctx = Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut editor = Editor {
+            directory: "folder".into(),
+            ..Default::default()
+        };
+        editor.prefs.initial.descending = true;
+        let mut previous = frame(&ctx, &mut editor, 800., vec![]);
+        for width in 801..=1024 {
+            let labels = frame(&ctx, &mut editor, width as f32, vec![]);
+            for name in ["Open", "Refresh", "Subfolders"] {
+                let dx = labels[name].left() - previous[name].left();
+                assert!((-0.1..=1.1).contains(&dx), "{width} {name} moved {dx}");
+            }
+            assert_eq!(labels["folder"].left(), previous["folder"].left());
+            previous = labels;
         }
     }
 

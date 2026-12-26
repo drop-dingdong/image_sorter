@@ -84,15 +84,17 @@ const CHOICES: [(SortBy, &str); 5] = [
     (Size, "File size"),
     (Extension, "File type"),
 ];
-pub fn import_menu(ui: &mut Ui, order: &mut ImportSettings, width: f32, compact: bool) {
+pub fn import_menu(ui: &mut Ui, order: &mut ImportSettings, width: f32) {
     let by = CHOICES.iter().find(|(k, _)| *k == order.by).unwrap().1;
     let direction = if order.descending {
         "Descending"
     } else {
         "Ascending"
     };
-    let label = if compact {
+    let label = if width < 132. {
         "Import".to_string()
+    } else if width < 210. {
+        format!("Import · {by}")
     } else {
         format!("Import · {by} · {direction}")
     };

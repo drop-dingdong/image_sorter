@@ -7,6 +7,14 @@ pub(super) fn show(ui: &Ui) -> bool {
         ui.heading("Keyboard and mouse shortcuts");
         ui.separator();
         egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 150.).min(500.)).show(ui, |ui| {
+            section(ui, "Folder address", &[
+                ("Ctrl + L", "Select the folder address. An amber border marks an unopened path."),
+                ("Up / Down", "Choose a folder. Left and Right move the text cursor."),
+                ("Tab / click a folder", "Complete the path and keep typing."),
+                ("Enter", "Accept an explicit choice, otherwise open the typed path."),
+                ("Esc", "Dismiss suggestions, then restore the current folder."),
+                ("F5 in the address", "Reload suggestions. Refresh always scans the open project."),
+            ]);
             section(ui, "Selection", &[
                 ("Ctrl + click", "Toggle a card. Select within one panel and level."),
                 ("Shift + click", "Select a range. Add Ctrl to keep earlier selections."),
