@@ -153,7 +153,10 @@ impl<'a> HintInputString<'a> {
             _ => (),
         }
         let font_id = self.font_id.clone();
-        self.hint_key_process(&mut state, ui); // hint_key_process将优先消耗 rightarrow 和 enter
+        // 避免目录补全截获分组重命名等其他输入框的 Enter 和方向键。
+        if ui.is_enabled() && state.text_edit_state.focused {
+            self.hint_key_process(&mut state, ui);
+        }
         let response = self.text_edit_ui(&mut state, ui);
         self.update_state(&mut state, ui);
         if (state.content_state.warning && state.warning_index == 0) || state.warning_index != 0 {

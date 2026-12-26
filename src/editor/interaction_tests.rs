@@ -1,0 +1,348 @@
+//! 以最小窗口运行真实工作区，检查弹窗、跨帧输入和布局切换，不写入用户偏好。
+use super::*;
+use crate::project::{Item, Panel};
+use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
+
+struct Window {
+    ctx: Context,
+    editor: Editor,
+    labels: Vec<(String, Rect)>,
+    _dir: tempfile::TempDir,
+}
+
+impl Window {
+    fn new() -> Self {
+        let ctx = Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        Self {
+            ctx,
+            editor: Editor::default(),
+            labels: vec![],
+            _dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn load(&mut self) {
+        let root = self._dir.path();
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"] {
+            std::fs::write(root.join(name), []).unwrap();
+        }
+        let mut b = Board::open(root.into(), Default::default()).unwrap();
+        b.project
+            .move_items(Panel::Pending, &[0, 1, 2, 3], Panel::Ordered(&[]), 0)
+            .unwrap();
+        b.project.group(&[], 0..2, "same".into()).unwrap();
+        b.project.group(&[], 1..2, "same".into()).unwrap();
+        b.save().unwrap();
+        self.editor.directory = root.display().to_string();
+        self.editor.board = Some(b);
+        self.idle();
+    }
+
+    fn board(&self) -> &Board {
+        self.editor.board.as_ref().unwrap()
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let output = self.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 540.))),
+                events,
+                ..Default::default()
+            },
+            |ui| self.editor.show(ui),
+        );
+        self.labels = output
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                let Shape::Text(t) = s.shape else { return None };
+                Some((
+                    t.galley.text().to_owned(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                ))
+            })
+            .collect();
+    }
+
+    fn idle(&mut self) {
+        self.frame(vec![]);
+        self.frame(vec![]);
+    }
+
+    fn rect(&self, label: &str) -> Rect {
+        self.labels
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("missing {label} in {:?}", self.labels))
+            .1
+    }
+
+    fn key(&mut self, key: Key) {
+        self.frame(
+            [true, false]
+                .into_iter()
+                .map(|pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                })
+                .collect(),
+        );
+        self.idle();
+    }
+
+    fn click(&mut self, pos: Pos2, button: PointerButton) {
+        for pressed in [true, false] {
+            self.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        self.idle();
+    }
+
+    fn press(&mut self, label: &str) {
+        self.click(self.rect(label).center(), PointerButton::Primary);
+    }
+}
+
+#[test]
+fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
+    let mut w = Window::new();
+    w.idle();
+    let commands = [
+        "Undo",
+        "Redo",
+        "Save order",
+        "Auto-save",
+        "Export",
+        "Find images",
+        "Preview selection",
+        "View",
+        "Help",
+    ];
+    let positions = commands.map(|name| w.rect(name));
+    for action in [
+        "Undo",
+        "Redo",
+        "Save order",
+        "Export",
+        "Find images",
+        "Preview selection",
+    ] {
+        w.press(action);
+        assert!(w.editor.search.is_none() && !w.editor.dialog_open());
+    }
+    w.press("Auto-save");
+    assert!(w.editor.prefs.autosave);
+    w.key(Key::F1);
+    assert!(w.editor.help);
+    assert!(w.rect("Close").bottom() <= 540.);
+    w.key(Key::Escape);
+    assert!(!w.editor.help);
+    w.load();
+    assert_eq!(positions, commands.map(|name| w.rect(name)));
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .selection
+        .replace(Lane::Ordered, [1]);
+    w.press("Help");
+    assert!(w.editor.help);
+    w.press("Close");
+    assert!(!w.editor.help && w.board().selection.len() == 1);
+    assert!(!w.board().has_changes());
+}
+
+#[test]
+fn f2_only_renames_one_ordered_group_and_enter_is_undoable() {
+    let mut w = Window::new();
+    w.load();
+    for (lane, indices) in [
+        (Lane::Ordered, vec![0, 1]),
+        (Lane::Ordered, vec![2]),
+        (Lane::Pending, vec![0]),
+    ] {
+        w.editor
+            .board
+            .as_mut()
+            .unwrap()
+            .selection
+            .replace(lane, indices);
+        w.key(Key::F2);
+        assert!(w.editor.rename.is_none());
+    }
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .selection
+        .replace(Lane::Ordered, [1]);
+    w.key(Key::F2);
+    assert!(w.editor.rename.is_some());
+    w.frame(vec![Event::Text("测试".into())]);
+    w.key(Key::Enter);
+    assert!(w.editor.rename.is_none(), "{:?}", w.labels);
+    let b = w.board();
+    assert!(matches!(&b.current()[0], Item::Group(g) if g.name == "same"));
+    assert!(matches!(&b.current()[1], Item::Group(g) if g.name == "测试"));
+    w.press("Undo");
+    assert!(!w.board().has_changes());
+    w.press("Redo");
+    assert!(matches!(&w.board().current()[1], Item::Group(g) if g.name == "测试"));
+}
+
+#[test]
+fn group_navigation_rename_cancel_and_ungroup_restore_path() {
+    let mut w = Window::new();
+    w.load();
+    let pos = w.rect("same").center();
+    let pending = w.rect("Sort");
+    w.click(pos, PointerButton::Primary);
+    w.click(pos, PointerButton::Primary);
+    assert!(w.editor.viewer.is_none() && w.editor.rename.is_none());
+    assert_eq!(w.board().path, [0]);
+    assert_eq!(w.rect("Sort"), pending);
+    w.press("same/");
+    w.press("same/");
+    assert!(w.editor.rename.is_some(), "{:?}", w.labels);
+    w.frame(vec![Event::Text("  ".into())]);
+    w.key(Key::Enter);
+    assert!(w.editor.rename.is_some());
+    w.key(Key::Escape);
+    assert!(!w.board().can_step(false));
+    assert_eq!(w.board().group_name(), "same");
+    w.key(Key::F2);
+    w.frame(vec![Event::Text("inside".into())]);
+    w.press("Rename");
+    assert_eq!(w.board().group_name(), "inside");
+    w.press("Group");
+    w.press("Ungroup");
+    assert!(w.board().path.is_empty());
+    assert_eq!(w.board().current().len(), 4);
+    w.press("Undo");
+    assert_eq!(w.board().path, [0]);
+    w.press("Up");
+    assert!(w.board().path.is_empty());
+    assert!(w.board().focus == Some(Source(Lane::Ordered, 0)));
+}
+
+#[test]
+fn right_click_ungroup_and_pending_sort_are_separate_undo_steps() {
+    let mut w = Window::new();
+    w.load();
+    w.click(w.rect("same").center(), PointerButton::Secondary);
+    w.press("Ungroup");
+    assert_eq!(w.board().current().len(), 4);
+    assert_eq!(w.board().selection.len(), 2);
+    w.press("Sort");
+    w.press("Descending");
+    assert_eq!(
+        w.board().project.pending()[0],
+        Item::Image {
+            file: "f.jpg".into()
+        }
+    );
+    w.press("Undo");
+    assert_eq!(
+        w.board().project.pending()[0],
+        Item::Image {
+            file: "e.jpg".into()
+        }
+    );
+    w.press("Undo");
+    assert_eq!(w.board().current().len(), 3);
+    assert!(!w.board().has_changes());
+}
+
+#[test]
+fn dragging_to_up_moves_the_child_out_instead_of_appending() {
+    let mut w = Window::new();
+    w.load();
+    w.press("same");
+    let start = w.rect("a.jpg").center();
+    let up = w.rect("Up").center();
+    let pointer = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    w.frame(vec![Event::PointerMoved(start), pointer(start, true)]);
+    w.frame(vec![Event::PointerMoved(start - vec2(0., 20.))]);
+    assert!(w.editor.drag.is_some());
+    w.frame(vec![Event::PointerMoved(up)]);
+    w.frame(vec![pointer(up, false)]);
+    w.idle();
+    assert_eq!(w.board().path, [0]);
+    assert!(matches!(w.board().current(), [Item::Image {file}] if file == "b.jpg"));
+    assert!(matches!(&w.board().project.ordered()[1], Item::Image {file} if file == "a.jpg"));
+    w.press("Undo");
+    assert_eq!(w.board().current().len(), 2);
+    w.press("./");
+    assert!(w.board().path.is_empty());
+}
+
+#[test]
+fn long_paths_fit_and_hidden_ancestors_are_addressable_in_narrow_panel() {
+    let mut w = Window::new();
+    w.load();
+    w.editor.prefs.split = 0.45;
+    let b = w.editor.board.as_mut().unwrap();
+    b.project.rename_group(&[0], "abc".repeat(33)).unwrap();
+    b.project.group(&[0], 0..1, "abc".repeat(33)).unwrap();
+    b.project.group(&[0, 0], 0..1, "abc".repeat(33)).unwrap();
+    b.path = vec![0, 0, 0];
+    w.idle();
+    let group = w.rect("Group");
+    let current = w
+        .labels
+        .iter()
+        .find(|(t, _)| t.starts_with("abc") && t.ends_with('/'))
+        .unwrap()
+        .1;
+    assert!(current.right() < group.left());
+    assert!(group.right() < w.rect("Pending  2").left());
+    w.press("…/");
+    let pos = w
+        .labels
+        .iter()
+        .find(|(t, _)| t.starts_with("1  abc"))
+        .unwrap()
+        .1
+        .center();
+    w.click(pos, PointerButton::Primary);
+    assert_eq!(w.board().path, [0]);
+}
+
+#[test]
+fn current_name_context_menu_and_f2_leave_staged_groups_read_only() {
+    let mut w = Window::new();
+    w.load();
+    w.click(w.rect("same").center(), PointerButton::Secondary);
+    w.press("Enter group");
+    w.click(w.rect("same/").center(), PointerButton::Secondary);
+    w.press("Rename");
+    assert!(w.editor.rename.is_some());
+    w.press("Cancel");
+    assert!(!w.board().has_changes());
+    w.key(Key::Escape);
+    assert!(w.board().path.is_empty());
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Ordered, 0), Target::Gap(Lane::Pending, 0))
+        .unwrap();
+    b.selection.replace(Lane::Pending, [0]);
+    w.idle();
+    w.key(Key::F2);
+    assert!(w.editor.rename.is_none());
+    assert!(w.board().selection.contains(Source(Lane::Pending, 0)));
+}

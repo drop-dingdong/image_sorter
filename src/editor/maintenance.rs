@@ -409,7 +409,6 @@ impl super::Editor {
                 if entry.lane == Lane::Excluded {
                     self.prefs.collapsed = false;
                 }
-                self.group_name = b.group_name().into();
                 self.message = format!("Missing · {}", entry.file);
             }
             Action::Refresh => {
@@ -430,7 +429,6 @@ impl super::Editor {
                     Ok(()) => format!("{message} · {} missing · Ctrl+Z to undo", b.missing.len()),
                     Err(e) => e.to_string(),
                 };
-                self.group_name = b.group_name().into();
             }
         }
         self.maintenance = None;

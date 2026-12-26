@@ -1,7 +1,8 @@
 use super::{
     Board, Lane, Source, Target, Tile,
     cache::{Cache, Picture, State},
-    preferences::Preferences,
+    groups::{Command, GroupTarget},
+    preferences::{self, Preferences},
     scroll::{self, CARD_HEIGHT},
 };
 use crate::project::{Group, Item};
@@ -53,8 +54,9 @@ pub(super) struct Actions {
     pub preview_selection: bool,
     pub group_at: Option<usize>,
     pub split_pending: Option<usize>,
-    pub navigate: bool,
-    pub error: Option<String>,
+    pub group: Option<Command>,
+    pub sort: Option<crate::project::ImportSettings>,
+    rename_key: Option<GroupTarget>,
 }
 
 const ACCENT: Color32 = Color32::from_rgb(25, 96, 163);
@@ -388,16 +390,13 @@ fn panel(
     cache: &mut Cache,
 ) {
     let mut child = ui.new_child(UiBuilder::new().id_salt(lane).max_rect(area.shrink(10.)));
-    let name = match lane {
-        Lane::Ordered => "Ordered",
-        Lane::Pending => "Pending",
-        Lane::Excluded => "Excluded",
-    };
     let n = b.len(lane);
     let pointer = primary_release(ui)
         .map(|p| p.0)
         .or_else(|| ui.input(|i| i.pointer.interact_pos()));
-    let over = drag.is_some() && pointer.is_some_and(|p| area.contains(p));
+    // 标题中的 Up 有自己的投放语义。其余标题控件都不能触发末尾追加。
+    let over = drag.is_some()
+        && pointer.is_some_and(|p| area.contains(p) && p.y >= area.top() + 10. + HEADER_HEIGHT);
     let blocked = over && drag.is_some_and(|d| !d.accepts(lane));
     let active = over && !blocked;
     actions.blocked |= blocked;
@@ -412,13 +411,7 @@ fn panel(
             Color32::from_gray(232)
         },
     );
-    child.horizontal(|ui| {
-        if lane == Lane::Excluded && ui.button(if prefs.collapsed { "+" } else { "−" }).clicked()
-        {
-            prefs.collapsed = !prefs.collapsed;
-        }
-        ui.heading(format!("{name}    {n}"));
-    });
+    panel_header(&mut child, b, lane, actions, drag, prefs);
     if lane == Lane::Excluded && prefs.collapsed {
         return;
     }
@@ -452,8 +445,9 @@ fn panel(
         return;
     }
     let (cols, gap) = grid(child.available_width() - gutter, n);
-    let reveal = match b.focus {
-        Some(Source(l, i)) if b.reveal && l == lane => Some(i),
+    let reveal = match (lane, actions.rename_key, b.focus) {
+        (Lane::Ordered, Some(GroupTarget::Card(i)), _) => Some(i),
+        (_, _, Some(Source(l, i))) if b.reveal && l == lane => Some(i),
         _ => None,
     };
     let inserted = if lane == Lane::Pending {
@@ -527,10 +521,22 @@ fn panel(
                         ui.painter()
                             .rect_stroke(rect, 6., (2., ACCENT), egui::StrokeKind::Inside);
                     }
-                    let staged = lane == Lane::Pending && matches!(b.tile(source), Tile::Folder(_));
+                    let folder = matches!(b.tile(source), Tile::Folder(_));
+                    let staged = lane == Lane::Pending && folder;
+                    if lane == Lane::Ordered && folder && actions.rename_key == Some(GroupTarget::Card(i)) {
+                        actions.group = Some(Command::Rename(GroupTarget::Card(i), caption.left_top()));
+                    }
                     if (lane == Lane::Ordered || selected || staged) && drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
+                            if lane == Lane::Ordered && folder && count == 1 {
+                                if ui.button("Enter group").clicked() {
+                                    actions.group = Some(Command::Enter(i));
+                                    ui.close();
+                                }
+                                group_menu(ui, GroupTarget::Card(i), caption.left_top(), actions);
+                                ui.separator();
+                            }
                             if lane == Lane::Ordered
                                 && ui.button(format!("Create group ({count})")).clicked()
                             {
@@ -704,17 +710,34 @@ fn hidden_ancestors(widths: &[f32], available: f32) -> usize {
     0
 }
 
-fn breadcrumbs(ui: &mut Ui, board: &Board, width: f32) -> Option<usize> {
+fn group_menu(ui: &mut Ui, target: GroupTarget, anchor: egui::Pos2, actions: &mut Actions) {
+    if ui.button("Rename").clicked() {
+        actions.group = Some(Command::Rename(target, anchor));
+        ui.close();
+    }
+    if ui.button("Ungroup").clicked() {
+        actions.group = Some(Command::Ungroup(target));
+        ui.close();
+    }
+}
+
+fn breadcrumbs(ui: &mut Ui, board: &Board, actions: &mut Actions) -> egui::Pos2 {
+    if board.path.is_empty() {
+        return ui
+            .label("./")
+            .on_hover_text("Top level of Ordered")
+            .rect
+            .left_top();
+    }
     let names: Vec<_> = board.group_names().collect();
     let full = format!(
         "{}  ·  ./{}/",
         super::board::position(board.path.iter().copied()),
         names.join("/")
     );
-    let mut jump = None;
     ui.spacing_mut().item_spacing.x = 2.;
     if ui.link("./").on_hover_text(&full).clicked() {
-        jump = Some(0);
+        actions.group = Some(Command::Jump(0));
     }
     let font = egui::TextStyle::Body.resolve(ui.style());
     let painter = ui.painter().clone();
@@ -728,40 +751,127 @@ fn breadcrumbs(ui: &mut Ui, board: &Board, width: f32) -> Option<usize> {
         .iter()
         .map(|n| measure(n) + measure("/") + 2.)
         .collect();
-    let mut available = width - measure("./") - 6.;
+    let available = ui.available_width();
     let skip = if widths.iter().sum::<f32>() > available && names.len() > 1 {
-        available -= measure("…/") + 16.;
-        hidden_ancestors(&widths, available)
+        hidden_ancestors(&widths, available - measure("…/") - 18.)
     } else {
         0
     };
     if skip > 0 {
         ui.menu_button("…/", |ui| {
-            for (i, name) in names[..skip].iter().enumerate() {
-                if ui
-                    .button(format!(
-                        "{}  {}",
-                        i + 1,
-                        shorten(name, |s| s.chars().count() <= 28)
-                    ))
-                    .on_hover_text(*name)
-                    .clicked()
-                {
-                    jump = Some(i + 1);
-                    ui.close();
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(280.)
+                .show(ui, |ui| {
+                    for (i, name) in names[..skip].iter().enumerate() {
+                        let short = shorten(name, |s| s.chars().count() <= 28);
+                        if ui
+                            .button(format!("{}  {short}", i + 1))
+                            .on_hover_text(*name)
+                            .clicked()
+                        {
+                            actions.group = Some(Command::Jump(i + 1));
+                            ui.close();
+                        }
+                    }
+                });
         });
     }
-    for (i, name) in names.iter().enumerate().skip(skip) {
-        let text = shorten(name, |s| measure(s) + measure("/") + 2. <= available);
-        if i + 1 == names.len() {
-            ui.label(format!("{text}/")).on_hover_text(&full);
-        } else if ui.link(format!("{text}/")).on_hover_text(&full).clicked() {
-            jump = Some(i + 1);
+    for (i, name) in names[..names.len() - 1].iter().enumerate().skip(skip) {
+        if ui.link(format!("{name}/")).on_hover_text(&full).clicked() {
+            actions.group = Some(Command::Jump(i + 1));
         }
     }
-    jump
+    let text = shorten(names.last().unwrap(), |s| {
+        measure(s) + measure("/") + 2. <= ui.available_width()
+    });
+    let current = ui
+        .add(
+            egui::Label::new(format!("{text}/"))
+                .sense(Sense::click())
+                .truncate(),
+        )
+        .on_hover_text(format!(
+            "{full}\nDouble-click to rename or right-click for group actions."
+        ));
+    let anchor = current.rect.left_top();
+    // egui 可能把刚进入组后的两次点击算作三击。只接受发生在同一路径末段的连续点击。
+    let rename = current.clicked() && {
+        let id = current.id.with(("last-click", &board.dir, &board.path));
+        let now = ui.input(|i| i.time);
+        let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+        let previous = ui.data_mut(|d| {
+            let time = d.get_temp::<f64>(id);
+            d.insert_temp(id, now);
+            time
+        });
+        (current.double_clicked() || current.triple_clicked())
+            && previous.is_some_and(|t| now - t < delay)
+    };
+    if rename || actions.rename_key == Some(GroupTarget::Current) {
+        actions.group = Some(Command::Rename(GroupTarget::Current, anchor));
+    }
+    current.context_menu(|ui| group_menu(ui, GroupTarget::Current, anchor, actions));
+    anchor
+}
+
+const HEADER_HEIGHT: f32 = 26.;
+
+fn panel_header(
+    ui: &mut Ui,
+    b: &Board,
+    lane: Lane,
+    actions: &mut Actions,
+    drag: Option<Drag>,
+    prefs: &mut Preferences,
+) {
+    ui.horizontal(|ui| {
+        ui.set_height(HEADER_HEIGHT);
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.spacing_mut().interact_size.y = 22.;
+        let name = match lane {
+            Lane::Ordered => "Ordered",
+            Lane::Pending => "Pending",
+            Lane::Excluded => "Excluded",
+        };
+        if lane == Lane::Excluded && ui.button(if prefs.collapsed { "+" } else { "−" }).clicked() {
+            prefs.collapsed = !prefs.collapsed;
+        }
+        let title = format!("{name}  {}", b.len(lane));
+        if ui.available_width() < 220. {
+            ui.strong(title);
+        } else {
+            ui.heading(title);
+        }
+        if lane == Lane::Pending {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                actions.sort = preferences::pending_menu(ui);
+            });
+        }
+        if lane != Lane::Ordered {
+            return;
+        }
+        let nested = !b.path.is_empty();
+        let up = ui.add_enabled(nested, egui::Button::new("Up"))
+            .on_hover_text("Return to the parent. Drop here to move items up and stay in this group while it has items.");
+        if nested && up.clicked() {
+            actions.group = Some(Command::Jump(b.path.len() - 1));
+        }
+        if nested && drag.is_some() && primary_release(ui).map_or_else(|| up.contains_pointer(), |p| up.rect.contains(p.0)) {
+            actions.target = Some(Target::Parent);
+        }
+        let width = (ui.available_width() - 60.).max(40.);
+        let anchor = ui.allocate_ui_with_layout(vec2(width, HEADER_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
+                breadcrumbs(ui, b, actions)
+            }).inner;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled_ui(nested, |ui| {
+                ui.menu_button("Group", |ui| group_menu(ui, GroupTarget::Current, anchor, actions))
+                    .response.on_hover_text("Rename or ungroup the current group");
+            });
+        });
+    });
 }
 
 // 保留按下时指针与分隔线的距离。按下前的移动和拖过边界的距离都不能累加。
@@ -781,69 +891,9 @@ fn dragged_center(divider: &egui::Response) -> Option<egui::Pos2> {
     Some(pointer - grab)
 }
 
-fn navigation_row(
-    ui: &mut Ui,
-    b: &mut Board,
-    name: &mut String,
-    actions: &mut Actions,
-    drag: Option<Drag>,
-    go_up: bool,
-) {
-    // 顶层提示和组内导航共用一行，切换层级时保持下方面板的位置。
-    let height = ui.spacing().interact_size.y.max(24.);
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_min_height(height);
-            if b.path.is_empty() {
-                ui.add(egui::Label::new("Ctrl-click to toggle, Shift-click for a range, or drag empty space to select. Esc clears the selection.").truncate())
-                    .on_hover_text("Drag a selected card to move the selection in display order.\nDrop on a selected card to gather there, or on an unselected Ordered card to group.\nDrop at an edge to insert, or on blank space to append. Esc cancels the drag.");
-                return;
-            }
-            let up = ui
-                .button("Up")
-                .on_hover_text("Click to return to the parent. Drop an item here to move it out and stay in this group while it has items.");
-            let mut jump = if up.clicked() || go_up {
-                Some(b.path.len() - 1)
-            } else {
-                None
-            };
-            if drag.is_some() && (primary_release(ui).map_or_else(|| up.contains_pointer(), |p| up.rect.contains(p.0))) {
-                actions.target = Some(Target::Parent);
-            }
-            let width = (ui.available_width() - 360.).max(120.);
-            let clicked = ui
-                .allocate_ui(vec2(width, height), |ui| breadcrumbs(ui, b, width))
-                .inner;
-            if clicked.is_some() {
-                jump = clicked;
-            }
-            ui.add(egui::TextEdit::singleline(name).desired_width(165.));
-            if ui.button("Rename").clicked()
-                && let Err(e) = b.edit(|b| b.project.rename_group(&b.path, name.clone()))
-            {
-                actions.error = Some(e.to_string());
-            }
-            if ui.button("Ungroup").clicked() {
-                match b.ungroup() {
-                    Ok(()) => actions.navigate = true,
-                    Err(e) => actions.error = Some(e.to_string()),
-                }
-            } else if let Some(depth) = jump {
-                b.focus = Some(Source(Lane::Ordered, b.path[depth]));
-                b.reveal = true;
-                b.path.truncate(depth);
-                actions.navigate = true;
-            }
-        },
-    );
-}
-
 pub(super) fn workspace(
     ui: &mut Ui,
     b: &mut Board,
-    name: &mut String,
     actions: &mut Actions,
     drag: Option<Drag>,
     prefs: &mut Preferences,
@@ -860,7 +910,12 @@ pub(super) fn workspace(
         ui.ctx().stop_dragging();
         ui.ctx().request_repaint();
     }
-    navigation_row(ui, b, name, actions, drag, escape && !clear);
+    if escape && !clear && !b.path.is_empty() {
+        actions.group = Some(Command::Jump(b.path.len() - 1));
+    }
+    if keys && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)) {
+        actions.rename_key = GroupTarget::for_shortcut(b);
+    }
     let area = ui.available_rect_before_wrap();
     let mut x = area.left() + area.width() * prefs.split.clamp(0.45, 0.74);
     let mut y = if prefs.collapsed {
@@ -933,7 +988,7 @@ pub(super) fn workspace(
         b.selection.replace(lane, 0..b.len(lane));
     }
     if keys
-        && !actions.navigate
+        && actions.group.is_none()
         && b.can_preview_selection()
         && ui.ctx().dragged_id().is_none()
         && ui.input_mut(|i| {
@@ -1004,14 +1059,20 @@ fn panel_area_stays_fixed_when_entering_and_leaving_groups() {
         .rename_group(&[0], "Long group name ".repeat(6))
         .unwrap();
     let ctx = egui::Context::default();
-    for width in [768., 1148.] {
+    for width in [320., 768., 1148.] {
         let mut area = |depth| {
             b.path.resize(depth, 0);
-            let mut name = b.group_name().to_owned();
             let mut rect = Rect::NOTHING;
             let _ = ctx.run_ui(Default::default(), |ui| {
                 ui.set_width(width);
-                navigation_row(ui, &mut b, &mut name, &mut Actions::default(), None, false);
+                panel_header(
+                    ui,
+                    &b,
+                    Lane::Ordered,
+                    &mut Actions::default(),
+                    None,
+                    &mut Preferences::default(),
+                );
                 rect = ui.available_rect_before_wrap();
             });
             rect
@@ -1219,15 +1280,7 @@ fn navigating_and_splitting_groups_keeps_widget_ids_stable() {
                 ..Default::default()
             },
             |ui| {
-                workspace(
-                    ui,
-                    b,
-                    &mut String::new(),
-                    &mut Actions::default(),
-                    None,
-                    &mut prefs,
-                    &mut cache,
-                );
+                workspace(ui, b, &mut Actions::default(), None, &mut prefs, &mut cache);
             },
         );
         out.shapes

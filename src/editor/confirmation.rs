@@ -290,7 +290,6 @@ impl Editor {
         self.board = Some(b);
         self.drag = None;
         self.viewer = None;
-        self.group_name.clear();
         self.cache.clear();
     }
 

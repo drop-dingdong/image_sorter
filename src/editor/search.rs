@@ -408,7 +408,6 @@ impl Editor {
             if page.lane() == Lane::Excluded {
                 self.prefs.collapsed = false;
             }
-            self.group_name = b.group_name().into();
             self.message = format!("Located · {}", page.file(b));
         }
         self.search = None;

@@ -568,6 +568,31 @@ impl Board {
         })
     }
 
+    pub(super) fn ungroup_card(&mut self, index: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            let Some(Item::Group(group)) = b.current().get(index) else {
+                return Err(Error::Position);
+            };
+            let count = group.children.len();
+            b.project.ungroup(&b.path, index)?;
+            b.selection.replace(Lane::Ordered, index..index + count);
+            b.focus = Some(Source(Lane::Ordered, index));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    pub(super) fn sort_pending(&mut self, order: ImportSettings) -> Result<(), Error> {
+        self.edit(|b| {
+            b.project.sort_pending(&b.dir, order);
+            if b.selection.lane() == Some(Lane::Pending) {
+                b.selection.clear();
+            }
+            b.focus = None;
+            Ok(())
+        })
+    }
+
     fn next_group_name(&self) -> String {
         let used: HashSet<_> = self
             .current()

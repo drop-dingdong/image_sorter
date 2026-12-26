@@ -116,12 +116,12 @@ pub fn import_menu(ui: &mut Ui, order: &mut ImportSettings, width: f32, compact:
             );
         })
         .response
-        .on_hover_text(format!("{by} · {direction}\nSort new files on Open or Refresh. Use Sort Pending for existing files."));
+        .on_hover_text(format!("{by} · {direction}\nSort new files on Open or Refresh. Use Sort in Pending for existing files."));
 }
 
 pub fn pending_menu(ui: &mut Ui) -> Option<ImportSettings> {
     let mut selected = None;
-    ui.menu_button("Sort Pending", |ui| {
+    ui.menu_button("Sort", |ui| {
         ui.strong("Apply once to Pending");
         egui::Grid::new("sort-pending").show(ui, |ui| {
             for (by, label) in CHOICES {

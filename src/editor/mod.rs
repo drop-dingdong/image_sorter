@@ -5,6 +5,10 @@ mod confirmation;
 mod decode;
 mod export;
 mod fonts;
+mod groups;
+mod help;
+#[cfg(test)]
+mod interaction_tests;
 mod maintenance;
 mod preferences;
 mod scan_job;
@@ -35,7 +39,9 @@ pub struct Editor {
     scan: Option<subfolders::Dialog>,
     maintenance: Option<maintenance::Dialog>,
     drag: Option<view::Drag>,
-    group_name: String,
+    rename: Option<groups::Rename>,
+    help: bool,
+    entered_by_click: bool,
     cache: cache::Cache,
     prefs: Preferences,
     prefs_dirty: bool,
@@ -79,12 +85,11 @@ impl Editor {
             || self.export.is_some()
             || self.scan.is_some()
             || self.maintenance.is_some()
+            || self.rename.is_some()
+            || self.help
     }
-}
 
-impl eframe::App for Editor {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let old = self.prefs.clone();
+    fn show(&mut self, ui: &mut Ui) {
         ui.painter()
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));
         egui::Frame::new().inner_margin(16).show(ui, |ui| {
@@ -110,9 +115,6 @@ impl eframe::App for Editor {
                 if let Some(exit) = viewer.show(ui, b, &mut self.cache) {
                     self.cache.leave_viewer();
                     viewer.finish(b, exit);
-                    if exit == viewer::Exit::Locate {
-                        self.group_name = b.group_name().to_owned();
-                    }
                     self.viewer = None;
                 }
                 return;
@@ -125,7 +127,7 @@ impl eframe::App for Editor {
             let mut actions = view::Actions::default();
             self.header(ui, &mut actions);
             self.status_bar(ui);
-            if self.search.is_some() {
+            if ui.is_enabled() && (self.search.is_some() || self.dialog_open()) {
                 lock_workspace(ui);
             }
             ui.separator();
@@ -133,13 +135,32 @@ impl eframe::App for Editor {
                 view::workspace(
                     ui,
                     b,
-                    &mut self.group_name,
                     &mut actions,
                     self.drag,
                     &mut self.prefs,
                     &mut self.cache,
                 );
-                if let Some(index) = actions.split_pending {
+                // 组卡片第一次单击就会换层，双击的第二次释放不能再打开同一位置的子项。
+                if ui.input(|i| i.pointer.primary_released())
+                    && std::mem::take(&mut self.entered_by_click)
+                    && ui.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                            || i.pointer
+                                .button_triple_clicked(egui::PointerButton::Primary)
+                    })
+                {
+                    actions.clicked = None;
+                }
+                if let Some(command) = actions.group {
+                    self.rename = command.apply(b, &mut self.message);
+                    ui.ctx().request_repaint();
+                } else if let Some(order) = actions.sort {
+                    self.message = match b.sort_pending(order) {
+                        Ok(()) => "Pending sorted".into(),
+                        Err(e) => e.to_string(),
+                    };
+                } else if let Some(index) = actions.split_pending {
                     self.message = match b.ungroup_pending(index) {
                         Ok(()) => "Pending group split. Undo restores the group.".into(),
                         Err(e) => e.to_string(),
@@ -149,7 +170,7 @@ impl eframe::App for Editor {
                         Ok(()) => "Group created".into(),
                         Err(e) => e.to_string(),
                     };
-                } else if actions.preview_selection && !actions.navigate {
+                } else if actions.preview_selection {
                     self.viewer = viewer::Viewer::selected(b);
                 } else if let Some(src) = actions.clicked {
                     match b.tile(src) {
@@ -159,11 +180,9 @@ impl eframe::App for Editor {
                             self.message =
                                 "Drag to Ordered to edit, or Split to ungroup here.".into();
                         }
-                        Tile::Folder(g) => {
-                            self.group_name = g.name.clone();
-                            b.focus = None;
-                            b.selection.clear();
-                            b.path.push(src.1);
+                        Tile::Folder(_) => {
+                            groups::Command::Enter(src.1).apply(b, &mut self.message);
+                            self.entered_by_click = true;
                         }
                     }
                 }
@@ -175,28 +194,14 @@ impl eframe::App for Editor {
                         self.message =
                             "Excluded accepts individual images only. Nothing moved.".into();
                     } else if let (Some(drag), Some(to)) = (self.drag.take(), actions.target) {
-                        let depth = b.path.len();
                         match b.place(drag.source, to) {
-                            Ok(()) => {
-                                self.message.clear();
-                                if b.path.len() != depth {
-                                    self.group_name = b.group_name().to_owned();
-                                }
-                            }
+                            Ok(()) => self.message.clear(),
                             Err(e) => self.message = format!("Cannot move: {e}"),
                         }
                     }
                 }
                 if !ui.input(|i| i.pointer.primary_down()) {
                     self.drag = None;
-                }
-                if let Some(err) = actions.error {
-                    self.message = err;
-                }
-                if actions.navigate {
-                    b.selection.clear();
-                    self.drag = None;
-                    self.group_name = b.group_name().to_owned();
                 }
             } else {
                 ui.add_space(60.);
@@ -222,8 +227,27 @@ impl eframe::App for Editor {
             }
             ui.ctx().request_repaint();
         }
+        if self.help
+            && (help::show(ui) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)))
+        {
+            self.help = false;
+            ui.ctx().request_repaint();
+        }
+        if let (Some(rename), Some(b)) = (&mut self.rename, &mut self.board)
+            && rename.show(ui, b, &mut self.message)
+        {
+            self.rename = None;
+            ui.ctx().request_repaint();
+        }
         self.maintenance(ui);
         self.confirmation(ui);
+    }
+}
+
+impl eframe::App for Editor {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let old = self.prefs.clone();
+        self.show(ui);
         self.prefs_dirty |= old != self.prefs;
         if self.prefs_dirty && !ui.input(|i| i.pointer.primary_down()) {
             self.prefs_dirty = false;
