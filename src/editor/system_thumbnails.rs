@@ -225,10 +225,7 @@ mod tests {
         if let Some((key, value)) = extra {
             png.add_text_chunk(key.into(), value.into()).unwrap();
         }
-        let mut data = vec![0; (width * height * 3) as usize];
-        for rgb in data.chunks_exact_mut(3) {
-            rgb[0] = 255;
-        }
+        let data = [255, 0, 0].repeat((width * height) as usize);
         png.write_header().unwrap().write_image_data(&data).unwrap();
     }
 

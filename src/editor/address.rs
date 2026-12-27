@@ -416,7 +416,7 @@ impl Address {
             i
         };
 
-        *text = format!("{parent}{}{separator}", &matches[target]);
+        *text = format!("{parent}{}{separator}", matches[target]);
         field.response.request_focus();
         field
             .state
