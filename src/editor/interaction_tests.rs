@@ -393,7 +393,7 @@ fn current_name_context_menu_and_f2_leave_staged_groups_read_only() {
 }
 
 impl Window {
-    fn address(&mut self, text: &str) {
+    fn focus_address(&mut self) {
         self.frame(vec![Event::Key {
             key: Key::L,
             physical_key: None,
@@ -402,6 +402,10 @@ impl Window {
             modifiers: Modifiers::COMMAND,
         }]);
         self.idle();
+    }
+
+    fn address(&mut self, text: &str) {
+        self.focus_address();
         self.frame(vec![Event::Paste(text.into())]);
         assert_eq!(self.editor.directory, text);
     }
@@ -557,6 +561,94 @@ fn address_mouse_scroll_refresh_and_background_results() {
     w.press(&format!("new folder{slash}"));
     assert_eq!(w.editor.directory, format!("{at}new folder{slash}"));
     assert!(w.editor.board.is_none());
+}
+
+#[test]
+fn settings_allow_multiple_changes_and_escape_only_closes_the_menu() {
+    let mut w = Window::new();
+    w.load();
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .selection
+        .replace(Lane::Ordered, [0]);
+    for (menu, first, second) in [
+        ("View", "File names", "Hover preview"),
+        ("Import", "Modified", "Descending"),
+    ] {
+        w.press(menu);
+        w.press(first);
+        w.press(second);
+        w.rect(first);
+        w.key(Key::Escape);
+        assert!(!egui::Popup::is_any_open(&w.ctx));
+        assert_eq!(w.board().selection.len(), 1, "{menu}");
+        w.press(menu);
+        w.rect(first);
+        w.press(menu);
+        assert!(!egui::Popup::is_any_open(&w.ctx));
+        w.press(menu);
+        w.press("Folder");
+        assert!(!egui::Popup::is_any_open(&w.ctx));
+    }
+    let prefs = &w.editor.prefs;
+    assert!(!prefs.names && !prefs.hover_preview);
+    assert_eq!(prefs.initial.by, crate::project::SortBy::Modified);
+    assert!(prefs.initial.descending);
+    assert!(!w.board().can_step(false));
+}
+
+#[test]
+fn real_edits_end_address_editing_even_without_a_draft() {
+    let mut w = Window::new();
+    w.load();
+    let current = w.editor.directory.clone();
+    w.focus_address();
+    let id = egui::Id::new("project-dir");
+    assert!(w.ctx.memory(|m| m.has_focus(id)));
+    assert!(w.editor.address.editing);
+    w.press("Sort");
+    w.press("Descending");
+    assert!(w.board().can_step(false));
+    assert!(!w.ctx.memory(|m| m.has_focus(id)));
+    assert!(!w.editor.address.editing);
+    assert_eq!(w.editor.directory, current);
+
+    let draft = w._dir.path().join("another").display().to_string();
+    w.address(&draft);
+    w.press("Sort");
+    w.press("Descending"); // 已是降序，这次没有改变工程。
+    assert!(!egui::Popup::is_any_open(&w.ctx));
+    assert_eq!(w.editor.directory, draft);
+    w.press("Undo");
+    assert_eq!(w.editor.directory, current);
+}
+
+#[cfg(windows)]
+#[test]
+fn typing_a_drive_waits_for_the_separator_and_accepts_both_slashes() {
+    let mut w = Window::new();
+    let dir = w._dir.path().to_owned();
+    std::fs::create_dir(dir.join("album")).unwrap();
+    w.address("C");
+    w.key(Key::F5);
+    w.idle();
+    assert!(!w.labels.iter().any(|(s, _)| s == "No matching folder"));
+    w.frame(vec![Event::Text(":".into())]);
+    w.key(Key::Tab);
+    assert_eq!(w.editor.directory, "C:");
+    assert!(!w.labels.iter().any(|(s, _)| s == "No matching folder"));
+    for separator in ["/", r"\"] {
+        let parent = dir.display().to_string().replace('\\', separator);
+        w.address(&format!("{parent}{separator}al"));
+        w.wait_for_label(r"album\");
+        w.key(Key::Tab);
+        assert_eq!(
+            w.editor.directory,
+            format!("{parent}{separator}album{separator}")
+        );
+    }
 }
 
 #[test]

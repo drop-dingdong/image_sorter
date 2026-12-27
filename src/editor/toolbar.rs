@@ -4,6 +4,7 @@ use egui::{Button, Key, Modifiers, Ui, vec2};
 
 impl Editor {
     pub(super) fn header(&mut self, ui: &mut Ui, actions: &mut view::Actions) {
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
         let shortcut = !self.dialog_open() && self.drag.is_none();
         let open = ui.horizontal(|ui| self.folder_row(ui, shortcut)).inner;
         ui.add(egui::Separator::default().horizontal().spacing(4.));
@@ -12,6 +13,10 @@ impl Editor {
         }
         let shortcut = shortcut && !self.dialog_open();
         ui.horizontal(|ui| self.command_row(ui, shortcut, actions));
+        // egui 关闭工具栏菜单时只读取 Esc。不要再让同一次按键清空多选或退出分组。
+        if popup_open && !egui::Popup::is_any_open(ui.ctx()) {
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        }
     }
 
     fn folder_row(&mut self, ui: &mut Ui, shortcut: bool) -> bool {

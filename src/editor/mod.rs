@@ -100,12 +100,12 @@ impl Editor {
     }
 
     fn show(&mut self, ui: &mut Ui) {
-        // 仅在有地址草稿时观察工程变化。Project 的三个面板共享 Arc，
+        // 地址编辑包括只聚焦但没有改动的情况。Project 的三个面板共享 Arc，
         // 不复制图片列表；浏览、选择和导入偏好变化都不丢弃草稿。
         let before = self
             .board
             .as_ref()
-            .filter(|b| b.dir.as_os_str() != self.directory.as_str())
+            .filter(|b| self.address.editing || b.dir.as_os_str() != self.directory.as_str())
             .map(|b| b.project.clone());
         ui.painter()
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));

@@ -19,6 +19,11 @@ const ROWS: usize = 8;
 const HINT_SPACE: i8 = 64;
 const REFRESH: f64 = 3.;
 
+// Windows 盘符尚未输入完整时，不能把它当作启动目录下一个不存在的文件夹。
+fn drive_prefix(text: &str) -> bool {
+    matches!(text.as_bytes(), [letter] | [letter, b':'] if letter.is_ascii_alphabetic())
+}
+
 fn split(text: &str) -> (&str, &str) {
     let end = text.rfind(path::is_separator).map_or(0, |i| i + 1);
     text.split_at(end)
@@ -100,6 +105,9 @@ impl Listing {
 
 #[derive(Default)]
 pub(super) struct Address {
+    // 即使没有改字，点击菜单或开始拖动也可能让输入框在操作完成前失焦。
+    // 记录这次编辑，直到确认、取消或实际修改工程后重置文本选区。
+    pub(super) editing: bool,
     listing: Listing,
     choice: Choice,
     hidden: bool,
@@ -252,6 +260,7 @@ impl Address {
         }
 
         let focused = ui.is_enabled() && field.response.has_focus();
+        self.editing |= focused;
         let mut open = false;
         if field.response.changed() {
             self.invalid = false;
@@ -341,6 +350,14 @@ impl Address {
         keys: &Keys,
         in_popup: bool,
     ) {
+        let drive = cfg!(windows) && drive_prefix(text);
+        if drive && text.ends_with(':') {
+            // C: 表示该盘的当前目录，不能自动补成根目录。Enter / Open 仍提交原文。
+            self.listing = Listing::default();
+            self.choice.clear();
+            self.invalid = false;
+            return;
+        }
         let (parent, prefix) = split(text);
         // 鼠标按下到松开之间保持当前列表，防止新增文件夹挤走正在点击的目标。
         if !in_popup {
@@ -368,6 +385,10 @@ impl Address {
         );
         if matches.is_empty() {
             self.choice.clear();
+            // 单个字母仍可匹配普通相对目录，仅压下盘符输入中的临时警告。
+            if drive {
+                return;
+            }
             let warning = match result {
                 Err(e) => e.as_str(),
                 Ok(_) if matches!(prefix, "" | "." | "..") => return,
@@ -513,4 +534,25 @@ fn suggestions(
             });
         });
     (area.response.rect, clicked)
+}
+
+#[test]
+fn only_an_initial_ascii_letter_with_optional_colon_is_a_drive_prefix() {
+    for input in ["C", "z", "A:", "d:"] {
+        assert!(drive_prefix(input));
+    }
+    for input in [
+        "",
+        "1",
+        "中",
+        "C:/",
+        r"C:\",
+        "C:album",
+        "AB",
+        "./a",
+        "foo/C:",
+        r"\\server",
+    ] {
+        assert!(!drive_prefix(input), "{input}");
+    }
 }

@@ -1,11 +1,17 @@
 use crate::project::{ImportSettings, SortBy};
-use egui::Ui;
+use egui::{
+    PopupCloseBehavior, Ui,
+    menu::{MenuButton, MenuConfig},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
+
+// 设置立即生效，可连续更改多项。Sort 等命令菜单仍在执行后关闭。
+const SETTINGS_CLOSE: PopupCloseBehavior = PopupCloseBehavior::CloseOnClickOutside;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -91,13 +97,15 @@ impl Preferences {
     }
 
     pub fn menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("View", |ui| {
-            ui.checkbox(&mut self.names, "File names");
-            ui.checkbox(&mut self.extensions, "Extensions");
-            ui.checkbox(&mut self.numbers, "Order badges");
-            ui.checkbox(&mut self.hover_preview, "Hover preview");
-            ui.checkbox(&mut self.collapsed, "Collapse Excluded");
-        });
+        MenuButton::new("View")
+            .config(MenuConfig::default().close_behavior(SETTINGS_CLOSE))
+            .ui(ui, |ui| {
+                ui.checkbox(&mut self.names, "File names");
+                ui.checkbox(&mut self.extensions, "Extensions");
+                ui.checkbox(&mut self.numbers, "Order badges");
+                ui.checkbox(&mut self.hover_preview, "Hover preview");
+                ui.checkbox(&mut self.collapsed, "Collapse Excluded");
+            });
     }
 }
 
@@ -128,7 +136,7 @@ pub fn import_menu(ui: &mut Ui, order: &mut ImportSettings, width: f32) {
         .height(300.)
         .truncate()
         .selected_text(label)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .close_behavior(SETTINGS_CLOSE)
         .show_ui(ui, |ui| {
             ui.strong("Sort new images");
             for (key, label) in CHOICES {
