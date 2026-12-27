@@ -113,6 +113,10 @@ fn source_names(
         let mut dir = root.clone();
         if !parent.is_empty()
             && !parent.split('/').all(|part| {
+                #[cfg(windows)]
+                if !super::source::windows_component(part) {
+                    return false;
+                }
                 dir.push(part);
                 fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
             })
@@ -175,6 +179,14 @@ fn invalid(message: impl Into<String>) -> io::Error {
 fn check_target(path: &Path) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(invalid("Enter a new folder name"));
+    }
+    #[cfg(windows)]
+    if !path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(super::source::windows_component)
+    {
+        return Err(invalid("Invalid Windows destination folder name"));
     }
     match fs::symlink_metadata(path) {
         Ok(_) => Err(io::Error::new(
@@ -478,19 +490,55 @@ impl Plan {
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
         }
         check_cancel()?;
-        #[cfg(target_os = "linux")]
-        {
-            use rustix::fs::{CWD, RenameFlags, renameat_with};
-            renameat_with(CWD, stage.path(), CWD, &self.target, RenameFlags::NOREPLACE)?;
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            check_target(&self.target)?;
-            fs::rename(stage.path(), &self.target)?;
-        }
+        publish(stage.path(), &self.target)?;
         let _ = stage.keep();
         Ok(())
     }
+}
+
+// 暂存目录和目标同级。即使检查后有其他程序抢先创建了空目录，也不能替换。
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, stage, CWD, target, RenameFlags::NOREPLACE)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    // canonicalize 返回带扩展前缀的绝对路径，支持长路径。目标尚不存在，只解析父目录。
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(invalid("NUL in export path"));
+        }
+        units.push(0);
+        Ok(units)
+    }
+    let parent = parent_of(target).canonicalize()?;
+    let child = |path: &Path| {
+        let name = path
+            .file_name()
+            .ok_or_else(|| invalid("Missing folder name"))?;
+        wide(&parent.join(name))
+    };
+    let from = child(stage)?;
+    let to = child(target)?;
+    // SAFETY: 两个缓冲区均为有效且以 NUL 结尾的宽字符串，调用结束前保持存活。
+    // flags = 0 不允许覆盖现有目标或跨卷复制。
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+    check_target(target)?;
+    fs::rename(stage, target)
 }
 
 #[cfg(test)]
@@ -822,6 +870,33 @@ mod tests {
             assert!(!out.exists());
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_aliases_before_export() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["NUL", "con.txt", "folder.", "album ", "folder:part"] {
+            let path = root.path().join(name);
+            assert_eq!(
+                check_target(&path).unwrap_err().kind(),
+                ErrorKind::InvalidInput
+            );
+            assert!(available_target(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn publish_itself_refuses_an_existing_empty_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join("stage");
+        let target = dir.path().join("已有目录");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("photo.png"), b"new").unwrap();
+        fs::create_dir(&target).unwrap();
+        assert!(publish(&stage, &target).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert!(stage.join("photo.png").exists());
     }
 
     #[test]

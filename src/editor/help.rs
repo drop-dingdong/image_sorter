@@ -1,6 +1,15 @@
 //! 工作区帮助随窗口高度滚动，空工程也可查看。
 use egui::{Key, Modal, Ui};
 
+// 快捷键输入统一使用 egui 的 Modifiers::COMMAND。仅替换固定提示，不改动用户文本。
+pub(super) fn shortcut(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(target_os = "macos") && text.contains("Ctrl") {
+        text.replace("Ctrl", "Cmd").into()
+    } else {
+        text.into()
+    }
+}
+
 pub(super) fn show(ui: &Ui) -> bool {
     let modal = Modal::new("workspace-help".into()).show(ui.ctx(), |ui| {
         ui.set_width(540.);
@@ -60,9 +69,9 @@ fn section(ui: &mut Ui, title: &str, rows: &[(&str, &str)]) {
     for &(key, text) in rows {
         ui.horizontal_top(|ui| {
             ui.allocate_ui(egui::vec2(166., 0.), |ui| {
-                ui.label(key);
+                ui.label(shortcut(key));
             });
-            ui.add(egui::Label::new(text).wrap());
+            ui.add(egui::Label::new(shortcut(text)).wrap());
         });
     }
 }

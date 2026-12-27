@@ -92,7 +92,7 @@ impl Dialog {
                     *status = format!("Exported {} to {}", image_count(job.total), self.target);
                     b.remember_pattern(&self.pattern);
                     if b.pattern_changed() {
-                        status.push_str(" · Ctrl+S saves the new pattern.");
+                        status.push_str(&super::help::shortcut(" · Ctrl+S saves the new pattern."));
                     }
                     return true;
                 }

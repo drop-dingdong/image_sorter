@@ -39,7 +39,7 @@ fn staged_record(dir: &Path, data: &[u8]) -> Result<NamedTempFile> {
 }
 
 // 同一目录的保存和恢复共用短期建议锁。锁住目录，避免替换主记录时失去互斥。
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn lock_directory(dir: &Path) -> io::Result<fs::File> {
     let directory = fs::File::open(dir)?;
     match directory.try_lock() {
@@ -124,7 +124,7 @@ impl Recovery {
     }
 
     pub fn restore(&self) -> Result<Option<PathBuf>> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _lock = lock_directory(&self.dir)?;
         verify(&self.dir, RECORD, self.original.as_deref())?;
         verify(&self.dir, BACKUP, Some(&self.backup))?;
@@ -180,7 +180,7 @@ impl Project {
     ) -> Result<Vec<u8>> {
         self.files()?;
         let data = serde_json::to_vec_pretty(self)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _lock = lock_directory(dir)?;
         let prior = previous(dir)?;
         if expected.is_some_and(|bytes| bytes != prior.as_deref()) {

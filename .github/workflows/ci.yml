@@ -39,7 +39,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev \
+            xvfb xauth xdotool libgl1-mesa-dri fonts-noto-cjk
 
       - name: Select stable Rust
         id: rust
@@ -74,9 +76,11 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
 
-      - name: Check Linux with X11 enabled alongside Wayland
+      - name: Open a folder and save from the X11 window
         if: runner.os == 'Linux'
-        run: cargo check --locked --all-targets --features eframe/x11
+        run: |
+          cargo build --locked
+          xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
       - name: Keep only dependencies in the debug cache
         if: steps.cache.outputs.cache-hit != 'true'

@@ -46,8 +46,42 @@ impl FileStamp {
     }
 }
 
+// 从其他系统复制来的工程可能包含 Windows 设备名、数据流或会被折叠的目录名。
+// 这些记录可以保留，但不能作为普通文件打开。
+#[cfg(any(windows, test))]
+pub(super) fn windows_component(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with([' ', '.'])
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(|c| c < ' ')
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap().trim_end_matches(' ');
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+    {
+        return false;
+    }
+    !stem.split_at_checked(3).is_some_and(|(prefix, number)| {
+        (prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT"))
+            && matches!(
+                number,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+    })
+}
+
 // 不让记录中的相对路径通过中间层符号链接跳出工程。
 pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<fs::Metadata> {
+    #[cfg(windows)]
+    if !file.split('/').all(windows_component) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Invalid Windows path: {file}"),
+        ));
+    }
     if !valid_image_path(file) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, file.to_owned()));
     }
@@ -73,7 +107,7 @@ pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<fs::Metadata
 pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.read(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
@@ -87,4 +121,23 @@ pub(super) fn open_regular(path: &Path) -> io::Result<File> {
         ));
     }
     Ok(file)
+}
+
+#[test]
+fn windows_device_names_and_streams_are_not_regular_components() {
+    for name in [
+        "Con.jpg",
+        "nul.tar.png",
+        "LPT2",
+        "com¹.bmp",
+        "aux .gif",
+        "a:photo.png",
+        ".. ",
+        "photos.",
+    ] {
+        assert!(!windows_component(name), "{name}");
+    }
+    for name in ["CONcert.JPG", "a_NUL.png", "com10", ".photo.png", "目录 1"] {
+        assert!(windows_component(name), "{name}");
+    }
 }

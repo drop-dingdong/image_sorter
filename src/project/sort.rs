@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, fs, path::Path, time::SystemTime};
+use std::{cmp::Ordering, path::Path, time::SystemTime};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,19 +72,12 @@ impl ImportSettings {
     ) -> std::io::Result<()> {
         use SortBy::*;
         let key = |name: &str| -> Option<Key> {
-            let path = dir.join(name);
             if self.by == Extension {
                 return Some(Key::Extension(
-                    path.extension()?.to_str()?.to_ascii_lowercase(),
+                    Path::new(name).extension()?.to_str()?.to_ascii_lowercase(),
                 ));
             }
-            if name.contains('/') {
-                super::regular_source(dir, name).ok()?;
-            }
-            let m = fs::symlink_metadata(path).ok()?;
-            if !m.is_file() {
-                return None;
-            }
+            let m = super::regular_source(dir, name).ok()?;
             match self.by {
                 Modified => m.modified().ok().map(Key::Time),
                 Created => m.created().ok().map(Key::Time),

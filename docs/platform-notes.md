@@ -1,6 +1,6 @@
 # 跨平台设计记录
 
-供图片加载、缓存和发布时查阅。当前开发验证环境为 Linux，Windows 和 macOS 的候选接口尚未集成。每次引入平台分支时，请补充适用范围、失败时的行为、测试环境和结论。
+供图片加载、缓存和发布时查阅。本地开发环境为 Linux。GitHub Actions 在 Linux、Windows 和 macOS 上运行测试。每次引入平台分支时，请补充适用范围、失败时的行为、测试环境和结论。
 
 ## 图片加载与内存缓存的共同路径
 
@@ -50,20 +50,28 @@
 
 ## 17.2 保存互斥与导出复核
 
-- [主记录和备份](../src/project/storage.rs)替换前按字节复核，首次创建使用禁止覆盖的发布操作。Linux 通过打开工作目录取得短期建议锁，保存和恢复共用该锁，不产生额外锁文件。锁被占用时提示重试，文件系统报告不支持时继续使用内容复核。其他平台没有这层目录锁。
-- [源文件检查](../src/project/source.rs)供扫描、预览缓存和导出共用。Linux 打开记录、清单和导出源图时还用 `NOFOLLOW` 拒绝末级符号链接。中间目录的检查与最终打开分开执行，无法排除外部程序同时改动目录结构造成的竞态。
+- [主记录和备份](../src/project/storage.rs)替换前按字节复核，首次创建使用禁止覆盖的发布操作。Linux 和 macOS 通过打开工作目录取得短期建议锁，保存和恢复共用该锁，不产生额外锁文件。锁被占用时提示重试，文件系统报告不支持时继续使用内容复核。其他平台没有这层目录锁。
+- [源文件检查](../src/project/source.rs)供扫描、预览缓存和导出共用。Linux 和 macOS 打开记录、清单和导出源图时还用 `NOFOLLOW` 拒绝末级符号链接。中间目录的检查与最终打开分开执行，无法排除外部程序同时改动目录结构造成的竞态。
 - 导出执行时对所有源文件建立元数据基线，复制前后核对文件句柄，发布前再按路径核对。比较大小和可用的修改时间。Unix 额外比较设备号、inode 和状态变化时间，其他平台尝试比较创建时间。元数据缺失、时间精度不足或网络文件系统缓存可能导致漏检。副本发布前会额外遍历一次源路径，大目录和网络盘需留意这一阶段的耗时。
+
+## 17.4 桌面兼容性
+
+- [偏好文件](../src/editor/preferences.rs)通过 `dirs::config_dir` 定位。Linux 使用绝对 XDG 配置路径或用户的 `.config`，Windows 使用系统 RoamingAppData，macOS 使用 Application Support。只在新位置缺少文件时回读旧路径。已有文件无法读取或内容损坏时使用默认值，避免加载过期偏好。修改偏好后才写入。
+- [字体发现](../src/editor/fonts.rs)首先尝试 `IMAGE_SORTER_FONT`。Linux 查询 Fontconfig，Windows 检查用户和系统字体目录中的常用中文字体，macOS 检查苹方等字体。通过实际字形检查选择集合索引。找不到合适字面时显示提示，仍能整理图片。
+- [导出](../src/project/export.rs)在同一父目录中准备副本。Linux 和 macOS 使用 rustix 的 `NOREPLACE`，分别对应 `RENAME_NOREPLACE` 和 `RENAME_EXCL`。Windows 使用宽字符 `MoveFileExW`，不设置替换或跨卷复制标志。不支持指定操作时报告失败，不退回到允许替换的重命名。
+- 工程路径仍使用原始大小写和 `/`。Windows 检查设备名、数据流分隔符和尾随空格或点。不能作为普通源文件访问的路径在工程中保留并标为缺失。导出预览同时检查用户输入的目标目录末级名称。
+- Linux 二进制同时包含 Wayland 和 X11。Xvfb 检查实际打开和保存。本地用 Weston 的无头后端、软件渲染验证 Wayland 创建窗口并提交画面。Windows 和 macOS 的自动化覆盖原生文件操作、偏好及模拟界面输入，不能据此判断桌面窗口交互质量。
+- macOS 的快捷键提示显示 Cmd，其他桌面显示 Ctrl。键盘事件继续使用 egui 的 `Modifiers::COMMAND`。帮助、工具提示及操作反馈只替换固定界面文字，文件名和组名不参与替换。
 
 ## 其他平台差异
 
 | 主题 | 当前行为 | 后续决策与测试 |
 | --- | --- | --- |
 | AVIF、HEIC/HEIF | 当前构建没有对应解码器。`image` 的 `avif` 功能只提供编码，`avif-native` 需要额外依赖 | 评估 dav1d、libheif、Windows Imaging Component 和 Apple Image I/O。验证部署、许可证、色彩、透明度、方向和缺失编解码器时的行为，再决定是否加入统一扩展名列表 |
-| 配置路径 | [偏好设置](../src/editor/preferences.rs)使用 XDG 配置路径或 HOME | Windows 采用 Known Folders，macOS 采用 Application Support。迁移已有偏好时只在新位置为空时读取旧文件 |
-| 中文字体 | [字体发现](../src/editor/fonts.rs)支持环境变量、Fontconfig 与若干系统路径 | Windows 评估 DirectWrite，macOS 评估 Core Text。验证字体集合索引、中文文件名、输入法和高 DPI |
-| 路径与时间 | [排序](../src/project/sort.rs)依赖文件系统提供的创建时间和修改时间 | 测试无创建时间的文件系统、大小写碰撞、Unicode 规范化、Windows 保留名、长路径、非 UTF-8 路径和目录联接。避免自动合并两个不同记录 |
-| 保存与导出 | [保存](../src/project/storage.rs)同目录暂存并检查旧内容。[导出](../src/project/export.rs)在 Linux 使用 NOFOLLOW 和 RENAME_NOREPLACE，其他平台发布前复查后调用 rename | 其他平台的复查与重命名之间存在竞态。发布前应验证平台原子拒绝覆盖能力、文件占用、只读目录和中途取消，绝不能默默覆盖已有目标 |
-| 图形与输入 | eframe 默认启用 Wayland，Linux X11 单独启用 `eframe/x11` | 分别测试 X11、Wayland、Windows 和 macOS。检查快捷键修饰键、滚轮方向、触控板、高 DPI 及最大纹理尺寸 |
+| 中文字体 | 使用系统字体或用户指定的字体文件 | 在未安装语言包和字体按需下载的系统上测试。评估 DirectWrite、Core Text。核对中文输入法、不同字重、繁体及罕见字 |
+| 路径与时间 | [排序](../src/project/sort.rs)依赖文件系统提供的创建时间和修改时间 | 测试无创建时间的文件系统、长路径、非 UTF-8 路径和目录联接。工程按原始拼写区分路径，文件系统可能将仅大小写或 Unicode 规范化不同的名称解析到同一对象，迁移前请检查冲突 |
+| 保存与导出 | Windows 当前没有目录级建议锁。所有平台都核对工程原文并拒绝覆盖同名导出目录 | 继续验证网络文件系统、只读目录、文件占用和设备离线 |
+| 图形与输入 | Linux 支持 Wayland 和 X11，Windows 与 macOS 使用各自的窗口系统 | 在实际桌面检查快捷键修饰键、输入法、滚轮方向、触控板、高 DPI 及最大纹理尺寸 |
 
 ## 发布前检查
 

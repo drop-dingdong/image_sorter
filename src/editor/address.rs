@@ -325,7 +325,9 @@ impl Address {
                 if let Some(path) = draft {
                     ui.label(format!("Not opened. Current folder: {}", path.display()));
                 }
-                ui.label("Ctrl+L · Edit folder   Tab · Complete   Enter · Open");
+                ui.label(super::help::shortcut(
+                    "Ctrl+L · Edit folder   Tab · Complete   Enter · Open",
+                ));
             });
         }
         open

@@ -104,7 +104,7 @@ impl Editor {
         ] {
             let enabled = self.board.as_ref().is_some_and(|b| b.can_step(redo));
             if (header_button(ui, enabled, label)
-                .on_hover_text(hint)
+                .on_hover_text(super::help::shortcut(hint))
                 .clicked()
                 || key && enabled)
                 && let Some(b) = &mut self.board
@@ -116,7 +116,9 @@ impl Editor {
         ui.separator();
         let can_save = self.board.as_ref().is_some_and(|b| b.can_save());
         let save = header_button(ui, can_save, "Save order")
-            .on_hover_text("Ctrl+S · Save the order and project settings together.")
+            .on_hover_text(super::help::shortcut(
+                "Ctrl+S · Save the order and project settings together.",
+            ))
             .on_disabled_hover_text(if loaded {
                 "No unsaved changes."
             } else {
@@ -148,7 +150,7 @@ impl Editor {
         let export = ui
             .add_enabled_ui(loaded, |ui| {
                 ui.add_sized([72., 24.], Button::new(label))
-                    .on_hover_text(help)
+                    .on_hover_text(super::help::shortcut(help))
             })
             .inner;
         if let Some(b) = &self.board
@@ -159,8 +161,9 @@ impl Editor {
             self.drag = None;
         }
         ui.separator();
-        let find = header_button(ui, loaded, "Find images")
-            .on_hover_text("Ctrl+F · Search the project and preview matching images.");
+        let find = header_button(ui, loaded, "Find images").on_hover_text(super::help::shortcut(
+            "Ctrl+F · Search the project and preview matching images.",
+        ));
         if let Some(b) = &self.board
             && shortcut
             && self.export.is_none()
@@ -174,7 +177,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|b| b.can_preview_selection());
         actions.preview_selection = header_button(ui, preview, "Preview selection")
-            .on_disabled_hover_text("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box.")
+            .on_disabled_hover_text(super::help::shortcut("Select images or an Ordered group with Ctrl-click, Shift-click or a selection box."))
             .on_hover_text("Space previews selected images and Ordered groups. Pending groups only show thumbnails.")
             .clicked();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

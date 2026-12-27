@@ -167,7 +167,12 @@ fn ordinary_clicks_and_modified_clicks_have_distinct_actions() {
         render(b, vec![Event::PointerMoved(pos), button(true)]);
         render(b, vec![button(false)])
     };
-    assert!(click(&mut b, 48., Modifiers::CTRL).is_none());
+    for modifier in [Modifiers::COMMAND, Modifiers::CTRL] {
+        assert!(click(&mut b, 48., modifier).is_none());
+        assert_eq!(b.selection.len(), 1);
+        b.selection.clear();
+    }
+    assert!(click(&mut b, 48., Modifiers::COMMAND).is_none());
     assert!(click(&mut b, 166., Modifiers::SHIFT).is_none());
     assert_eq!(b.selection.len(), 2);
     assert!(click(&mut b, 48., Modifiers::NONE) == Some(Source(Lane::Pending, 0)));

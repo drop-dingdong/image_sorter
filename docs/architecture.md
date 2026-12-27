@@ -30,10 +30,10 @@
 | 环境 | 自动检查 |
 | --- | --- |
 | Ubuntu 24.04、Windows 2025、macOS 26 | 默认构建与仅编辑器构建的单元、集成和文档测试 |
-| Ubuntu 24.04 | rustfmt、仅编辑器的严格 Clippy 及额外启用 X11 时的编译检查 |
+| Ubuntu 24.04 | rustfmt、仅编辑器的严格 Clippy 和 Xvfb 中的实际窗口测试 |
 | 推送到 main 或手动触发时的 Ubuntu 24.04 | 额外编译 Release 程序，串行运行含三个大数据用例的全部库测试。此步骤不发布程序 |
 
-[工程迁移测试](../tests/project_roundtrip.rs)在临时目录生成两张同名、像素不同的 PNG，验证移动原工程和两种布局的导出副本后，重新打开仍能还原顺序、分组和图片内容。[入口测试](../tests/cli.rs)检查仅编辑器构建收到 `--legacy` 时的退出状态和提示。界面测试通过 egui 模拟帧和输入，无需桌面会话。
+[工程迁移测试](../tests/project_roundtrip.rs)在临时目录生成两张同名、像素不同的 PNG，验证移动原工程和两种布局的导出副本后，重新打开仍能还原顺序、分组和图片内容。[入口测试](../tests/cli.rs)检查仅编辑器构建收到 `--legacy` 时的退出状态和提示。Rust 界面测试通过 egui 模拟帧和输入，无需桌面会话。Linux CI 另用虚拟显示器运行实际程序。
 
 可在仓库的 **Actions → CI** 查看各系统对应的失败步骤。手动入口 **Run workflow** 需要默认分支已包含工作流。为排查差异，请先核对日志中的 Rust 版本和运行系统，再使用下方相同的命令复现。缓存按系统、架构、Rust 版本和依赖配置区分，保存前清理本项目的构建产物。
 
@@ -50,7 +50,12 @@ cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-Linux X11 用户还可运行 `cargo check --locked --all-targets --features eframe/x11`。编译检查无法验证桌面输入法、缩放和真实窗口行为，平台验证范围见[跨平台设计记录](platform-notes.md)。
+Linux 默认启用 Wayland 与 X11。可用以下命令运行 [X11 窗口测试](../tests/x11_smoke.py)，需要 Python 3、Xvfb、xauth、xdotool 和 Mesa 软件渲染支持。请通过 xvfb-run 隔离键盘输入。测试在临时目录启动程序，输入包含空格的相对地址，打开后通过 Ctrl+S 保存，并核对记录中的中文文件名。桌面输入法和缩放仍需实机验证，详见[跨平台设计记录](platform-notes.md)。
+
+```sh
+cargo build --locked
+xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
+```
 
 - [编辑命令与历史测试](../src/editor/board/tests.rs)覆盖批量移动、撤销、刷新和保存基线。
 - [布局测试](../src/editor/view/tests.rs)覆盖面板网格、分组导航、框选与悬停。跨控件的键鼠操作见[交互测试](../src/editor/interaction_tests.rs)。

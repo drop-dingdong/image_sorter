@@ -158,7 +158,7 @@ fn rejected_saves_leave_both_slots_unchanged_and_clean_up_staging() {
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn save_and_recovery_share_a_short_lived_directory_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -212,4 +212,19 @@ fn partial_import_settings_in_records_still_use_old_defaults() {
             ..Default::default()
         }
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn incompatible_image_names_stay_in_the_record_without_opening_windows_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data =
+        br#"{"version":1,"ordered":[],"pending":["nul.png","photo:part.jpg"],"excluded":[]}"#;
+    fs::write(root.join(RECORD), data).unwrap();
+    let (project, changes) = Project::open(root).unwrap();
+    assert_eq!(changes.missing, ["nul.png", "photo:part.jpg"]);
+    assert_eq!(project.pending().len(), 2);
+    assert!(Recovery::find(root.into()).unwrap().is_none());
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), data);
 }

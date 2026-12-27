@@ -186,6 +186,11 @@ fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     w.key(Key::F1);
     assert!(w.editor.help);
     assert!(w.rect("Close").bottom() <= 540.);
+    w.rect(if cfg!(target_os = "macos") {
+        "Cmd + L"
+    } else {
+        "Ctrl + L"
+    });
     w.key(Key::Escape);
     assert!(!w.editor.help);
     w.load();

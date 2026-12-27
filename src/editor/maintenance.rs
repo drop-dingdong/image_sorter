@@ -426,7 +426,11 @@ impl super::Editor {
                     format!("Removed {} missing records", repair.missing.len())
                 };
                 self.message = match b.apply_repair(repair) {
-                    Ok(()) => format!("{message} · {} missing · Ctrl+Z to undo", b.missing.len()),
+                    Ok(()) => format!(
+                        "{message} · {} missing · {}",
+                        b.missing.len(),
+                        super::help::shortcut("Ctrl+Z to undo")
+                    ),
                     Err(e) => e.to_string(),
                 };
             }

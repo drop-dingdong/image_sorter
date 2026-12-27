@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -37,26 +37,51 @@ impl Default for Preferences {
     }
 }
 
+const FILE: &str = "image_sorter/preferences.json";
+
 fn config() -> io::Result<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or_else(|| io::Error::other("No config directory"))?;
-    Ok(base.join("image_sorter/preferences.json"))
+    dirs::config_dir()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(FILE))
+        .ok_or_else(|| io::Error::other("No config directory"))
+}
+
+// 旧版在所有平台都使用 XDG / HOME。相对路径不能用作配置目录。
+fn legacy_config() -> Option<PathBuf> {
+    let absolute = |key| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|dir| dir.join(".config")))
+        .map(|dir| dir.join(FILE))
 }
 
 impl Preferences {
     pub fn load() -> Self {
         config()
-            .ok()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|data| serde_json::from_slice(&data).ok())
+            .and_then(|path| Self::read(&path, legacy_config().as_deref()))
             .unwrap_or_default()
     }
 
+    fn read(path: &Path, legacy: Option<&Path>) -> io::Result<Self> {
+        // 仅在新位置不存在时读取旧文件。下次用户修改偏好才写新位置。
+        let data = match fs::read(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let old = legacy.filter(|old| *old != path).ok_or(e)?;
+                fs::read(old)?
+            }
+            result => result?,
+        };
+        Ok(serde_json::from_slice(&data)?)
+    }
+
     pub fn save(&self) -> io::Result<()> {
-        let path = config()?;
+        self.write(&config()?)
+    }
+
+    fn write(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -160,4 +185,35 @@ fn old_preferences_enable_hover_and_a_disabled_preview_round_trips() {
             .unwrap()
             .hover_preview
     );
+}
+
+#[test]
+fn legacy_preferences_are_read_only_when_native_settings_are_absent() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("old").join(FILE);
+    let native = root.path().join("新 位置").join(FILE);
+    let mut prefs = Preferences {
+        names: false,
+        ..Default::default()
+    };
+    prefs.write(&old).unwrap();
+    let load = || Preferences::read(&native, Some(&old));
+    assert!(load().unwrap() == prefs);
+    assert!(!native.exists());
+    prefs.numbers = false;
+    prefs.write(&native).unwrap();
+    assert!(load().unwrap() == prefs);
+    assert!(Preferences::read(&old, None).unwrap().numbers);
+    fs::write(&native, "{").unwrap();
+    assert!(load().is_err());
+}
+
+#[test]
+fn native_preferences_path_is_absolute_and_user_specific() {
+    let path = config().unwrap();
+    assert!(path.is_absolute() && path.ends_with(FILE));
+    #[cfg(target_os = "macos")]
+    assert!(path.ends_with(Path::new("Library/Application Support").join(FILE)));
+    #[cfg(windows)]
+    assert_eq!(path, dirs::data_dir().unwrap().join(FILE));
 }
