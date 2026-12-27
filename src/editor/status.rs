@@ -256,9 +256,11 @@ impl Editor {
             }
             _ => self.message.clone(),
         };
-        ui.allocate_ui_with_layout(
-            ui.available_size(),
-            Layout::left_to_right(Align::Center),
+        // 确认退出后统计区会先消失，消息区的 ID 不能依赖前面有多少控件。
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .id(ui.make_persistent_id("status-message"))
+                .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.add(egui::Label::new(&message).truncate())
                     .on_hover_text(message);

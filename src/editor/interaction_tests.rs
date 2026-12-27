@@ -130,6 +130,31 @@ impl Window {
 }
 
 #[test]
+fn closing_after_staging_groups_keeps_status_message_stable() {
+    for choice in ["Discard", "Save and exit", "Cancel"] {
+        let mut w = Window::new();
+        w.load();
+        let b = w.editor.board.as_mut().unwrap();
+        b.selection.replace(Lane::Ordered, [0, 1]);
+        b.place(Source(Lane::Ordered, 0), Target::Gap(Lane::Pending, 0))
+            .unwrap();
+        w.editor.message = "Ready".into();
+        w.idle();
+        w.debug_outlines.clear();
+        w.editor.request(Next::Close);
+        w.idle();
+        w.press(choice);
+        assert!(w.editor.confirm.is_none());
+        assert_eq!(w.editor.board.is_some(), choice == "Cancel");
+        assert!(
+            w.debug_outlines.is_empty(),
+            "{choice}: {:?}",
+            w.debug_outlines
+        );
+    }
+}
+
+#[test]
 fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     let mut w = Window::new();
     w.idle();
