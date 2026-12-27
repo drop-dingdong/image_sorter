@@ -41,7 +41,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev \
-            xvfb xauth xdotool libgl1-mesa-dri fonts-noto-cjk
+            libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libglx-mesa0 libegl-mesa0 libgl1-mesa-dri \
+            xvfb xauth xdotool fonts-noto-cjk
 
       - name: Select stable Rust
         id: rust

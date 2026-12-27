@@ -19,6 +19,24 @@ def xdo(*args):
     return subprocess.check_output(["xdotool", *args], text=True, timeout=15).strip()
 
 
+def wait_for_window(app):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if app.poll() is not None:
+            raise RuntimeError(f"Editor exited before mapping a window: {app.returncode}")
+        try:
+            windows = xdo("search", "--onlyvisible", "--name", "^Image Sorter$")
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 1:  # xdotool returns 1 for no match.
+                raise
+        else:
+            for window in windows.splitlines():
+                if xdo("getwindowpid", window) == str(app.pid):
+                    return window
+        time.sleep(0.1)
+    raise TimeoutError("No visible Image Sorter window for the launched process")
+
+
 def check(app, root):
     name = "中文 图片.png"
     album = root / "test album"
@@ -29,8 +47,7 @@ def check(app, root):
         + png_chunk(b"IDAT", zlib.compress(b"\0\xff\0\0"))
         + png_chunk(b"IEND", b"")
     )
-    window = xdo("search", "--sync", "--onlyvisible", "--all", "--pid", str(app.pid),
-                 "--name", "^Image Sorter$").splitlines()[0]
+    window = wait_for_window(app)
     xdo("windowfocus", "--sync", window)
     time.sleep(0.3)  # Allow the first layout pass before typing.
     xdo("key", "ctrl+l")
@@ -54,8 +71,20 @@ if __name__ == "__main__":
         env = dict(os.environ, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, LIBGL_ALWAYS_SOFTWARE="1")
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("WAYLAND_SOCKET", None)
-        with subprocess.Popen([Path(sys.argv[1]).resolve()], cwd=tmp, env=env) as editor:
+        log = Path(tmp) / "editor.log"
+        with log.open("wb") as stderr, subprocess.Popen(
+            [Path(sys.argv[1]).resolve()], cwd=tmp, env=env, stderr=stderr
+        ) as editor:
             try:
                 check(editor, Path(tmp))
+            except Exception as error:
+                details = log.read_text(errors="replace").strip()
+                if os.environ.get("GITHUB_ACTIONS"):
+                    message = f"{error} {details[:800]}"
+                    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+                    print(f"::error::{escaped}", flush=True)
+                else:
+                    print(details, file=sys.stderr)
+                raise
             finally:
                 editor.terminate()

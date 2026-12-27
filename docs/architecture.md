@@ -50,7 +50,7 @@ cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
-Linux 默认启用 Wayland 与 X11。可用以下命令运行 [X11 窗口测试](../tests/x11_smoke.py)，需要 Python 3、Xvfb、xauth、xdotool 和 Mesa 软件渲染支持。请通过 xvfb-run 隔离键盘输入。测试在临时目录启动程序，输入包含空格的相对地址，打开后通过 Ctrl+S 保存，并核对记录中的中文文件名。桌面输入法和缩放仍需实机验证，详见[跨平台设计记录](platform-notes.md)。
+Linux 默认启用 Wayland 与 X11。可用以下命令运行 [X11 窗口测试](../tests/x11_smoke.py)，需要 Python 3、Xvfb、xauth、xdotool、Mesa 软件渲染和 X11 运行库（包括 libxkbcommon-x11）。Ubuntu 的软件包见工作流中的安装步骤。请通过 xvfb-run 隔离键盘输入。测试在临时目录启动程序，输入包含空格的相对地址，打开后通过 Ctrl+S 保存，并核对记录中的中文文件名。桌面输入法和缩放仍需实机验证，详见[跨平台设计记录](platform-notes.md)。
 
 ```sh
 cargo build --locked
