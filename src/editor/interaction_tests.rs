@@ -155,6 +155,36 @@ fn closing_after_staging_groups_keeps_status_message_stable() {
 }
 
 #[test]
+fn help_centers_actions_next_to_single_and_wrapped_descriptions() {
+    let mut w = Window::new();
+    w.idle();
+    w.key(Key::F1);
+    // 从帮助正文开始查找，跳过工具栏上的同名按钮（如 Refresh）。
+    let rows = w
+        .labels
+        .iter()
+        .skip_while(|(text, _)| text != "Folder address");
+    for (action, description) in [
+        ("Up / Down", "Choose a suggestion."),
+        ("Esc", "Dismiss suggestions"),
+        ("Refresh", "Scan the open folder"),
+        ("Ctrl + click", "Toggle a card."),
+    ] {
+        let name = help::shortcut(action);
+        let left = rows.clone().find(|(text, _)| text == &name).unwrap().1;
+        let right = rows
+            .clone()
+            .find(|(text, _)| text.starts_with(description))
+            .unwrap()
+            .1;
+        assert!(
+            (left.center().y - right.center().y).abs() <= 1.,
+            "{action}: {left:?} vs {right:?}"
+        );
+    }
+}
+
+#[test]
 fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     let mut w = Window::new();
     w.idle();
@@ -561,6 +591,32 @@ fn address_mouse_scroll_refresh_and_background_results() {
     w.press(&format!("new folder{slash}"));
     assert_eq!(w.editor.directory, format!("{at}new folder{slash}"));
     assert!(w.editor.board.is_none());
+}
+
+#[test]
+fn escape_closes_settings_before_clearing_multiple_selected_cards() {
+    for lane in [Lane::Ordered, Lane::Pending] {
+        let mut w = Window::new();
+        w.load();
+        for menu in ["Import", "View"] {
+            w.editor
+                .board
+                .as_mut()
+                .unwrap()
+                .selection
+                .replace(lane, [0, 1]);
+            w.idle();
+            w.press(menu);
+            assert!(egui::Popup::is_any_open(&w.ctx));
+            w.key(Key::Escape);
+            assert!(!egui::Popup::is_any_open(&w.ctx));
+            let selection = &w.board().selection;
+            assert_eq!(selection.lane(), Some(lane), "{menu}");
+            assert!(selection.indices().eq([0, 1]), "{menu} / {lane:?}");
+            w.key(Key::Escape);
+            assert_eq!(w.board().selection.len(), 0);
+        }
+    }
 }
 
 #[test]

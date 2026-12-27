@@ -34,6 +34,7 @@ pub(super) fn show(ui: &Ui) -> bool {
 
 fn contents(ui: &mut Ui) {
     use Action::*;
+    ui.spacing_mut().item_spacing.y = 5.;
     section(
         ui,
         "Folder address",
@@ -65,6 +66,7 @@ fn contents(ui: &mut Ui) {
             ),
         ],
     );
+    ui.add(egui::Separator::default().spacing(12.));
     section(
         ui,
         "Selection",
@@ -91,6 +93,7 @@ fn contents(ui: &mut Ui) {
             ),
         ],
     );
+    ui.add(egui::Separator::default().spacing(12.));
     section(
         ui,
         "Moving and grouping",
@@ -113,7 +116,7 @@ fn contents(ui: &mut Ui) {
             ),
             (
                 Mouse("Right-click a card"),
-                "In Ordered, use Create group for one item or the selection.",
+                "In Ordered, choose Create group (1) to group one card.",
             ),
             (
                 Mouse("Right-click a group"),
@@ -125,7 +128,7 @@ fn contents(ui: &mut Ui) {
             ),
             (
                 Mouse("Right-click selection"),
-                "Preview selection is available for images and Ordered groups.",
+                "Use Create group (n) in Ordered to group the selected cards. Preview selection shows images and Ordered groups.",
             ),
             (
                 Menu("Group"),
@@ -138,6 +141,7 @@ fn contents(ui: &mut Ui) {
             (Key("Enter / Esc"), "Apply or cancel a group name edit."),
         ],
     );
+    ui.add(egui::Separator::default().spacing(12.));
     section(
         ui,
         "Browsing",
@@ -162,13 +166,14 @@ fn contents(ui: &mut Ui) {
             ),
         ],
     );
+    ui.add(egui::Separator::default().spacing(12.));
     section(
         ui,
         "Project",
         &[
             (
                 Menu("Import / View"),
-                "Change import order or display options. Changes apply immediately. Click outside or press Esc to close.",
+                "Changes apply immediately. Click outside or press Esc to close the menu and keep your selection.",
             ),
             (
                 Menu("Sort"),
@@ -188,13 +193,23 @@ fn contents(ui: &mut Ui) {
 
 fn section(ui: &mut Ui, title: &str, rows: &[(Action, &str)]) {
     const COLUMN: f32 = 205.;
-    ui.add_space(8.);
+    ui.add_space(3.);
     ui.strong(title);
     let top = ui.cursor().top();
     let x = ui.max_rect().left() + COLUMN;
     for &(action, text) in rows {
-        ui.horizontal(|ui| {
-            ui.allocate_ui(egui::vec2(COLUMN, 0.), |ui| {
+        // 先按右栏宽度排版说明，再让两栏在同一高度内居中。换行时保持键帽高度。
+        let width = ui.available_width();
+        let description = egui::WidgetText::from(shortcut(text)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            width - COLUMN - ui.spacing().item_spacing.x,
+            egui::FontSelection::Default,
+        );
+        let height = ui.spacing().interact_size.y.max(description.size().y);
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(width, height), layout, |ui| {
+            ui.allocate_ui(egui::vec2(COLUMN, 18.), |ui| {
                 ui.set_width(COLUMN);
                 let (kind, name) = match action {
                     Action::Key(name) => ("Key", name),
@@ -222,7 +237,7 @@ fn section(ui: &mut Ui, title: &str, rows: &[(Action, &str)]) {
                     ui.strong(label);
                 }
             });
-            ui.add(egui::Label::new(shortcut(text)).wrap());
+            ui.label(description);
         });
     }
     ui.painter().vline(
