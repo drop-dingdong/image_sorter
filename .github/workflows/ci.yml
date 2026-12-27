@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main, feature/project-editor]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  desktop:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev
+
+      - name: Select stable Rust
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc -vV
+          echo "version=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all -- --check
+
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/debug
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+
+      - name: Test default build with legacy support
+        run: cargo test --locked
+
+      - name: Test standalone editor
+        run: cargo test --locked --no-default-features
+
+      - name: Lint editor and shared modules
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+
+      - name: Check Linux with X11 enabled alongside Wayland
+        if: runner.os == 'Linux'
+        run: cargo check --locked --all-targets --features eframe/x11
+
+      - name: Keep only dependencies in the debug cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo clean --locked --profile dev --package image_sorter
+
+      - name: Build release and run large fixtures
+        if: runner.os == 'Linux' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+        run: |
+          cargo build --locked --release
+          cargo test --locked --release --lib -- --include-ignored --test-threads=1

@@ -14,7 +14,7 @@
 | 创建包含两个入口的优化构建 | `cargo build --locked --release` |
 | 仅构建排序工程编辑器 | `cargo build --locked --release --no-default-features` |
 
-Linux 默认启用 Wayland。在 X11 下构建或运行时可追加 `--features eframe/x11`。仅构建新版时不支持 `--legacy`。模块分工和测试命令见[代码结构与回归检查](docs/architecture.md)。工程版本、字段示例和恢复方法见[排序工程文件格式与恢复](docs/project-format.md)。
+Linux 默认启用 Wayland。在 X11 下构建或运行时可追加 `--features eframe/x11`。仅构建新版时不支持 `--legacy`。跨平台持续集成、模块分工和测试命令见[代码结构与回归检查](docs/architecture.md)。工程版本、字段示例和恢复方法见[排序工程文件格式与恢复](docs/project-format.md)。
 
 ## 背景
 经常在网上保存一些图片，但没有经过整理。在图片浏览器中能够以特定顺序浏览图片的最好方法以某种格式重命名需要的所有图片，而网图下载的时候，名称一般没有实际意义，所以制作了这样的一个程序。
