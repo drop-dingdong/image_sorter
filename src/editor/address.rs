@@ -113,16 +113,13 @@ struct Choice {
     // 保留名称，后台刷新插入新目录时不会悄悄改选其他项。
     selected: Option<String>,
     waiting_tab: bool,
-    reset_scroll: bool,
+    scroll_y: f32,
     previous_index: Option<usize>,
 }
 
 impl Choice {
     fn clear(&mut self) {
-        *self = Self {
-            reset_scroll: true,
-            ..Default::default()
-        };
+        *self = Self::default();
     }
 
     fn navigate(&mut self, matches: &[String], keys: &Keys) -> Option<usize> {
@@ -296,7 +293,7 @@ impl Address {
         let response = field.response.response;
         let draft = current.filter(|p| p.as_os_str() != text.as_str());
         let stroke = if invalid {
-            Color32::DARK_RED
+            Color32::RED
         } else if draft.is_some() {
             Color32::from_rgb(201, 111, 0)
         } else if focused {
@@ -404,7 +401,7 @@ impl Address {
                 matches,
                 index,
                 reveal,
-                std::mem::take(&mut self.choice.reset_scroll),
+                &mut self.choice.scroll_y,
             );
             self.popup = Some(area);
             let Some(i) = clicked else {
@@ -448,7 +445,7 @@ fn suggestions(
     matches: &[String],
     index: Option<usize>,
     reveal: bool,
-    reset: bool,
+    scroll_y: &mut f32,
 ) -> (Rect, Option<usize>) {
     let frame = Frame::popup(ui.style());
     let inset = frame.total_margin().left + ui.spacing().button_padding.x;
@@ -469,39 +466,43 @@ fn suggestions(
                 // Area 记住上一次的大小。每一帧都按本次候选数重新分配完整行高。
                 ui.set_height(height);
                 ui.spacing_mut().item_spacing.y = 0.;
-                let mut scroll = ScrollArea::vertical()
+                // 以上一帧实际滚动位置为准。方向键只移动超出视口的部分。
+                if reveal && let Some(i) = index {
+                    let top = ROW * i as f32;
+                    *scroll_y = scroll_y.clamp(top + ROW - height, top);
+                }
+                let scroll = ScrollArea::vertical()
                     .id_salt("folder-rows")
                     .content_margin(0)
                     .min_scrolled_height(height)
                     .max_height(height)
-                    .auto_shrink([false, false]);
-                if reveal && let Some(i) = index {
-                    // 只滚动超出视口的部分，鼠标滚动后再按键也能找回高亮项。
-                    let id = ui.make_persistent_id("folder-rows");
-                    let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
-                    let top = ROW * i as f32;
-                    let offset = previous.offset.y.clamp(top + ROW - height, top);
-                    scroll = scroll
-                        .vertical_scroll_offset(offset.min(ROW * matches.len() as f32 - height));
-                } else if reset {
-                    scroll = scroll.vertical_scroll_offset(0.);
-                }
-                scroll.show_rows(ui, ROW, matches.len(), |ui, range| {
-                    for i in range {
-                        let label = format!("{}{}", matches[i], path::MAIN_SEPARATOR);
-                        if ui
-                            .add(
-                                Button::selectable(index == Some(i), &label)
-                                    .min_size(vec2(ui.available_width(), ROW))
-                                    .truncate(),
-                            )
-                            .on_hover_text(label)
-                            .clicked()
-                        {
-                            clicked = Some(i);
-                        }
+                    .auto_shrink([false, false])
+                    .vertical_scroll_offset(scroll_y.min(ROW * matches.len() as f32 - height));
+                let output = scroll.show_viewport(ui, |ui, viewport| {
+                    ui.set_height(ROW * matches.len() as f32);
+                    let first = (viewport.top() / ROW).floor() as usize;
+                    let end = (viewport.bottom() / ROW).ceil() as usize;
+                    ui.add_space(ROW * first as f32);
+                    for i in first..end.min(matches.len()) {
+                        // 外层按屏幕行保持 ID，内层按钮区分候选，避免滚动时误点或出现调试红框。
+                        ui.scope(|ui| {
+                            ui.skip_ahead_auto_ids(i);
+                            let label = format!("{}{}", matches[i], path::MAIN_SEPARATOR);
+                            if ui
+                                .add(
+                                    Button::selectable(index == Some(i), &label)
+                                        .min_size(vec2(ui.available_width(), ROW))
+                                        .truncate(),
+                                )
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                clicked = Some(i);
+                            }
+                        });
                     }
                 });
+                *scroll_y = output.state.offset.y;
             });
         });
     (area.response.rect, clicked)

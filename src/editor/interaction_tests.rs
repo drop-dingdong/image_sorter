@@ -7,6 +7,7 @@ struct Window {
     ctx: Context,
     editor: Editor,
     labels: Vec<(String, Rect)>,
+    debug_outlines: Vec<Rect>,
     _dir: tempfile::TempDir,
 }
 
@@ -18,6 +19,7 @@ impl Window {
             ctx,
             editor: Editor::default(),
             labels: vec![],
+            debug_outlines: vec![],
             _dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -52,6 +54,17 @@ impl Window {
             },
             |ui| self.editor.show(ui),
         );
+        // egui 调试版会在两帧间控件 ID 异常变化时额外绘制红框。
+        self.debug_outlines
+            .extend(output.shapes.iter().filter_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.stroke.color == egui::Color32::RED
+                        && r.stroke_kind == egui::StrokeKind::Outside =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            }));
         self.labels = output
             .shapes
             .into_iter()
@@ -456,6 +469,7 @@ fn address_mouse_scroll_refresh_and_background_results() {
             .iter()
             .all(|label| w.rect(label).height() == full_height)
     );
+    w.debug_outlines.clear();
     for i in 0..30 {
         w.key(Key::ArrowDown);
         let visible = rows(&w);
@@ -471,9 +485,16 @@ fn address_mouse_scroll_refresh_and_background_results() {
             assert_eq!(visible, first);
         }
     }
+    // 到底后反向走七步都应留在最后一屏，再往上才逐行滚动。
+    let last = rows(&w);
     for i in (0..29).rev() {
         w.key(Key::ArrowUp);
-        assert!(rows(&w).contains(&format!("Photo {i:02}{slash}")));
+        let visible = rows(&w);
+        if i >= 22 {
+            assert_eq!(visible, last);
+        } else {
+            assert_eq!(visible[0], format!("Photo {i:02}{slash}"));
+        }
     }
     // 滚轮可以独立浏览列表，再按方向键应把原选择的下一项带回视口。
     w.frame(vec![
@@ -494,6 +515,7 @@ fn address_mouse_scroll_refresh_and_background_results() {
     w.key(Key::Escape);
     w.key(Key::ArrowUp);
     w.wait_for_label(&format!("Photo 29{slash}"));
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
     w.press(&format!("Photo 29{slash}"));
     let at = format!("{}{slash}", dir.join("Photo 29").display());
     assert_eq!(w.editor.directory, at);
@@ -649,4 +671,18 @@ fn address_uses_literal_spaces_case_and_aligned_directory_names() {
     w.wait_for_label(&format!("April{slash}"));
     assert!(w.ctx.input(|i| i.time) - start < 3.);
     assert!(w.editor.scan.is_none());
+}
+
+#[test]
+fn status_and_preview_reach_the_bottom_of_the_window() {
+    let mut w = Window::new();
+    w.load();
+    let status_gap = 540. - w.rect("Saved").bottom();
+    w.press("e.jpg");
+    assert!(w.editor.viewer.is_some());
+    let caption_gap = 540. - w.rect("e.jpg").bottom();
+    assert!(
+        status_gap <= 10. && caption_gap <= 16.,
+        "status {status_gap}, preview {caption_gap}"
+    );
 }

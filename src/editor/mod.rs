@@ -108,7 +108,12 @@ impl Editor {
             .map(|b| b.project.clone());
         ui.painter()
             .rect_filled(ui.max_rect(), 0., egui::Color32::from_rgb(248, 249, 252));
-        egui::Frame::new().inner_margin(16).show(ui, |ui| {
+        // 状态栏和大图信息区已有内边距，底部不重复留白。
+        let margin = egui::Margin {
+            bottom: 0,
+            ..egui::Margin::same(16)
+        };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             if ui.ctx().input(|i| i.viewport().close_requested())
                 && (self.dialog_open() || self.board.as_ref().is_some_and(Board::has_changes))
             {
