@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "ordered": [
+    {"type": "image", "file": "旅行/cover.jpg"},
+    {"type": "image", "file": "cover.jpg"}
+  ],
+  "pending": ["旅行/夜景/01.png"],
+  "excluded": ["旅行/skip.jpeg"],
+  "export_pattern": null,
+  "recursion": {"depth": 0, "prefer_records": true, "skip_exports": true}
+}

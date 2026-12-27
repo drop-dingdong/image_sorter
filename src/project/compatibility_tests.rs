@@ -1,0 +1,215 @@
+//! 用文档中的固定数据验证磁盘格式，不依赖当前序列化器来构造输入。
+use super::{
+    Error, Panel, Project, RECORD,
+    storage::{BACKUP, Recovery},
+};
+use serde_json::{Value, json};
+use std::fs;
+
+const EXAMPLES: [&[u8]; 4] = [
+    include_bytes!("../../docs/examples/project-v1.json"),
+    include_bytes!("../../docs/examples/project-v2.json"),
+    include_bytes!("../../docs/examples/project-v3.json"),
+    include_bytes!("../../docs/examples/project-v4.json"),
+];
+
+#[test]
+fn documented_records_round_trip_in_all_versions() {
+    for (index, bytes) in EXAMPLES.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let expected = Project::from_json(bytes).unwrap();
+        assert_eq!(expected.version as usize, index + 1);
+        assert_eq!(
+            serde_json::to_value(&expected).unwrap(),
+            serde_json::from_slice::<Value>(bytes).unwrap()
+        );
+        fs::write(root.join(RECORD), bytes).unwrap();
+        let (opened, changes) = Project::open(root).unwrap();
+        assert_eq!(opened, expected);
+        assert_eq!(changes.missing.len(), expected.files().unwrap().len());
+        assert!(changes.added.is_empty());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), bytes);
+        assert!(!root.join(BACKUP).exists());
+        opened.save(root).unwrap();
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), bytes);
+        assert_eq!(Project::open(root).unwrap().0, expected);
+    }
+}
+
+#[test]
+fn old_minimal_record_keeps_optional_defaults_and_pending_shape_after_edit() {
+    let mut p = Project::from_json(
+        br#"{"version":1,"ordered":[],"pending":["a.jpg","b.jpg"],"excluded":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(p.import_settings, Default::default());
+    assert_eq!(p.export_pattern, None);
+    p.move_item(Panel::Pending, 0, Panel::Ordered(&[]), 0)
+        .unwrap();
+    p.group(&[], 0..1, "one".into()).unwrap();
+    p.move_item(Panel::Ordered(&[]), 0, Panel::Pending, 0)
+        .unwrap();
+    let staged = serde_json::to_value(&p).unwrap();
+    assert_eq!(staged["version"], 2);
+    assert_eq!(staged["pending"][1]["file"], "b.jpg");
+    p.ungroup_pending(0).unwrap();
+    let flat = serde_json::to_value(&p).unwrap();
+    assert_eq!(flat["version"], 1);
+    assert_eq!(flat["pending"], json!(["a.jpg", "b.jpg"]));
+}
+
+#[test]
+fn incompatible_fields_and_versions_cannot_be_silently_discarded_on_save() {
+    let mut invalid = Vec::new();
+    for (index, field, value) in [
+        (0, "version", json!(0)),
+        (
+            0,
+            "pending",
+            json!(["a.jpg", {"type":"image","file":"b.jpg"}]),
+        ),
+        (0, "pending", json!(["a.webp"])),
+        (0, "import_settings", json!({"future_setting": true})),
+        (0, "future_field", json!(true)),
+        (1, "pending", json!(["a.png"])),
+        (2, "recursion", json!({"depth":33})),
+        (2, "recursion", json!(null)),
+        (2, "recursion", json!({"future_setting":true})),
+        (3, "version", json!(3)),
+    ] {
+        let mut data: Value = serde_json::from_slice(EXAMPLES[index]).unwrap();
+        data[field] = value;
+        invalid.push(serde_json::to_vec(&data).unwrap());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(BACKUP), EXAMPLES[0]).unwrap();
+    for data in invalid {
+        fs::write(root.join(RECORD), &data).unwrap();
+        assert!(
+            Project::open(root).is_err(),
+            "{}",
+            String::from_utf8_lossy(&data)
+        );
+        assert!(Project::default().save(root).is_err());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), data);
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), EXAMPLES[0]);
+    }
+}
+
+#[test]
+fn future_versions_are_protected_in_either_record_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let future = br#"{"future":true,"version":4294967296}"#;
+    for (main, backup) in [
+        (future.as_slice(), EXAMPLES[0]),
+        (EXAMPLES[0], future.as_slice()),
+    ] {
+        fs::write(root.join(RECORD), main).unwrap();
+        fs::write(root.join(BACKUP), backup).unwrap();
+        assert!(Recovery::find(root.to_owned()).unwrap().is_none());
+        assert!(Project::default().save(root).is_err());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), main);
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), backup);
+    }
+    assert!(matches!(
+        Project::from_json(future),
+        Err(Error::Version(4294967296))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn neither_record_slot_can_replace_a_symlink() {
+    use std::os::unix::fs::symlink;
+    for (slot, other) in [(RECORD, BACKUP), (BACKUP, RECORD)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(other), EXAMPLES[0]).unwrap();
+        fs::write(root.join("elsewhere"), EXAMPLES[1]).unwrap();
+        symlink("elsewhere", root.join(slot)).unwrap();
+        assert!(Project::default().save(root).is_err());
+        assert!(root.join(slot).is_symlink());
+        assert_eq!(fs::read(root.join("elsewhere")).unwrap(), EXAMPLES[1]);
+        assert_eq!(fs::read(root.join(other)).unwrap(), EXAMPLES[0]);
+    }
+}
+
+#[test]
+fn rejected_saves_leave_both_slots_unchanged_and_clean_up_staging() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = Project::default();
+    fs::write(root.join(RECORD), EXAMPLES[0]).unwrap();
+    fs::write(root.join(BACKUP), EXAMPLES[1]).unwrap();
+    // 打开时还没有主记录，或磁盘上已保存了别的排列。
+    for expected in [None, Some(EXAMPLES[2])] {
+        assert!(project.write_record(root, Some(expected)).is_err());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), EXAMPLES[0]);
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), EXAMPLES[1]);
+    }
+    fs::remove_file(root.join(BACKUP)).unwrap();
+    fs::create_dir(root.join(BACKUP)).unwrap();
+    assert!(project.save(root).is_err());
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), EXAMPLES[0]);
+    assert!(root.join(BACKUP).is_dir());
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn save_and_recovery_share_a_short_lived_directory_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(BACKUP), EXAMPLES[2]).unwrap();
+    let recovery = Recovery::find(root.to_owned()).unwrap().unwrap();
+    let lock = fs::File::open(root).unwrap();
+    lock.try_lock().unwrap();
+    assert!(Project::default().save(root).is_err());
+    assert!(recovery.restore().is_err());
+    assert!(!root.join(RECORD).exists());
+    drop(lock);
+    assert!(recovery.restore().unwrap().is_none());
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), EXAMPLES[2]);
+    Project::default().save(root).unwrap();
+    assert_eq!(fs::read(root.join(BACKUP)).unwrap(), EXAMPLES[2]);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}
+
+#[test]
+fn only_removing_the_last_extended_record_lowers_the_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut project = Project::from_json(EXAMPLES[3]).unwrap();
+    let changes = project.refresh(root).unwrap();
+    assert!(changes.missing.contains(&"旅行/夜景.webp".to_owned()));
+    for (name, version) in [("旅行/夜景.webp", 4), ("skip.tif", 3)] {
+        project = project
+            .repair(root, [name.to_owned()].into(), None, &Default::default())
+            .unwrap()
+            .project;
+        assert_eq!(project.version, version);
+        project.save(root).unwrap();
+        assert_eq!(Project::open(root).unwrap().0, project);
+    }
+    assert_eq!(
+        Project::from_json(&fs::read(root.join(BACKUP)).unwrap())
+            .unwrap()
+            .version,
+        4
+    );
+}
+
+#[test]
+fn partial_import_settings_in_records_still_use_old_defaults() {
+    let project = Project::from_json(br#"{"version":1,"ordered":[],"pending":[],"excluded":[],"import_settings":{"prepend":true}}"#).unwrap();
+    assert_eq!(
+        project.import_settings,
+        super::ImportSettings {
+            prepend: true,
+            ..Default::default()
+        }
+    );
+}

@@ -1,6 +1,7 @@
 //! 一次扫描先生成只读导入计划。确认后把同一批新增内容合并到当前工程和历史快照。
 use super::{
-    Error, Group, ImportSettings, Item, MAX_GROUP_DEPTH, Project, Result, export, storage,
+    Error, Group, ImportSettings, Item, MAX_GROUP_DEPTH, Project, Result, export, regular_source,
+    storage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -101,29 +102,6 @@ pub(super) fn valid_image_path(file: &str) -> bool {
                 && !matches!(s.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
         })
         && file.matches('/').count() <= MAX_GROUP_DEPTH
-}
-
-// 不让记录中的相对路径通过中间层符号链接跳出工程。
-pub(crate) fn regular_source(root: &Path, file: &str) -> io::Result<fs::Metadata> {
-    if !valid_image_path(file) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, file.to_owned()));
-    }
-    let mut path = root.to_owned();
-    let mut parts = file.split('/').peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let meta = fs::symlink_metadata(&path)?;
-        if parts.peek().is_none() && meta.is_file() {
-            return Ok(meta);
-        }
-        if parts.peek().is_none() || !meta.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Unexpected file type: {}", path.display()),
-            ));
-        }
-    }
-    unreachable!("split always yields a final component")
 }
 
 #[derive(Clone, Debug, Default)]

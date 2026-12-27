@@ -1,16 +1,16 @@
 //! 当前大图有独立的解码名额。后台只提交可见缩略图或相邻页面，不积压请求。
 use super::decode::{Failure, Pixels, decode};
+use crate::project::FileStamp;
 use egui::{Context, TextureHandle, TextureOptions};
 use std::{
     collections::HashMap,
-    fs::Metadata,
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 const LARGE_SIDE: u32 = 3072;
@@ -26,34 +26,9 @@ struct Key {
     generation: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: SystemTime,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-    #[cfg(not(unix))]
-    created: Option<SystemTime>,
-}
-
-impl Stamp {
-    fn new(meta: &Metadata) -> Option<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
-            len: meta.len(),
-            modified: meta.modified().ok()?,
-            #[cfg(unix)]
-            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
-            #[cfg(not(unix))]
-            created: meta.created().ok(),
-        })
-    }
-}
-
 // 仅记录在用的路径，缩略图与大图共享一次检查。缺失或无法验证时放弃复用。
 #[derive(Clone, Default)]
-pub(super) struct Validation(HashMap<String, Option<Stamp>>);
+pub(super) struct Validation(HashMap<String, Option<FileStamp>>);
 
 impl Validation {
     pub fn check(
@@ -65,7 +40,7 @@ impl Validation {
             progress.check()?;
             *slot = crate::project::regular_source(root, file)
                 .ok()
-                .and_then(|meta| Stamp::new(&meta));
+                .and_then(|meta| FileStamp::new(&meta).reusable());
         }
         Ok(())
     }
@@ -73,13 +48,13 @@ impl Validation {
 
 struct Loaded {
     pixels: Pixels,
-    stamp: Option<Stamp>,
+    stamp: Option<FileStamp>,
     desktop: bool,
 }
 
 fn load(root: &Path, key: &Key, side: u32) -> Result<Loaded, Failure> {
     let meta = crate::project::regular_source(root, &key.file)?;
-    let stamp = Stamp::new(&meta);
+    let stamp = FileStamp::new(&meta).reusable();
     let path = root.join(&key.file);
     #[cfg(target_os = "linux")]
     if !key.large
@@ -104,7 +79,7 @@ type Decoded = (Key, Option<Result<Loaded, Failure>>);
 pub struct Picture {
     pub texture: TextureHandle,
     pub original: [u32; 2],
-    stamp: Option<Stamp>,
+    stamp: Option<FileStamp>,
     pub desktop: bool,
 }
 

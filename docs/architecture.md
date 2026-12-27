@@ -6,6 +6,8 @@
 
 [lib.rs](../src/lib.rs) 保留旧版公开路径。例如，标准构建下 `image_sorter::app::ImageSorter` 和 `image_sorter::legacy::app::ImageSorter` 指向同一类型。使用 `--no-default-features` 可以验证新版能否独立编译，此时传入 `--legacy` 会在创建窗口前给出提示并以状态码 2 退出。
 
+工程版本规则、示例和备份恢复行为见[排序工程文件格式与恢复](project-format.md)。
+
 ## 修改功能时从哪里入手
 
 | 需求 | 主要文件 | 需要保持的行为 |

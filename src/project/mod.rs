@@ -20,10 +20,12 @@ mod maintenance;
 pub(crate) use maintenance::Repair;
 mod scan;
 mod sort;
+mod source;
 pub use sort::{ImportSettings, SortBy};
+pub(crate) use source::{FileStamp, regular_source};
 pub(crate) mod storage;
 pub use scan::{Changes, ScanOptions};
-pub(crate) use scan::{Insertions, ScanPlan, ScanProgress, regular_source};
+pub(crate) use scan::{Insertions, ScanPlan, ScanProgress};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -75,7 +77,11 @@ pub struct Project {
     #[serde(with = "storage::pending")]
     pending: Arc<Vec<Item>>,
     excluded: Arc<Vec<String>>,
-    #[serde(default, skip_serializing_if = "ImportSettings::is_default")]
+    #[serde(
+        default,
+        deserialize_with = "storage::RecordImport::deserialize",
+        skip_serializing_if = "ImportSettings::is_default"
+    )]
     pub import_settings: ImportSettings,
     pub export_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -403,5 +409,7 @@ impl Project {
     }
 }
 
+#[cfg(test)]
+mod compatibility_tests;
 #[cfg(test)]
 mod tests;

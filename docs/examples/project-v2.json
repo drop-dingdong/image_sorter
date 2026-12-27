@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "ordered": [],
+  "pending": [
+    {"type": "group", "name": "旅行", "children": [
+      {"type": "image", "file": "b.png"},
+      {"type": "image", "file": "a.jpg"}
+    ]},
+    {"type": "image", "file": "cover.JPG"}
+  ],
+  "excluded": [],
+  "export_pattern": null
+}

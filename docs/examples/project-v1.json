@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "ordered": [
+    {"type": "group", "name": "旅行", "children": [
+      {"type": "image", "file": "cover.JPG"}
+    ]}
+  ],
+  "pending": ["b.png", "a.jpeg"],
+  "excluded": ["skip.jpg"],
+  "import_settings": {"by": "modified", "descending": true, "prepend": false},
+  "export_pattern": "a2b3"
+}

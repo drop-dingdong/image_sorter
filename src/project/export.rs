@@ -1,5 +1,5 @@
 //! 只读排序快照。预览和复制共享同一份计划，避免在导出时修改工程。
-use super::{Item, Project};
+use super::{FileStamp, Item, Project, regular_source, source::open_regular};
 use crate::idx_name::IndexName;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
@@ -68,7 +68,7 @@ fn read_manifest(dir: &Path) -> io::Result<Option<Manifest>> {
         Ok(meta) if !meta.is_file() => return Err(invalid("Expected a regular export manifest")),
         _ => (),
     }
-    let manifest: Manifest = serde_json::from_reader(io::BufReader::new(File::open(path)?))?;
+    let manifest: Manifest = serde_json::from_reader(io::BufReader::new(open_regular(&path)?))?;
     if !matches!(manifest.version, 1 | 2)
         || manifest
             .files
@@ -415,31 +415,28 @@ impl Plan {
             }
         };
         check_target(&self.target)?;
-        // 在后台检查全部源文件，避免已知缺失时仍复制大量数据。
+        // 在后台建立本次执行的基线，预览阶段不逐个打开图片。
+        let mut stamps = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             check_cancel()?;
-            super::regular_source(&self.root, &entry.source)
+            let meta = regular_source(&self.root, &entry.source)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
+            stamps.push(FileStamp::new(&meta));
         }
         let parent = parent_of(&self.target);
         let stage = tempfile::Builder::new()
             .prefix(".image-sorter-")
             .tempdir_in(parent)?;
         let mut buffer = vec![0u8; 256 * 1024];
-        for (i, entry) in self.entries.iter().enumerate() {
+        for (i, (entry, stamp)) in self.entries.iter().zip(&stamps).enumerate() {
             check_cancel()?;
             let source = self.root.join(&entry.source);
             let mut copy = || -> io::Result<()> {
-                super::regular_source(&self.root, &entry.source)?;
-                let mut options = File::options();
-                options.read(true);
-                #[cfg(target_os = "linux")]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-                }
-                let mut input = options.open(&source)?;
-                let size = input.metadata()?.len();
+                stamp.check(&regular_source(&self.root, &entry.source)?)?;
+                let mut input = open_regular(&source)?;
+                let meta = input.metadata()?;
+                stamp.check(&meta)?;
+                let size = meta.len();
                 let path = stage.path().join(&entry.output);
                 if self.layout == Layout::Folders {
                     fs::create_dir_all(path.parent().unwrap())?;
@@ -461,6 +458,7 @@ impl Plan {
                 if copied != size {
                     return Err(io::Error::other("File size changed during copy"));
                 }
+                stamp.check(&input.metadata()?)?;
                 output.sync_all()
             };
             copy().map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
@@ -471,6 +469,13 @@ impl Plan {
         write_json(&stage.path().join(MARKER), &manifest)?;
         if let Some(record) = &self.record {
             write_json(&stage.path().join(super::RECORD), record)?;
+        }
+        // 即使某张图片已经复制完成，之后也可能被移动或替换。发布前按路径复核。
+        for (entry, stamp) in self.entries.iter().zip(&stamps) {
+            check_cancel()?;
+            regular_source(&self.root, &entry.source)
+                .and_then(|meta| stamp.check(&meta))
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
         }
         check_cancel()?;
         #[cfg(target_os = "linux")]
@@ -784,6 +789,39 @@ mod tests {
         );
         fs::rename(hidden, second).unwrap();
         plan.execute(|_| {}).unwrap();
+    }
+
+    #[test]
+    fn source_replaced_during_export_aborts_even_if_already_copied() {
+        for changed in [0, 1] {
+            let (dir, p, out) = fixture();
+            let plan = Plan::new(&p, dir.path(), &out, "a1b1").unwrap();
+            let file = dir.path().join(&plan.entries()[changed].source);
+            let error = plan
+                .execute(|done| {
+                    if done == 1 {
+                        let replacement = dir.path().join("replacement");
+                        fs::write(&replacement, b"other").unwrap();
+                        let time =
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+                        File::options()
+                            .write(true)
+                            .open(&replacement)
+                            .unwrap()
+                            .set_modified(time)
+                            .unwrap();
+                        assert_eq!(
+                            fs::metadata(&replacement).unwrap().len(),
+                            fs::metadata(&file).unwrap().len()
+                        );
+                        fs::rename(replacement, &file).unwrap();
+                    }
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains(&plan.entries()[changed].source));
+            assert!(!out.exists());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+        }
     }
 
     #[test]

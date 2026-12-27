@@ -1,0 +1,15 @@
+{
+  "version": 4,
+  "ordered": [
+    {"type": "image", "file": "cover.jpg"}
+  ],
+  "pending": [
+    {"type": "group", "name": "旅行", "children": [
+      {"type": "image", "file": "旅行/cover.jpg"},
+      {"type": "image", "file": "旅行/夜景.webp"}
+    ]}
+  ],
+  "excluded": ["skip.tif"],
+  "export_pattern": "a1b2",
+  "recursion": {"depth": 1, "prefer_records": false, "skip_exports": true}
+}
