@@ -1,10 +1,10 @@
-use crate::image_item::ImageItem;
-use crate::image_item::{GroupAttr, rename_inner_layer};
-use crate::mix_item::LoadState::Loading;
-use crate::rename::idx_name::IndexName;
-use crate::self_trait::TextEditable;
-use crate::self_trait::*;
-use crate::test_text::{LoadErrTextItem, LoadingTextItem, TextItemPos};
+use super::image_item::ImageItem;
+use super::image_item::{GroupAttr, rename_inner_layer};
+use super::mix_item::LoadState::Loading;
+use super::self_trait::TextEditable;
+use super::self_trait::*;
+use super::test_text::{LoadErrTextItem, LoadingTextItem, TextItemPos};
+use crate::idx_name::IndexName;
 use egui::{Sense, TextBuffer, TextureHandle};
 
 use std::collections::hash_map::Entry;
@@ -21,9 +21,6 @@ impl Default for LoadState {
     }
 }
 impl LoadState {
-    fn new_with_string(str: String) -> Self {
-        LoadState::Loading(TextItemPos::from_str(str))
-    }
     pub fn is_loading(&self) -> bool {
         match self {
             LoadState::Loading(_) => true,
@@ -73,21 +70,11 @@ impl LoadState {
     }
 }
 // 由于loaderr和loading除去显示效果外，不存在其他差异，所以loadstate的衍生状态只存在两种，一个只和str有关，另一个是只和img有关。
-#[derive(Debug, Hash)]
+#[derive(Debug, Hash, PartialEq, Eq)]
 pub enum LoadEnum<I, T> {
     Str(T),
     Img(I),
 }
-impl<I: PartialEq, T: PartialEq> PartialEq for LoadEnum<I, T> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Str(t0), Self::Str(t1)) => t0 == t1,
-            (Self::Img(i0), Self::Img(i1)) => i0 == i1,
-            _ => false,
-        }
-    }
-}
-impl<I: Eq, T: Eq> Eq for LoadEnum<I, T> {}
 impl<I, T: Default> Default for LoadEnum<I, T> {
     fn default() -> Self {
         LoadEnum::Str(Default::default())

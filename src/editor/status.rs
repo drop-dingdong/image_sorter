@@ -274,6 +274,22 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn embedded_status_icons_load_without_external_files() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        for source in [
+            egui::include_image!("../../asset/icons/missing.svg"),
+            egui::include_image!("../../asset/icons/locate.svg"),
+        ] {
+            let image = Image::new(source);
+            assert!(matches!(
+                image.load_for_size(&ctx, vec2(15., 15.)).unwrap(),
+                egui::load::TexturePoll::Ready { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn new_cycles_pending_cards_without_changing_selection_record_or_history() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

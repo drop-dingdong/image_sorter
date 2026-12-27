@@ -1,4 +1,4 @@
-use crate::{
+use super::{
     painter_richtext, random_alphanumeric_string, rect_richtext, rect_shift, self_trait::*,
 };
 use egui::{
@@ -156,7 +156,7 @@ impl<const BG: usize, const TXT: usize> PosItem for TextItemPos<BG, TXT> {
 }
 
 impl<const BG: usize, const TXT: usize> TextEditable for TextItemPos<BG, TXT> {
-    fn show_text(&mut self, text_rect: Rect, center_pos: Pos2, ui: &mut egui::Ui) {
+    fn show_text(&mut self, text_rect: Rect, _center_pos: Pos2, ui: &mut egui::Ui) {
         if self.editable() {
             if ui
                 .scope_builder(UiBuilder::new().max_rect(text_rect), |ui| {
@@ -225,7 +225,7 @@ impl<const BG: usize, const TXT: usize> MultiRect for TextItemPos<BG, TXT> {
         (
             0,
             match target {
-                "drag_start" => (vec_response[0].drag_started()),
+                "drag_start" => vec_response[0].drag_started(),
                 "double_clicked" => self.double_clicked(&vec_response[0]),
                 "single_clicked" => self.clicked(&vec_response[0]),
                 _ => panic!("未设置的情况"),
@@ -299,10 +299,10 @@ impl<const BG: usize, const TXT: usize> IntoContent for TextItemPos<BG, TXT> {
             Content::Single(string)
         }
     }
-    fn merge_able(&self, other_item: &Self) -> bool {
+    fn merge_able(&self, _other_item: &Self) -> bool {
         true
     }
-    fn merge(mut self, other_item: Self, help_source: &Self::MergeUsed) -> Self {
+    fn merge(mut self, other_item: Self, _help_source: &Self::MergeUsed) -> Self {
         let new_str = self.string + (&other_item.string);
         self.string = new_str;
         self.id = Id::new(&self.string);

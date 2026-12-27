@@ -3,7 +3,7 @@ mod formats;
 use super::{
     Board, Editor, Lane,
     cache::Cache,
-    scroll, view,
+    cards, scroll,
     viewer::{Exit, Page, Viewer},
 };
 use egui::{Color32, Key, Modifiers, Rect, Sense, Ui, vec2};
@@ -302,7 +302,7 @@ impl Search {
             );
         }
         let image = Rect::from_min_size(rect.min + vec2(8., 8.), vec2(96., 96.));
-        let detail = view::picture(ui, b, cache, file, image);
+        let detail = cards::picture(ui, b, cache, file, image);
         let (folder, name) = file.rsplit_once('/').unwrap_or((".", file));
         let location = format!("{}  ·  {}", page.position(), page.label());
         let area = rect.shrink(8.).with_min_x(image.right() + 10.);
@@ -312,7 +312,7 @@ impl Search {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         text.set_clip_rect(text.clip_rect().intersect(area));
-        let name = view::short_name(&text, name, area.width() - 4.);
+        let name = cards::short_name(&text, name, area.width() - 4.);
         text.add(
             egui::Label::new(egui::RichText::new(name).size(14.).strong())
                 .truncate()
@@ -357,7 +357,7 @@ impl Search {
                 Some(note) => format!("{location}\n{note}"),
                 None => location,
             };
-            view::file_hover(ui, b, cache, file, Some(&info), hover);
+            cards::file_hover(ui, b, cache, file, Some(&info), hover);
         });
         action
     }
@@ -583,7 +583,7 @@ mod tests {
                 if e.search.is_some() {
                     e.search_screen(ui);
                 } else {
-                    e.header(ui, &mut view::Actions::default());
+                    e.header(ui, &mut crate::editor::view::Actions::default());
                 }
             },
         );

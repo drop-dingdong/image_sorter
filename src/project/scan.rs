@@ -231,7 +231,8 @@ impl Scan<'_> {
             let entry = entry?;
             let ty = entry.file_type()?;
             let recurse = ty.is_dir() && depth < self.plan.options.depth;
-            if !recurse && !(ty.is_file() && supported(&entry.path())) {
+            let image = ty.is_file() && supported(&entry.path());
+            if !recurse && !image {
                 continue;
             }
             let name = entry
@@ -316,7 +317,6 @@ impl Scan<'_> {
             && !self.seen_dirs.contains(prefix.trim_end_matches('/'))
         {
             match storage::previous(&dir)
-                .map_err(Error::from)
                 .and_then(|data| data.map(|d| Project::from_json(&d)).transpose())
             {
                 Ok(Some(child)) => {

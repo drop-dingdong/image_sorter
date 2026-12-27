@@ -2,6 +2,7 @@
 mod address;
 mod board;
 mod cache;
+mod cards;
 mod confirmation;
 mod decode;
 mod export;

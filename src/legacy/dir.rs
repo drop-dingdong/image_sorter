@@ -4,12 +4,12 @@ use eframe::{egui, egui::text::LayoutJob};
 use egui::epaint::MarginF32;
 use egui::text::CharIndex;
 use egui::{
-    Align, Color32, Context, FontId, FontSelection, Frame, Id, Key, Pos2, Rangef, Rect, Response,
+    Align, Color32, Context, FontId, FontSelection, Frame, Id, Key, Pos2, Rect, Response,
     ScrollArea, Sense, Style, TextBuffer, TextEdit, Vec2, Vec2b, Widget, pos2, vec2,
     widget_text::RichText,
 };
 
-use crate::{display_len_with_special_fontid, rect_richtext};
+use super::{display_len_with_special_fontid, rect_richtext};
 
 use std::ffi::OsString;
 use std::fs;
@@ -387,29 +387,12 @@ impl TextEditState {
         self.rem_rect.left() - self.content_disp_len
     }
 }
-#[derive(Debug, Clone)]
-// 与hint 选择相关的内容
+#[derive(Debug, Clone, Default)]
 struct HintSelect {
-    // 目前里面除了hint_select，其他都没什么用
     hint_select: usize,
-    offset: f32,
-    disp_range: Rangef,
-}
-impl Default for HintSelect {
-    fn default() -> Self {
-        let hint_select = 0;
-        let offset = 0.;
-        let disp_range = Rangef { min: 0., max: 0. };
-        HintSelect {
-            hint_select,
-            offset,
-            disp_range,
-        }
-    }
 }
 impl HintSelect {
     fn reset_scroll_set(&mut self) {
-        self.offset = 0.;
         self.hint_select = 0;
     }
 }
@@ -446,7 +429,7 @@ impl HintState {
 
 #[cfg(test)]
 mod test_hintdirct {
-    use crate::dir::{HintInputState, HintInputString, InputState};
+    use super::{HintInputState, HintInputString, InputState};
 
     #[test]
     fn directory_hints_follow_prefix_and_ignore_files() {
@@ -472,7 +455,9 @@ mod test_hintdirct {
         ] {
             let mut path = format!("{}/{}", root.display(), suffix);
             let input = HintInputString::with_default_font_size_and_width(
-                &mut path, &mut state, "directory hints",
+                &mut path,
+                &mut state,
+                "directory hints",
             );
             hints.parse_and_hint(&input);
             assert_eq!(hints.content(), suffix.rsplit('/').next().unwrap());
@@ -673,7 +658,7 @@ impl HintState {
                 let item_size = Vec2::new(max_len, text_height); // 如果使用font_id.size作为显示字符串的item大小的话，实际显示的字符串是经过裁剪的，比如下划线将完全无法看见。
                 let empty_size = Vec2::new(1., text_height);
                 let max_hint_disp_num = (hint_num - 1).min(10);
-                let output = egui::Area::new("ScrollArea".into())
+                egui::Area::new("ScrollArea".into())
                     .fixed_pos(min_pos)
                     .order(egui::Order::Foreground)
                     .default_width(max_len + 0.)
@@ -852,6 +837,7 @@ impl<'a> WarningInput<'a> {
         let mut font_id = FontId::default();
         font_id.size = self.font_size;
         let textedit = TextEdit::singleline(self.input)
+            .id(self.id)
             .font(font_id.clone())
             .desired_rows(1)
             .clip_text(true)
@@ -863,7 +849,7 @@ impl<'a> WarningInput<'a> {
             .desired_width(self.width);
         let rect = Rect::from_min_size(
             self.pos,
-            vec2(self.width, (font_id.size * TEXT_RATIO + y_margin * 2.)),
+            vec2(self.width, font_id.size * TEXT_RATIO + y_margin * 2.),
         );
         let output = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {

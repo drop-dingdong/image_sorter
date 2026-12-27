@@ -1,8 +1,8 @@
 use egui::{ColorImage, TextureHandle};
 
 // chatgpt 生成
-static DIR_ICON: &[u8] = include_bytes!("../asset/dir_chatgpt_img.png");
-static SAVE_ICON: &[u8] = include_bytes!("../asset/save_icon_chatgpt.png");
+static DIR_ICON: &[u8] = include_bytes!("../../asset/dir_chatgpt_img.png");
+static SAVE_ICON: &[u8] = include_bytes!("../../asset/save_icon_chatgpt.png");
 
 fn load_icon(icon: &[u8], name: impl Into<String>, ctx: &egui::Context) -> TextureHandle {
     let img = image::load_from_memory_with_format(icon, image::ImageFormat::Png)

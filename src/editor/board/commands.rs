@@ -1,0 +1,195 @@
+//! 把拖放、成组和重排命令转换成一次编辑，同时更新选择、焦点和分组路径。
+use super::{Board, Lane, Source, Target};
+use crate::editor::selection::Selection;
+use crate::project::{Error, ImportSettings, Item, Panel};
+use std::collections::HashSet;
+
+impl Board {
+    pub fn ungroup(&mut self) -> Result<(), Error> {
+        self.edit(|b| {
+            let (&i, parent) = b.path.split_last().ok_or(Error::Position)?;
+            b.project.ungroup(parent, i)?;
+            b.path.pop();
+            b.selection.clear();
+            b.focus = Some(Source(Lane::Ordered, i));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    pub(in crate::editor) fn ungroup_card(&mut self, index: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            let Some(Item::Group(group)) = b.current().get(index) else {
+                return Err(Error::Position);
+            };
+            let count = group.children.len();
+            b.project.ungroup(&b.path, index)?;
+            b.selection.replace(Lane::Ordered, index..index + count);
+            b.focus = Some(Source(Lane::Ordered, index));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    pub(in crate::editor) fn sort_pending(&mut self, order: ImportSettings) -> Result<(), Error> {
+        self.edit(|b| {
+            b.project.sort_pending(&b.dir, order);
+            if b.selection.lane() == Some(Lane::Pending) {
+                b.selection.clear();
+            }
+            b.focus = None;
+            Ok(())
+        })
+    }
+
+    fn next_group_name(&self) -> String {
+        let used: HashSet<_> = self
+            .current()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Group(g) => Some(g.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        (1..)
+            .map(|i| format!("Group_{i}"))
+            .find(|name| !used.contains(name.as_str()))
+            .unwrap()
+    }
+
+    pub fn group_at(&mut self, i: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            let indices = b.selection.items_for(Source(Lane::Ordered, i));
+            b.project
+                .group_items(&b.path, &indices, b.next_group_name())?;
+            b.selection.replace(Lane::Ordered, [indices[0]]);
+            b.focus = Some(Source(Lane::Ordered, indices[0]));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    pub fn ungroup_pending(&mut self, index: usize) -> Result<(), Error> {
+        self.edit(|b| {
+            let Some(Item::Group(g)) = b.project.pending().get(index) else {
+                return Err(Error::Position);
+            };
+            let count = g.children.len();
+            b.project.ungroup_pending(index)?;
+            b.selection.replace(Lane::Pending, index..index + count);
+            b.focus = Some(Source(Lane::Pending, index));
+            b.reveal = true;
+            Ok(())
+        })
+    }
+
+    pub fn place(&mut self, source: Source, target: Target) -> Result<(), Error> {
+        self.edit(|b| b.apply_move(source, target))
+    }
+
+    // 转出最后一项前先找有其他子项的最近祖先。删除后，同一索引可能已是相邻组。
+    fn surviving_parent_depth(&self) -> usize {
+        let mut items = self.project.ordered();
+        let mut depth = 0;
+        for (level, &i) in self.path.iter().enumerate() {
+            if items.len() > 1 {
+                depth = level;
+            }
+            let Item::Group(g) = &items[i] else {
+                unreachable!("invalid group path")
+            };
+            items = &g.children;
+        }
+        depth
+    }
+
+    fn apply_move(&mut self, source: Source, target: Target) -> Result<(), Error> {
+        let Source(lane, _) = source;
+        let selected = self.selection.contains(source);
+        let indices = self.selection.items_for(source);
+        let count = indices.len();
+        let empties_group =
+            lane == Lane::Ordered && !self.path.is_empty() && count == self.current().len();
+        let from = lane.panel(&self.path);
+        let mut focus = None;
+        let mut selection = Selection::default();
+
+        // 拖到选中项（包括拖动源）按该占位收拢，不能把选中项同时当作成组目标。
+        let target = match target {
+            Target::Center(j) if lane == Lane::Ordered && indices.binary_search(&j).is_ok() => {
+                Target::Gap(lane, j)
+            }
+            other => other,
+        };
+        match target {
+            Target::Gap(to, slot) => {
+                let mut at = slot;
+                if lane == to {
+                    at -= indices.partition_point(|&i| i < slot);
+                    if at == indices[0] && indices[count - 1] == at + count - 1 {
+                        return Ok(());
+                    }
+                }
+                let fallback =
+                    (empties_group && to != Lane::Ordered).then(|| self.surviving_parent_depth());
+                self.project
+                    .move_items(from, &indices, to.panel(&self.path), at)?;
+                if let Some(depth) = fallback {
+                    self.path.truncate(depth);
+                }
+                if selected {
+                    selection.replace(to, at..at + count);
+                }
+            }
+            Target::Center(j) => {
+                let at = if lane == Lane::Ordered {
+                    j - indices.partition_point(|&i| i < j)
+                } else {
+                    j
+                };
+                match self.current().get(j).ok_or(Error::Position)? {
+                    Item::Group(g) => {
+                        let mut child = self.path.clone();
+                        child.push(j);
+                        self.project.move_items(
+                            from,
+                            &indices,
+                            Panel::Ordered(&child),
+                            g.children.len(),
+                        )?;
+                    }
+                    Item::Image { .. } => {
+                        self.project.group_with_image(
+                            from,
+                            &indices,
+                            &self.path,
+                            at,
+                            self.next_group_name(),
+                        )?;
+                        if selected {
+                            selection.replace(Lane::Ordered, [at]);
+                        }
+                    }
+                }
+                focus = Some(Source(Lane::Ordered, at));
+            }
+            Target::Parent => {
+                let (&group, parent) = self.path.split_last().ok_or(Error::Position)?;
+                self.project
+                    .move_items(from, &indices, Panel::Ordered(parent), group + 1)?;
+                // 空组删除后，刚移出的项目从该组原来的位置开始。
+                if empties_group {
+                    focus = Some(Source(Lane::Ordered, group));
+                    self.path.pop();
+                    if selected {
+                        selection.replace(Lane::Ordered, group..group + count);
+                    }
+                }
+            }
+        }
+        self.selection = selection;
+        self.focus = focus;
+        self.reveal = focus.is_some();
+        Ok(())
+    }
+}

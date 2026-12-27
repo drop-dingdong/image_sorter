@@ -1,20 +1,15 @@
-use crate::asset::*;
+use super::asset::*;
+use super::loader::{LoadReceiver, parallel_load};
+use super::mix_item::{LoadEnum, LoadState, rename_load_inner};
+use super::related_struct::{DragInfo, Event};
+use super::scroll_drag_panel::FixedDispSizeScrollArea;
+use super::self_trait::*;
+use super::{DataShow, vec_process_with_id_output, vec_remove_item};
 use crate::idx_name::IndexName;
-use crate::mix_item::{LoadEnum, LoadState, rename_load_inner};
-use crate::related_struct::{DragInfo, Event};
-use crate::scroll_drag_panel::FixedDispSizeScrollArea;
-use crate::self_trait::*;
-use crate::{DataShow, filter_file};
-use crate::{thread_load_image, vec_process_with_id_output, vec_remove_item};
 use egui::{Key, Modifiers, Rect, Sense, TextureHandle, pos2, vec2};
-use image::RgbaImage;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
-use std::thread;
 use std::{fs, mem};
-use tokio::sync::Semaphore;
 #[derive(Debug)]
 struct OuterStack<C> {
     data: [Vec<C>; 3],
@@ -64,22 +59,6 @@ impl MainStruct<LoadState> {
         self.bigg_show.clear();
         for i in 0..3 {
             self.data_list[i].clear();
-        }
-    }
-    fn not_done_clear(&mut self) {
-        // 仅清理那些loading的和loaderror的
-        if self.info_stack.len() != 0 {
-            panic!("只有顶层时才可使用该函数");
-        }
-        let data_list_0 = &mut self.data_list[0];
-        let len = data_list_0.len();
-        for idx in (0..len).rev() {
-            match data_list_0[idx] {
-                LoadState::LoadErr(_) | LoadState::Loading(_) => {
-                    vec_remove_item(data_list_0, idx);
-                }
-                _ => (),
-            }
         }
     }
     pub fn find_loading_and_load_image(
@@ -201,7 +180,7 @@ impl MainStruct<LoadState> {
         // 副作用，
         // 如果没有顺利创建新目录，那么没有其他副作用
         // 如果创建了新目录，那么会回到首层，back_first_layer()会将所有处于各层outer/unrename panel中的数据搬到上一层的assist_panel。
-        // 如果创建了新目录，但是重命名过程失败了，会将新目录删除，但是上述操作不退回。
+        // 复制失败时只清理空目录，不回退界面层级。
         let mut old_dir = path.to_string();
         old_dir.push('/');
         let new_dir = format!("{}/{}/", path, idx_str);
@@ -232,18 +211,17 @@ impl MainStruct<LoadState> {
             })() {
                 Ok(()) => Ok(()),
                 Err(err) => {
-                    fs::remove_dir(&new_dir);
-                    Err(err)
+                    // 只清理空目录，保留已经复制的内容并报告所在位置。
+                    match fs::remove_dir(&new_dir) {
+                        Ok(()) => Err(err),
+                        Err(cleanup) => Err(format!("{err}。无法清理 {new_dir}：{cleanup}")),
+                    }
                 }
             },
             Err(err) => Err(err),
         }
     }
-    pub fn load_figure(
-        &mut self,
-        path: &str,
-        ctx: &egui::Context,
-    ) -> Result<Receiver<(String, Result<(RgbaImage, RgbaImage), String>)>, String> {
+    pub fn load_figure(&mut self, path: &str, ctx: &egui::Context) -> Result<LoadReceiver, String> {
         let (vec_fig_name, receiver) = parallel_load(PathBuf::from(path))?;
         let mut loading_vec: Vec<LoadState> = vec_fig_name
             .into_iter()
@@ -310,13 +288,6 @@ impl<C: CloneSizedDisplay + DragItem + IntoContent + MultiRect + Counterfoil> Ma
         empty.data_list[0] = vec;
         empty
     }
-    // 原本用于back_first_layer()的反操作，但因为back_first_layer对空group的删除，所以该方法不可用
-    // pub fn special_path_inner(&mut self, mut path: Vec<(usize, usize)>) {
-    //     while let Some(pos) = path.pop() {
-    //         self.inner_with_pos(pos);
-    //     }
-    //     self.refresh_all_max_offset();
-    // }
     pub fn back_first_layer(&mut self) -> Vec<(usize, usize)> {
         // 从当前位置回到首层，并返回位置信息。
         // 但注意返回过程中会一并将所有outer_panel的内容带回上层assist_panel中，途中会发生group的删除，因此返回的path不可使用。
@@ -336,12 +307,6 @@ impl<C: CloneSizedDisplay + DragItem + IntoContent + MultiRect + Counterfoil> Ma
             self.disp_list[pidx].update_pos_for_new_vec(&mut self.data_list[pidx]);
         }
         now_layer
-    }
-    // 重置所有panel的滚动offset的上限
-    fn refresh_all_max_offset(&mut self) {
-        for i in 0..3 {
-            self.disp_list[i].update_offset_limit(self.data_list[i].len());
-        }
     }
     fn pop_top_layer(&mut self) -> Option<(usize, usize)> {
         // 回到上一层，如果成功返回，则返回旧层相对新层的位置信息
@@ -540,45 +505,31 @@ impl<C: CloneSizedDisplay + DragItem + IntoContent + MultiRect + Counterfoil> ef
         self.show(ui, frame);
     }
 }
-fn parallel_load(
-    dir_path: PathBuf,
-) -> Result<
-    (
-        Vec<(String, String)>,
-        Receiver<(String, Result<(RgbaImage, RgbaImage), String>)>,
-    ),
-    String,
-> {
-    let result = filter_file(dir_path, &["png", "jpeg", "jpg"])?;
-    let direct_return: Vec<_> = result
-        .iter()
-        .map(|(str0, str1, _)| (str0.clone(), str1.clone()))
-        .collect();
-    let (sx, tx) = channel();
-    thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .max_blocking_threads(8)
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async move {
-            let semaphore = Arc::new(Semaphore::new(5));
-            let mut join_handles = Vec::new();
-            for (name, ext, file) in result.into_iter() {
-                let permit = semaphore.clone().acquire_owned().await.unwrap();
-                let sx = sx.clone();
-                join_handles.push(tokio::spawn(async move {
-                    let img_raw_data_tuple = thread_load_image(name.as_str(), ext.as_str(), file);
-                    sx.send((name, img_raw_data_tuple));
-                    drop(permit);
-                }))
-            }
-            for handle in join_handles {
-                handle.await.unwrap();
-            }
-        });
-        println!("all image load done");
-    });
-    Ok((direct_return, tx))
+
+#[test]
+fn legacy_save_copies_original_bytes_and_refuses_existing_target() {
+    use super::image_item::ImageItem;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.to_str().unwrap();
+    let source = root.join("原始图片.png");
+    image::RgbImage::new(192, 96).save(&source).unwrap();
+    let original = fs::read(&source).unwrap();
+    let ctx = egui::Context::default();
+    let mut board = MainStruct::<LoadState>::new_with_empty();
+    let receiver = board.load_figure(path, &ctx).unwrap();
+    let (name, pixels) = receiver
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let (_, (_, _, handles)) =
+        ImageItem::new_with_proof((name.clone(), "png".to_owned(), pixels.unwrap()), &ctx);
+    assert!(board.find_loading_and_load_image(name, handles));
+
+    let names = IndexName::new("a1b2").unwrap();
+    board.save(path, "a1b2", names.clone()).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(fs::read(root.join("a1b2/a00.png")).unwrap(), original);
+    assert!(!root.join(".image_sorter.json").exists());
+    assert!(board.save(path, "a1b2", names).is_err());
+    assert_eq!(fs::read(root.join("a1b2/a00.png")).unwrap(), original);
 }

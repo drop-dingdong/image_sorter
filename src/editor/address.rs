@@ -488,11 +488,11 @@ fn suggestions(
                     let first = (viewport.top() / ROW).floor() as usize;
                     let end = (viewport.bottom() / ROW).ceil() as usize;
                     ui.add_space(ROW * first as f32);
-                    for i in first..end.min(matches.len()) {
+                    for (i, name) in matches.iter().enumerate().take(end).skip(first) {
                         // 外层按屏幕行保持 ID，内层按钮区分候选，避免滚动时误点或出现调试红框。
                         ui.scope(|ui| {
                             ui.skip_ahead_auto_ids(i);
-                            let label = format!("{}{}", matches[i], path::MAIN_SEPARATOR);
+                            let label = format!("{name}{}", path::MAIN_SEPARATOR);
                             if ui
                                 .add(
                                     Button::selectable(index == Some(i), &label)

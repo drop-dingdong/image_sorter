@@ -1,14 +1,26 @@
-use crate::app::AppState;
-use crate::dir::{FixedSizedText, InputState, RectHintInput, WarningInput};
-use crate::display_size_with_special_fontid;
-use crate::idx_name::{IndexName, RenamePatternState};
+use super::app::AppState;
+use super::dir::{FixedSizedText, InputState, RectHintInput, WarningInput};
+use super::display_size_with_special_fontid;
+use crate::idx_name::IndexName;
 use egui::{
     Align, Button, Color32, CornerRadius, FontId, Id, Rect, Response, RichText, Tooltip, Vec2,
     pos2, vec2,
 };
-use once_cell::sync::Lazy;
-use regex::Regex;
-// 该文件主要包含顶部两个输入框相关内容ui的计算部分，以及对应的结构体，本质上这个mod是dir.rs内容物的包装
+
+#[derive(Debug, Default)]
+pub enum RenamePatternState {
+    Iter(IndexName),
+    Err(String),
+    #[default]
+    Empty,
+}
+
+impl RenamePatternState {
+    pub fn is_iter(&self) -> bool {
+        matches!(self, Self::Iter(_))
+    }
+}
+
 pub struct InputItem {
     input: String,
     input_cache: String,
@@ -123,7 +135,6 @@ pub fn dir_input_ui(input_item: &mut InputItem, rect_lict: &[Rect; 4], ui: &mut 
     );
     rect_dir_input.show_with_action(ui, action);
 }
-static RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^a(\d+)b(\d+)$").unwrap());
 pub fn rename_input_ui(
     input_item: &mut InputItem,
     rect_lict: &[Rect; 5],
@@ -249,7 +260,7 @@ pub fn rename_input_ui(
         rename_input_rect,
         "axby, where x y is digit",
     );
-    let pattern = Box::new(|s: &String| RE.is_match(s));
+    let pattern = Box::new(|s: &String| IndexName::new(s).is_some());
     rename_warning_input.insert_pattern(pattern);
     // renamepatternstate::err携带的警告信息会一并显示。
     if let RenamePatternState::Err(warning) = &rename_pattern {
@@ -311,7 +322,7 @@ pub fn calculate_rect(top_panel: &[InputItem; 2], ctx: &egui::Context) -> ([Rect
     let rename_button_1_rect =
         Rect::from_min_size(rename_input_rect.right_top(), default_button_size);
     let rename_button_2_rect =
-        (Rect::from_min_size(rename_button_1_rect.right_top(), default_button_size));
+        Rect::from_min_size(rename_button_1_rect.right_top(), default_button_size);
     let res: ([Rect; 4], [Rect; 5]) = (
         [
             dir_title_back_rect,

@@ -1,12 +1,14 @@
-use crate::dir::InputState;
-use crate::input_panel::{InputItem, calculate_rect, dir_input_ui, rename_input_ui};
-use crate::mix_item::LoadState;
-use crate::{MainStruct, idx_name::RenamePatternState};
-use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, pos2, vec2};
-use image::RgbaImage;
+use super::MainStruct;
+use super::dir::InputState;
+use super::input_panel::{
+    InputItem, RenamePatternState, calculate_rect, dir_input_ui, rename_input_ui,
+};
+use super::loader::LoadReceiver;
+use super::mix_item::LoadState;
 
-use std::sync::mpsc::{Receiver, TryRecvError};
-// app的主要内容，因为图片加载的方式，最终的app struct有两个，imagesorter和imagesorted
+use egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, Response, pos2, vec2};
+
+use std::sync::mpsc::TryRecvError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppState {
@@ -29,11 +31,10 @@ pub struct ImageSorter {
     main_content: MainStruct<LoadState>,
     rename_pattern: RenamePatternState,
     state: AppState,
-    reciver: Option<Receiver<(String, Result<(RgbaImage, RgbaImage), String>)>>, // 考虑到如果在完全载入之前就已经出现位置移动，所以使用usize作为识别位置是不合适的，所以这里使用string作为判别标志。因为Loading的项不允许重命名，所以使用string还是安全的。
+    receiver: Option<LoadReceiver>,
 }
 impl ImageSorter {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // 与之前的imagesorted基本一致
         let dir_input = InputItem::new_with_id_rect(
             "directory input",
             Rect::from_min_size(pos2(30., 15.), vec2(400., 30.)),
@@ -51,15 +52,15 @@ impl ImageSorter {
             top_panel,
             state,
             top_panel_rect,
-            reciver: None,
+            receiver: None,
             rename_pattern: Default::default(),
         }
     }
-    fn if_reciver(&mut self, ui: &mut egui::Ui) {
-        // 如果reciver字段有值，那么尝试接受图片信息，并将对应的item变更为loaddone或者loaderr
-        if let Some(reciver) = &self.reciver {
-            ui.request_repaint(); // 在reciver存活期间，持续重绘，
-            match reciver.try_recv() {
+    fn poll_images(&mut self, ui: &mut egui::Ui) {
+        // 如果receiver字段有值，那么尝试接受图片信息，并将对应的item变更为loaddone或者loaderr
+        if let Some(receiver) = &self.receiver {
+            ui.request_repaint(); // 在receiver存活期间，持续重绘，
+            match receiver.try_recv() {
                 Ok((name, Ok(img_tuple))) => {
                     let (icon_fig, full_fig) = img_tuple;
                     let (width, height) = icon_fig.dimensions();
@@ -88,7 +89,7 @@ impl ImageSorter {
                 }
                 Err(TryRecvError::Empty) => (),
                 Err(TryRecvError::Disconnected) => {
-                    self.reciver.take();
+                    self.receiver.take();
                 }
             }
         }
@@ -128,7 +129,7 @@ impl ImageSorter {
                         let dir_path = self.top_panel[0].update_cache();
                         match self.main_content.load_figure(dir_path, &ui.ctx()) {
                             Ok(rx) => {
-                                self.reciver = Some(rx);
+                                self.receiver = Some(rx);
                                 self.state = AppState::Sort;
                                 self.top_panel[0].state = InputState::InActive;
                             }
@@ -141,7 +142,7 @@ impl ImageSorter {
             }
             AppState::Sort => {
                 self.main_content.show(ui, frame);
-                self.if_reciver(ui);
+                self.poll_images(ui);
                 // 首先响应rename的动作
                 if response.clicked()
                     && let RenamePatternState::Iter(iter) = &self.rename_pattern
@@ -158,7 +159,7 @@ impl ImageSorter {
                                     RenamePatternState::Err(format!("save error! {}", err));
                             }
                             Ok(()) => {
-                                self.reciver.take();
+                                self.receiver.take();
                                 self.state = AppState::Finish;
                             }
                         };
@@ -175,7 +176,7 @@ impl ImageSorter {
                             // 重新输入后，verified，则清除信息，将state转为start
                             // 在下次计算的时候再处理重新加载的问题。
                             self.main_content.all_clear();
-                            self.reciver.take();
+                            self.receiver.take();
                             self.state = AppState::Start;
                         }
                         _ => (),

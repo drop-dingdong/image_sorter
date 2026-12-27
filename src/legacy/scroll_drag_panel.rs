@@ -1,5 +1,5 @@
-use crate::related_struct::{DragInfo, Event, Position};
-use crate::self_trait::{DragItem, MultiRect, PosItem, RectEdge, rect_edge_show};
+use super::related_struct::{DragInfo, Event, Position};
+use super::self_trait::{DragItem, MultiRect, PosItem, RectEdge, rect_edge_show};
 
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Response, Vec2, pos2, vec2};
 // 固定显示大小的可滚动页面。
@@ -74,9 +74,6 @@ impl FixedDispSizeScrollArea {
             auto_scroll_limit,
             name,
         }
-    }
-    fn rect(&self) -> Rect {
-        Rect::from_min_size(self.lt, self.size)
     }
     pub fn vec_insert_extra_item<T: PosItem>(
         &mut self,
@@ -155,7 +152,7 @@ impl FixedDispSizeScrollArea {
                 self.offset.y += velocity * delta_t;
             } else if disp_bot < self.auto_scroll_limit {
                 let ratio = (disp_bot) / self.auto_scroll_limit;
-                let velocity = (ratio * self.min_velocity + (1. - ratio) * self.max_velocity);
+                let velocity = ratio * self.min_velocity + (1. - ratio) * self.max_velocity;
                 self.offset.y += velocity * delta_t;
             }
         } else {

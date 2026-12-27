@@ -1,4 +1,4 @@
-use crate::self_trait::{CloneSizedDisplay, RectEdge, RectItem, rect_edge_show};
+use super::self_trait::{CloneSizedDisplay, RectEdge, RectItem, rect_edge_show};
 
 use egui::{Color32, CornerRadius, FontId, Id, Rect, vec2};
 // 一个用较大面积展示图片的区域

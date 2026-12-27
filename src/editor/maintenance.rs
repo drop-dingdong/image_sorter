@@ -1,5 +1,5 @@
 //! 缺失清单按工程中的位置遍历。相对文件路径与虚拟组路径分别显示。
-use super::{Board, Lane, cache::Cache, scan_job::ScanJob, view};
+use super::{Board, Lane, cache::Cache, cards, scan_job::ScanJob};
 use crate::project::{Item, Repair};
 use egui::{Button, Color32, ScrollArea, Ui, vec2};
 use std::collections::BTreeSet;
@@ -194,7 +194,7 @@ impl List {
                 let mut left = rect.left() + 8.;
                 if let Some(cache) = cache.as_deref_mut() {
                     let image = egui::Rect::from_min_size(rect.min + vec2(5., 3.), vec2(54., 42.));
-                    view::picture(ui, b, cache, &entry.file, image);
+                    cards::picture(ui, b, cache, &entry.file, image);
                     left += 60.;
                 } else if !confirm {
                     let check = egui::Rect::from_center_size(

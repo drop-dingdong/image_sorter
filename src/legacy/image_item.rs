@@ -1,7 +1,6 @@
-use crate::test_text::LoadingTextItem;
-use crate::{
-    idx_name::IndexName, random_alphanumeric_string, rect_richtext, rect_shift, self_trait::*,
-};
+use super::test_text::LoadingTextItem;
+use super::{random_alphanumeric_string, rect_richtext, rect_shift, self_trait::*};
+use crate::idx_name::IndexName;
 use egui::{
     Color32, ColorImage, FontSelection, Id, Image, Painter, Pos2, Rect, Response, RichText, Sense,
     TextBuffer, TextEdit, TextureHandle, TextureId, UiBuilder, Vec2, load::SizedTexture, pos2,

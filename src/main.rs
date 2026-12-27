@@ -1,9 +1,14 @@
-use eframe;
-use eframe::Error;
 use egui::Color32;
-use image_sorter::app::ImageSorter;
-fn main() -> Result<(), Error> {
-    let legacy = std::env::args_os().any(|arg| arg == "--legacy");
+use image_sorter::editor::Editor;
+
+fn main() -> eframe::Result {
+    let legacy = std::env::args_os().skip(1).any(|arg| arg == "--legacy");
+    #[cfg(not(feature = "legacy"))]
+    if legacy {
+        eprintln!("This build does not include --legacy. Rebuild with --features legacy.");
+        std::process::exit(2);
+    }
+
     let options = eframe::NativeOptions {
         viewport: if legacy {
             egui::ViewportBuilder::default()
@@ -20,20 +25,16 @@ fn main() -> Result<(), Error> {
         "Image Sorter",
         options,
         Box::new(move |cc| {
-            // This gives us image support:
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            // 下面的设置没用
             let mut visuals = egui::Visuals::light();
             visuals.extreme_bg_color = Color32::GRAY;
             cc.egui_ctx.set_visuals(visuals);
 
+            #[cfg(feature = "legacy")]
             if legacy {
-                Ok(Box::new(ImageSorter::new(cc)))
-            } else {
-                Ok(Box::new(image_sorter::editor::Editor::with_fonts(
-                    &cc.egui_ctx,
-                )))
+                return Ok(Box::new(image_sorter::legacy::app::ImageSorter::new(cc)));
             }
+            Ok(Box::new(Editor::with_fonts(&cc.egui_ctx)))
         }),
     )
 }

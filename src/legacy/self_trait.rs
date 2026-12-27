@@ -1,8 +1,8 @@
+use egui::epaint::RectShape;
 use egui::{
     Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, Response, RichText, Sense, Stroke,
     StrokeKind, Vec2,
 };
-use epaint::RectShape;
 pub trait RectItem {
     // 可在一个rect中显示的item
     fn show_with_rect(&self, ui: &mut egui::Ui, rect: Rect);
@@ -124,7 +124,7 @@ pub trait MultiRect {
 
 use std::hash::Hash;
 
-use crate::{display_size_with_special_fontid, rect_richtext};
+use super::{display_size_with_special_fontid, rect_richtext};
 pub trait Counterfoil
 where
     Self: Sized,
