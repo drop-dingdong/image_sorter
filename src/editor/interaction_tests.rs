@@ -686,3 +686,70 @@ fn status_and_preview_reach_the_bottom_of_the_window() {
         "status {status_gap}, preview {caption_gap}"
     );
 }
+
+#[test]
+fn address_error_outlives_the_popup_and_clears_on_correction_or_cancel() {
+    // 在无事件帧读取实际描边，避免 read_response 在鼠标点击帧改变焦点。
+    fn border(w: &mut Window) -> egui::Color32 {
+        let output = w.ctx.run_ui(Default::default(), |ui| w.editor.show(ui));
+        let field = w.ctx.read_response(egui::Id::new("project-dir")).unwrap();
+        output
+            .shapes
+            .iter()
+            .rev()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.stroke_kind == egui::StrokeKind::Inside
+                        && r.rect == field.rect.expand(r.stroke.width - 1.) =>
+                {
+                    Some(r.stroke.color)
+                }
+                _ => None,
+            })
+            .expect("address outline")
+    }
+
+    let mut w = Window::new();
+    w.load();
+    let current = w.editor.directory.clone();
+    let dir = w._dir.path().join("c");
+    std::fs::create_dir(&dir).unwrap();
+    let valid = dir.display().to_string();
+    let invalid = format!("{valid}e");
+    let red = egui::Color32::RED;
+    let orange = egui::Color32::from_rgb(201, 111, 0);
+    w.address(&invalid);
+    w.wait_for_label("No matching folder");
+    assert_eq!(border(&mut w), red);
+    w.press("Folder");
+    assert!(!w.labels.iter().any(|(s, _)| s == "No matching folder"));
+    assert_eq!(w.editor.directory, invalid);
+    assert_eq!(border(&mut w), red);
+
+    w.address(&valid);
+    w.wait_for_label(&format!("c{}", std::path::MAIN_SEPARATOR));
+    assert_eq!(border(&mut w), orange);
+    w.press("Folder");
+    assert_eq!(border(&mut w), orange);
+
+    w.address(&invalid);
+    w.wait_for_label("No matching folder");
+    w.key(Key::Escape);
+    assert_eq!(border(&mut w), red);
+    w.key(Key::Escape);
+    assert_eq!(w.editor.directory, current);
+    assert_eq!(border(&mut w), egui::Color32::from_gray(154));
+
+    w.address(&invalid);
+    w.wait_for_label("No matching folder");
+    w.key(Key::Enter);
+    w.wait_for(|w| w.editor.message.contains("failed"));
+    assert_eq!(border(&mut w), red);
+    std::fs::create_dir(&invalid).unwrap();
+    w.click(w.rect(&invalid).center(), PointerButton::Primary);
+    w.wait_for_label(&format!("ce{}", std::path::MAIN_SEPARATOR));
+    assert_eq!(border(&mut w), orange);
+    w.key(Key::Enter);
+    w.wait_for(|w| w.board().dir == std::path::Path::new(&invalid));
+    assert_eq!(border(&mut w), egui::Color32::from_gray(154));
+}

@@ -103,6 +103,8 @@ pub(super) struct Address {
     listing: Listing,
     choice: Choice,
     hidden: bool,
+    // 校验结果属于地址文本，失焦或收起弹层时仍然有效。
+    invalid: bool,
     popup: Option<Rect>,
     reset_field: bool,
     reserve_hint: bool,
@@ -251,7 +253,9 @@ impl Address {
 
         let focused = ui.is_enabled() && field.response.has_focus();
         let mut open = false;
-        let mut invalid = false;
+        if field.response.changed() {
+            self.invalid = false;
+        }
         if !focused {
             self.choice.clear();
             self.listing = Listing::default();
@@ -282,9 +286,9 @@ impl Address {
             if keys.enter && self.choice.selected.is_none() && !text.is_empty() {
                 open = true;
                 field.response.surrender_focus();
-                self.reset();
+                self.reset_field = true;
             } else if !self.hidden && !text.is_empty() {
-                invalid = self.suggest(ui, text, &mut field, &keys, in_popup);
+                self.suggest(ui, text, &mut field, &keys, in_popup);
             }
         }
         if reserved != self.reserve_hint {
@@ -292,7 +296,7 @@ impl Address {
         }
         let response = field.response.response;
         let draft = current.filter(|p| p.as_os_str() != text.as_str());
-        let stroke = if invalid {
+        let stroke = if self.invalid {
             Color32::RED
         } else if draft.is_some() {
             Color32::from_rgb(201, 111, 0)
@@ -302,7 +306,7 @@ impl Address {
             Color32::from_gray(154)
         };
         // 向外加粗，保持输入内容和相邻按钮的位置不变。
-        let extra = if invalid || draft.is_some() || focused {
+        let extra = if self.invalid || draft.is_some() || focused {
             1.
         } else {
             0.
@@ -327,7 +331,6 @@ impl Address {
         open
     }
 
-    // 返回是否有无效路径提示。没有候选的空目录仍是有效路径。
     fn suggest(
         &mut self,
         ui: &Ui,
@@ -335,7 +338,7 @@ impl Address {
         field: &mut TextEditOutput,
         keys: &Keys,
         in_popup: bool,
-    ) -> bool {
+    ) {
         let (parent, prefix) = split(text);
         // 鼠标按下到松开之间保持当前列表，防止新增文件夹挤走正在点击的目标。
         if !in_popup {
@@ -347,8 +350,10 @@ impl Address {
         }
         self.choice.waiting_tab |= keys.tab;
         let Some(result) = self.listing.result.as_ref() else {
-            return false;
+            return;
         };
+        // 重新聚焦时，等新结果到达后再更新边框，避免等待期间闪回草稿色。
+        self.invalid = false;
         let matches = matching(result.as_deref().unwrap_or_default(), prefix);
         let anchor = field.galley_pos.x
             + field
@@ -363,11 +368,12 @@ impl Address {
             self.choice.clear();
             let warning = match result {
                 Err(e) => e.as_str(),
-                Ok(_) if matches!(prefix, "" | "." | "..") => return false,
+                Ok(_) if matches!(prefix, "" | "." | "..") => return,
                 Ok(_) => "No matching folder",
             };
+            self.invalid = true;
             self.popup = Some(warning_popup(ui, origin, warning));
-            return true;
+            return;
         }
         let index = self.choice.navigate(matches, keys);
         let separator = parent.chars().next_back().unwrap_or(path::MAIN_SEPARATOR);
@@ -405,7 +411,7 @@ impl Address {
             );
             self.popup = Some(area);
             let Some(i) = clicked else {
-                return false;
+                return;
             };
             i
         };
@@ -420,7 +426,6 @@ impl Address {
         self.choice.clear();
         self.popup = None;
         ui.ctx().request_repaint();
-        false
     }
 }
 
