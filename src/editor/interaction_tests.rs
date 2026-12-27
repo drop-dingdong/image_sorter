@@ -57,10 +57,12 @@ impl Window {
             .into_iter()
             .filter_map(|s| {
                 let Shape::Text(t) = s.shape else { return None };
-                Some((
-                    t.galley.text().to_owned(),
-                    t.galley.rect.translate(t.pos.to_vec2()),
-                ))
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                // egui 可能保留被完全裁掉的绘图指令。此处只把真正可见的文字交给交互测试。
+                let visible = s.clip_rect.intersect(rect);
+                visible
+                    .is_positive()
+                    .then(|| (t.galley.text().to_owned(), visible))
             })
             .collect();
     }
@@ -432,9 +434,64 @@ fn address_mouse_scroll_refresh_and_background_results() {
         std::fs::create_dir(dir.join(format!("Photo {i:02}"))).unwrap();
     }
     let slash = std::path::MAIN_SEPARATOR;
+    // 先打开单项弹层，再在同一窗口显示长列表，防止沿用旧高度。
+    w.address(&dir.join("Photo 00").display().to_string());
+    w.wait_for_label(&format!("Photo 00{slash}"));
     w.address(&dir.join("Bad parent").join("X").display().to_string());
     w.address(&dir.join("Pho").display().to_string());
     w.wait_for_label(&format!("Photo 00{slash}"));
+    let rows = |w: &Window| {
+        w.labels
+            .iter()
+            .filter(|(s, _)| s.starts_with("Photo ") && s.ends_with(slash))
+            .map(|(s, _)| s.clone())
+            .collect::<Vec<_>>()
+    };
+    let first = rows(&w);
+    assert_eq!(first.len(), 8);
+    let full_height = w.rect(&first[0]).height();
+    assert!(full_height > 10.);
+    assert!(
+        first
+            .iter()
+            .all(|label| w.rect(label).height() == full_height)
+    );
+    for i in 0..30 {
+        w.key(Key::ArrowDown);
+        let visible = rows(&w);
+        assert!(
+            visible.contains(&format!("Photo {i:02}{slash}")),
+            "{visible:?}"
+        );
+        assert_eq!(
+            w.rect(&format!("Photo {i:02}{slash}")).height(),
+            full_height
+        );
+        if i < 8 {
+            assert_eq!(visible, first);
+        }
+    }
+    for i in (0..29).rev() {
+        w.key(Key::ArrowUp);
+        assert!(rows(&w).contains(&format!("Photo {i:02}{slash}")));
+    }
+    // 滚轮可以独立浏览列表，再按方向键应把原选择的下一项带回视口。
+    w.frame(vec![
+        Event::PointerMoved(w.rect(&first[3]).center()),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., -320.),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        },
+    ]);
+    for _ in 0..30 {
+        w.frame(vec![]);
+    }
+    assert!(!rows(&w).contains(&first[1]));
+    w.key(Key::ArrowDown);
+    assert_eq!(w.rect(&first[1]).height(), full_height);
+    w.key(Key::Escape);
     w.key(Key::ArrowUp);
     w.wait_for_label(&format!("Photo 29{slash}"));
     w.press(&format!("Photo 29{slash}"));
@@ -532,4 +589,64 @@ fn address_bad_parent_and_failed_open_preserve_the_old_project() {
     w.address(&path);
     w.key(Key::Escape);
     assert_eq!(w.editor.directory, old);
+}
+
+#[test]
+fn address_hint_is_visible_at_the_end_of_a_scrolled_path() {
+    let mut w = Window::new();
+    let dir = w._dir.path().join("long path ".repeat(9) + "root");
+    std::fs::create_dir_all(dir.join("album")).unwrap();
+    let slash = std::path::MAIN_SEPARATOR;
+    let path = dir.join("al").display().to_string();
+    w.address(&path);
+    w.wait_for_label(&format!("album{slash}"));
+    let hint = format!("bum{slash}");
+    assert!(w.rect(&hint).left() >= w.rect(&path).right() - 0.5);
+    assert!(w.rect(&hint).right() < w.rect("Open").left());
+    assert!(w.rect(&hint).width() > 25.);
+    w.key(Key::ArrowLeft);
+    assert!(!w.labels.iter().any(|(s, _)| s == &hint));
+    w.key(Key::End);
+    assert_eq!(w.editor.directory, path);
+    w.rect(&hint);
+    w.press("Open");
+    w.wait_for(|w| w.editor.message.contains("failed"));
+    assert!(w.editor.board.is_none());
+    assert_eq!(w.editor.directory, path);
+}
+
+#[test]
+fn address_uses_literal_spaces_case_and_aligned_directory_names() {
+    let mut w = Window::new();
+    w.load();
+    let dir = w._dir.path().to_path_buf();
+    for name in ["album", "Zoo", " Album"] {
+        std::fs::create_dir(dir.join(name)).unwrap();
+    }
+    let slash = std::path::MAIN_SEPARATOR;
+    let parent = format!("{}{slash}", dir.display());
+    w.address(&parent);
+    w.wait_for_label(&format!("Zoo{slash}"));
+    let album = w.rect(&format!("album{slash}"));
+    assert!(w.rect(&format!("Zoo{slash}")).top() < album.top());
+    assert!(
+        (album.left() - w.rect(&parent).right()).abs() < 1.1,
+        "{:?}",
+        w.labels
+    );
+    w.frame(vec![Event::Text(" ".into())]);
+    w.wait_for_label(&format!(" Album{slash}"));
+    w.key(Key::Tab);
+    assert_eq!(w.editor.directory, format!("{parent} Album{slash}"));
+    w.idle();
+    w.key(Key::F5);
+    assert!(w.editor.scan.is_none());
+    w.address(&format!("{parent}A"));
+    w.wait_for_label("No matching folder");
+    std::fs::create_dir(dir.join("April")).unwrap();
+    let start = w.ctx.input(|i| i.time);
+    w.key(Key::F5);
+    w.wait_for_label(&format!("April{slash}"));
+    assert!(w.ctx.input(|i| i.time) - start < 3.);
+    assert!(w.editor.scan.is_none());
 }

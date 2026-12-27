@@ -16,6 +16,7 @@ use std::{
 
 const ROW: f32 = 24.;
 const ROWS: usize = 8;
+const HINT_SPACE: i8 = 64;
 const REFRESH: f64 = 3.;
 
 fn split(text: &str) -> (&str, &str) {
@@ -104,6 +105,7 @@ pub(super) struct Address {
     hidden: bool,
     popup: Option<Rect>,
     reset_field: bool,
+    reserve_hint: bool,
 }
 
 #[derive(Default)]
@@ -112,6 +114,7 @@ struct Choice {
     selected: Option<String>,
     waiting_tab: bool,
     reset_scroll: bool,
+    previous_index: Option<usize>,
 }
 
 impl Choice {
@@ -215,13 +218,19 @@ impl Address {
             }
         }
 
+        let mut margin = egui::Margin::symmetric(5, 3);
+        // 过长的路径会随光标滚动到输入框右缘。给行内提示预留一小段可见空间。
+        let reserved = std::mem::take(&mut self.reserve_hint);
+        if reserved && !keys.escape && ui.memory(|m| m.has_focus(id)) {
+            margin.right += HINT_SPACE;
+        }
         let mut field = TextEdit::singleline(text)
             .id(id)
             .font(font())
             .background_color(Color32::WHITE)
             .text_color(Color32::from_gray(40))
             .desired_width(width)
-            .margin(egui::Margin::symmetric(5, 3))
+            .margin(margin)
             .vertical_align(Align::Center)
             .return_key(None)
             .show(ui);
@@ -281,19 +290,32 @@ impl Address {
                 invalid = self.suggest(ui, text, &mut field, &keys, in_popup);
             }
         }
+        if reserved != self.reserve_hint {
+            ui.ctx().request_repaint();
+        }
         let response = field.response.response;
         let draft = current.filter(|p| p.as_os_str() != text.as_str());
         let stroke = if invalid {
             Color32::DARK_RED
         } else if draft.is_some() {
-            Color32::from_rgb(180, 103, 10)
+            Color32::from_rgb(201, 111, 0)
         } else if focused {
             Color32::from_rgb(25, 96, 163)
         } else {
             Color32::from_gray(154)
         };
-        ui.painter()
-            .rect_stroke(response.rect, 3., (1., stroke), egui::StrokeKind::Inside);
+        // 向外加粗，保持输入内容和相邻按钮的位置不变。
+        let extra = if invalid || draft.is_some() || focused {
+            1.
+        } else {
+            0.
+        };
+        ui.painter().rect_stroke(
+            response.rect.expand(extra),
+            3.,
+            (1. + extra, stroke),
+            egui::StrokeKind::Inside,
+        );
         if self.popup.is_none() {
             response.on_hover_ui(|ui| {
                 if !text.is_empty() {
@@ -363,7 +385,10 @@ impl Address {
             }) {
                 let suffix = format!("{}{separator}", &suggested[prefix.len()..]);
                 let end = field.galley_pos + vec2(field.galley.size().x + 1., 0.);
-                ui.painter_at(field.text_clip_rect).text(
+                // text_clip_rect 可能止于已输入文字的末尾，补全需要使用整个输入框的内边界。
+                let clip = field.response.rect.shrink2(vec2(5., 2.));
+                self.reserve_hint = field.galley.size().x + f32::from(HINT_SPACE) > clip.width();
+                ui.painter_at(clip).text(
                     end,
                     egui::Align2::LEFT_TOP,
                     suffix,
@@ -371,12 +396,14 @@ impl Address {
                     Color32::GRAY,
                 );
             }
+            let reveal = keys.up || keys.down || self.choice.previous_index != index;
+            self.choice.previous_index = index;
             let (area, clicked) = suggestions(
                 ui,
                 origin,
                 matches,
                 index,
-                keys.up || keys.down,
+                reveal,
                 std::mem::take(&mut self.choice.reset_scroll),
             );
             self.popup = Some(area);
@@ -423,6 +450,9 @@ fn suggestions(
     reveal: bool,
     reset: bool,
 ) -> (Rect, Option<usize>) {
+    let frame = Frame::popup(ui.style());
+    let inset = frame.total_margin().left + ui.spacing().button_padding.x;
+    let origin = origin - vec2(inset, 0.);
     let width = 300_f32
         .min(ui.ctx().content_rect().right() - origin.x - 16.)
         .max(156.);
@@ -432,19 +462,29 @@ fn suggestions(
         .order(Order::Foreground)
         .movable(false)
         .fixed_pos(origin)
-        .default_size(vec2(width + 12., height + 12.))
+        .default_size(vec2(width, height) + frame.total_margin().sum())
         .show(ui.ctx(), |ui| {
-            Frame::popup(ui.style()).show(ui, |ui| {
+            frame.show(ui, |ui| {
                 ui.set_width(width);
+                // Area 记住上一次的大小。每一帧都按本次候选数重新分配完整行高。
+                ui.set_height(height);
                 ui.spacing_mut().item_spacing.y = 0.;
                 let mut scroll = ScrollArea::vertical()
+                    .id_salt("folder-rows")
+                    .content_margin(0)
+                    .min_scrolled_height(height)
                     .max_height(height)
-                    .auto_shrink([false, true]);
-                if reset {
-                    scroll = scroll.vertical_scroll_offset(0.);
-                }
+                    .auto_shrink([false, false]);
                 if reveal && let Some(i) = index {
-                    scroll = scroll.vertical_scroll_offset(ROW * i.saturating_sub(ROWS / 2) as f32);
+                    // 只滚动超出视口的部分，鼠标滚动后再按键也能找回高亮项。
+                    let id = ui.make_persistent_id("folder-rows");
+                    let previous = egui::scroll_area::State::load(ui.ctx(), id).unwrap_or_default();
+                    let top = ROW * i as f32;
+                    let offset = previous.offset.y.clamp(top + ROW - height, top);
+                    scroll = scroll
+                        .vertical_scroll_offset(offset.min(ROW * matches.len() as f32 - height));
+                } else if reset {
+                    scroll = scroll.vertical_scroll_offset(0.);
                 }
                 scroll.show_rows(ui, ROW, matches.len(), |ui, range| {
                     for i in range {
