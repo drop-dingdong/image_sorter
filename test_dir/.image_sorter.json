@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "ordered": [
+    {
+      "type": "image",
+      "file": "Screenshot_100950.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_101011.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_101028.png"
+    },
+    {
+      "type": "group",
+      "name": "Group_2",
+      "children": [
+        {
+          "type": "image",
+          "file": "Screenshot_101048.png"
+        },
+        {
+          "type": "image",
+          "file": "Screenshot_101036.png"
+        }
+      ]
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_101059.png"
+    },
+    {
+      "type": "group",
+      "name": "Group_1",
+      "children": [
+        {
+          "type": "group",
+          "name": "Group_1",
+          "children": [
+            {
+              "type": "image",
+              "file": "Screenshot_104137.png"
+            }
+          ]
+        },
+        {
+          "type": "group",
+          "name": "group",
+          "children": [
+            {
+              "type": "image",
+              "file": "Screenshot_104144.png"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_104150.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_104156.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_104203.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_104210.png"
+    },
+    {
+      "type": "image",
+      "file": "Screenshot_104217.png"
+    }
+  ],
+  "pending": [
+    "error.png",
+    "failed.jpeg"
+  ],
+  "excluded": [],
+  "export_pattern": "a0b2"
+}
