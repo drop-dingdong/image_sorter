@@ -1,0 +1,86 @@
+# Image Sorter user guide
+
+[中文使用手册](user-guide.md)
+
+Use **Save order** to keep your arrangement in the folder. Use **Export** when you want numbered copies for another viewer. The original filenames and image contents stay intact.
+
+On macOS, use Command in place of Ctrl. Some keyboards also require Fn for function keys. The Apple silicon build is experimental and has not been manually tested. Windows builds are unsigned and may trigger Microsoft Defender SmartScreen. Verify the source and checksum before running a download.
+
+## Try the example
+
+Copy the entire `test_dir` folder, including its hidden files, to a writable location. Enter the copy's full path in **Folder** and click **Open**.
+
+1. **Ordered 11** counts nine individual pictures and two groups. Open the fourth card, `Group_2`, and click **Up** to return. The sixth card, `Group_1`, contains nested groups. There are 13 pictures in all.
+2. **Pending** contains two empty files, `error.png` and `failed.jpeg`. Both show **Invalid**. They exist on disk, so the status bar reports **Images 15** and no missing files.
+3. Compare `export/05_Group_1_01_group_00.png` with `export_1/05_Group_1/01_group/00.png`. Both are copies of the same image. To start from scratch, copy only the 13 top-level `Screenshot_*.png` files to a new folder.
+
+## Open a folder
+
+Press Ctrl+L to select the path. Enter an absolute path or a path relative to the program's launch directory. On Windows, use the actual directory name on disk. A localized name in Explorer may differ.
+
+| Action | Result |
+| --- | --- |
+| Up / Down arrow | Highlight a matching folder and update the gray suggestion |
+| Left / Right arrow | Move the text cursor |
+| Tab or click a suggestion | Complete the name and append a separator |
+| Enter | Accept a highlighted suggestion if you used Up or Down. Otherwise open the typed path |
+| Open | Always open the typed path, ignoring the suggestion |
+| Esc | Dismiss suggestions or errors first, then cancel editing |
+| F5 | Refresh suggestions while typing, or rescan the project in the workspace |
+
+A green outline marks an edited address. A red outline indicates no match or a folder read error. The status bar shows the active folder. Editing the arrangement, undoing or redoing restores that address.
+
+**Open** reads the saved record. **Refresh** discovers changes while preserving current edits and history. Cancel a scan to keep the current project. Supported extensions include JPEG, PNG, WebP, BMP, GIF and TIFF. The viewer shows the first frame of an animated GIF. Back up your record before accepting a format upgrade. Projects containing the additional WebP, BMP, GIF or TIFF extensions require record version 4.
+
+## Import and subfolders
+
+- **Import** controls how newly discovered pictures are ordered. Choose natural filename order, modification time, creation time, size or extension and a direction. Creation time may differ from the date a photo was taken.
+- **New first** puts new folders first and new individual pictures after any leading groups in Pending. Otherwise new items are appended. Existing items retain their relative order. Click **New** in the status bar to cycle through new items.
+- **Sort** in the Pending header moves groups to the front in their existing order and sorts individual pictures. It leaves Ordered untouched.
+- **Subfolders** lets you preview a scan before applying it. Depth 0 means the current folder only. Depth 1 includes direct subfolders. The maximum is 32. Depth counts physical directories, even if a child has an order record. Reducing the depth preserves items already in the project.
+- **Use child orders on first import** uses a child's Ordered and Pending arrangement as a starting point and brings its excluded items into Excluded. Parent and child records remain independent. Later additions to a known folder can appear in a separate `_new` group in Pending.
+- Export manifests identify copies to skip by default. Unlisted files in an export folder remain eligible. Save the parent project to reuse its scan settings.
+
+## Arrange and group
+
+Drag pictures from **Pending** to **Ordered**. Drop at a card edge to insert, on open space to append, or at the center of another Ordered card to group. Drop an individual picture in **Excluded** to leave it out of the export. This keeps both its project record and the original file.
+
+Click an Ordered group to enter it. Click an ancestor in the path or **Up** to go back. Dropping items on **Up** moves them out of the current group. Use **Group** or right-click a group to rename or ungroup. Double-click the current group name to edit it. F2 renames the sole selected Ordered group, or the current group if nothing is selected. Enter accepts and Esc cancels. Empty groups disappear and single-item groups remain.
+
+Move a group to Pending to set it aside. **Split** removes one group level in place. Move the group back to Ordered to edit its contents. **Find images** can preview individual pictures inside a Pending group.
+
+| Action | Result |
+| --- | --- |
+| Ctrl+click | Toggle one item |
+| Shift+click / Ctrl+Shift+click | Select a range / add a range |
+| Ctrl+A | Select the current level of the panel under the pointer |
+| Drag from blank space | Replace the selection with the items in the rectangle |
+| Click blank space or press Esc in the workspace | Clear selection. With no selection, Esc goes up a group level |
+
+Select pictures and groups within one panel and level. Drag a selected card to move the selection in display order. Right-click a selection in Ordered to create a group. Blue marks selected items. The orange outline marks the browsing position independently.
+
+## View and find pictures
+
+- Click a picture to preview. Use Left and Right to browse, Home and End to jump, the wheel to zoom and drag to pan. Double-click a loaded picture to toggle zoom. **Fit to window** centers the whole picture. Esc returns to the workspace.
+- Press Space or choose **Preview selection** to limit browsing to a selection. Ordered groups expand for viewing. Pending groups are skipped. **Show in group** opens the containing group and clears the previous selection.
+- Press Ctrl+F or click **Find images**. Combine a name, relative path or group search with panel, status and format filters. **File headers** checks the detected format and enables **Mismatch** and **Unknown**. It does not validate the whole file.
+- Preview a result to browse only matches. **Locate** returns to the corresponding card or its Pending group. Results are read-only. **Reset** clears filters.
+- Adjust **Hover preview** in **View**. Hovering over a card can also reveal a full name or a load error. A preview may briefly use the thumbnail while loading the larger image.
+
+## Save, recover and maintain
+
+Ctrl+S writes `.image_sorter.json` in the active folder. Back up this file with the pictures and subfolders. Do not edit the same project in two instances. If the record changed outside the app, saving stops to protect the other version.
+
+- **Auto-save** is off by default. When enabled it saves after about three seconds without an edit. Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.
+- When switching or closing, save, discard pending edits, or cancel. A failed save keeps the project open. A changed export pattern alone does not start auto-save.
+- When replacing a changed record, the previous valid version is kept as `.image_sorter.json.bak`. If the main record is missing or damaged, the app may offer to restore a valid backup. Unsupported newer versions are protected. Keep a separate backup of your images.
+- For a missing picture, restore the original path and refresh, or find the replacement in Pending after refreshing. Click **Missing**, select the old record and use **Relink** to put the replacement in its place. Save the updated path. Removing missing records affects the project only. Batch removal is one undo step.
+
+## Export numbered copies
+
+1. Only Ordered pictures are exported. Resolve any missing Ordered files first. Choose **Export** and select **Flat** for one directory or **Folders** for a directory per group.
+2. The default `a2b3` starts at `aa000`. The demo uses `a0b2`, starting at `00`. Numbering starts over inside each group. **Keep original name** appends the original name. An export manifest can help avoid repeated prefixes. Searching above the working folder for a manifest is optional.
+3. **Include order record** creates an independent project referring to the copies. Select a new destination with an existing parent. Even an empty directory cannot be overwritten. Use **Find free name** if necessary.
+4. Click **Preview**, check the paths, then **Export copies**. Changing options requires another preview. You can cancel during copying. After a successful export, save the source project to remember a changed pattern.
+
+Use **Help** or F1 for shortcuts and the version. **License** displays the MIT text offline. **GitHub** opens the repository in your browser. The download includes build details in `BUILD.txt` and third-party notices in `THIRD-PARTY.txt`.

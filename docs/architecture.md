@@ -2,9 +2,7 @@
 
 ## 程序入口
 
-[main.rs](../src/main.rs) 默认启动排序工程编辑器。标准构建启用 Cargo 的 `legacy` 功能，运行时传入 `--legacy` 才会启动旧版复制重命名界面。两套界面共用 [编号生成器](../src/rename.rs)，各自管理加载、显示与保存。
-
-[lib.rs](../src/lib.rs) 保留旧版公开路径。例如，标准构建下 `image_sorter::app::ImageSorter` 和 `image_sorter::legacy::app::ImageSorter` 指向同一类型。使用 `--no-default-features` 可以验证新版能否独立编译，此时传入 `--legacy` 会在创建窗口前给出提示并以状态码 2 退出。
+[main.rs](../src/main.rs) 启动排序工程编辑器。[lib.rs](../src/lib.rs) 提供编辑器和工程模型，导出使用[编号生成器](../src/rename.rs)。旧版实现和 Cargo 功能已移除。传入旧参数 `--legacy` 会在创建窗口前给出迁移提示并以状态码 2 退出。
 
 工程版本规则、示例和备份恢复行为见[排序工程文件格式与恢复](project-format.md)。
 
@@ -19,7 +17,6 @@
 | 递归导入 | [扫描](../src/project/scan.rs)、[后台任务](../src/editor/scan_job.rs)、[子目录预览](../src/editor/subfolders.rs) | 预览只产生扫描计划，确认应用后才改变当前工程 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |
-| 旧版兼容 | [旧版入口](../src/legacy/app.rs)、[图片加载](../src/legacy/loader.rs) | 仅处理同层 JPEG、PNG 和旧版复制重命名流程，不读写排序工程 |
 
 例如，修改拖放排序时，先在 [view.rs](../src/editor/view.rs) 检查目标位置，再沿 [Editor](../src/editor/mod.rs) → `Board::place` → `Board::edit` → `Project` 跟踪操作。涉及顺序变化的规则放在工程模型中。选择和焦点恢复由工作区管理，单纯选择不写入撤销栈。
 
@@ -29,25 +26,24 @@
 
 | 环境 | 自动检查 |
 | --- | --- |
-| Ubuntu 24.04、Windows 2025、macOS 26 | 默认构建与仅编辑器构建的单元、集成和文档测试 |
-| Ubuntu 24.04 | rustfmt、仅编辑器的严格 Clippy 和 Xvfb 中的实际窗口测试 |
+| Ubuntu 24.04、Windows 2025、macOS 26 | 单元、集成和文档测试 |
+| Ubuntu 24.04 | rustfmt、所有目标的严格 Clippy 和 Xvfb 中的实际窗口测试 |
 | 向两个受检分支推送或手动触发 | 在三个平台分别生成[原生测试包](packages.md)，解压回读并运行版本检查，Linux 额外打开成品窗口测试。拉取请求只运行常规检查 |
 | 推送到 main 或手动触发时的 Ubuntu 24.04 | 串行运行 Release 版全部库测试，含三个大数据用例 |
 
-[工程迁移测试](../tests/project_roundtrip.rs)在临时目录生成两张同名、像素不同的 PNG，验证移动原工程和两种布局的导出副本后，重新打开仍能还原顺序、分组和图片内容。[入口测试](../tests/cli.rs)检查两个入口构建的版本输出，以及仅编辑器构建收到 `--legacy` 时的退出状态和提示。Rust 界面测试通过 egui 模拟帧和输入，无需桌面会话。Linux CI 另用虚拟显示器运行实际程序。
+[工程迁移测试](../tests/project_roundtrip.rs)在临时目录生成两张同名、像素不同的 PNG，验证移动原工程和两种布局的导出副本后，重新打开仍能还原顺序、分组和图片内容。[入口测试](../tests/cli.rs)检查程序的版本输出，以及收到 `--legacy` 时的退出状态和提示。Rust 界面测试通过 egui 模拟帧和输入，无需桌面会话。Linux CI 另用虚拟显示器运行实际程序。
 
 可在仓库的 **Actions → CI** 查看各系统对应的失败步骤。手动入口 **Run workflow** 需要默认分支已包含工作流。为排查差异，请先核对日志中的 Rust 版本和运行系统，再使用下方相同的命令复现。缓存按系统、架构、Rust 版本和依赖配置区分，保存前清理本项目的构建产物。
 
 ## 本地验证
 
-在仓库根目录依次运行以下命令。第二套测试关闭旧版功能，可以发现新版意外引入的旧版依赖。Clippy 严格检查仅覆盖新版和共享模块。
+在仓库根目录依次运行以下命令。
 
 ```sh
 cargo fmt --all -- --check
 cargo check --locked --all-targets
 cargo test --locked
-cargo test --locked --no-default-features
-cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked --release
 ```
 
@@ -62,3 +58,24 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - [布局测试](../src/editor/view/tests.rs)覆盖面板网格、分组导航、框选与悬停。跨控件的键鼠操作见[交互测试](../src/editor/interaction_tests.rs)。
 - [工程测试](../src/project/tests.rs)使用临时目录验证记录版本、扫描和分组约束。涉及磁盘内容的新增测试也应使用独立临时目录。
 - 大目录、历史和解码性能测试默认跳过。可单独运行 `cargo test --locked --release --lib -- --ignored --test-threads=1 --nocapture`。比较耗时应使用相同机器和构建参数。
+
+## 排序工程模型（开发接口）
+
+默认的 [工程窗口](../src/editor/mod.rs) 使用独立的 [project 模块](../src/project/mod.rs) 管理排序。
+
+- `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找支持的图片文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
+- `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 和 4 通过 `recursion` 字段保存这些设置。
+- `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器在后台按本次导入偏好生成扫描结果，确认后再合并到当前工程和编辑历史。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
+- `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组可在 Ordered 与 Pending 之间移动。`pending()` 返回 `&[Item]`，`ungroup_pending(index)` 可解开暂存组。`group`、`ungroup` 和 `rename_group` 用于管理分组。
+- `save(dir)` 保存 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。没有暂存组时 `pending` 写成路径字符串数组，含暂存组时整列采用与 `ordered` 相同的项目结构。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。损坏记录会阻止常规保存，可通过编辑器的恢复提示处理。请避免多个实例同时写入同一工程。
+
+运行 `cargo test --locked --lib project::` 验证模型，使用 `cargo test --locked --doc project` 运行模块示例。
+
+使用 `cargo test --locked --lib large_recursive_open_and_refresh -- --ignored --nocapture` 单独运行大目录测试。它在临时目录中创建 100 个子目录和 1 万个空图片文件，检查首次导入、保存后重开和移动文件后刷新，不测试图片解码。
+
+
+运行 `cargo test --release --locked --lib measure_image_loading -- --ignored --nocapture` 比较新旧解码路径。使用合成的 4096 × 2730 JPEG 和 PNG，每项取五次中位数，包含文件读取、缩放和像素转换，不含排队、纹理上传或屏幕刷新。
+
+[低优先级待考虑事项](low-priority.md) 收录了应用私有缩略图缓存、子工程继承和其他平台的系统缩略图等备选功能。
+
+[跨平台设计记录](platform-notes.md) 整理了缩略图缓存、格式依赖、路径、配置和导出等平台差异，以及后续验证方法。

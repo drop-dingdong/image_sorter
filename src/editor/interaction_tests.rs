@@ -8,6 +8,7 @@ struct Window {
     editor: Editor,
     labels: Vec<(String, Rect)>,
     debug_outlines: Vec<Rect>,
+    opened_urls: Vec<String>,
     _dir: tempfile::TempDir,
 }
 
@@ -20,6 +21,7 @@ impl Window {
             editor: Editor::default(),
             labels: vec![],
             debug_outlines: vec![],
+            opened_urls: vec![],
             _dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -54,6 +56,11 @@ impl Window {
             },
             |ui| self.editor.show(ui),
         );
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::OpenUrl(url) = command {
+                self.opened_urls.push(url.url);
+            }
+        }
         // egui 调试版会在两帧间控件 ID 异常变化时额外绘制红框。
         self.debug_outlines
             .extend(output.shapes.iter().filter_map(|s| match &s.shape {
@@ -185,6 +192,37 @@ fn help_centers_actions_next_to_single_and_wrapped_descriptions() {
 }
 
 #[test]
+fn help_shows_the_local_license_and_opens_github_only_on_request() {
+    let mut w = Window::new();
+    w.idle();
+    w.press("Help");
+    w.idle();
+    let close = w.rect("Close");
+    w.press("License");
+    w.rect("MIT License");
+    w.rect(env!("CARGO_PKG_REPOSITORY"));
+    assert!(
+        w.labels
+            .iter()
+            .any(|(s, _)| s.starts_with("Permission is hereby granted"))
+    );
+    assert_eq!(close, w.rect("Close"));
+    assert!(w.opened_urls.is_empty());
+    w.press("GitHub");
+    assert_eq!(
+        w.opened_urls,
+        ["https://github.com/drop-dingdong/image_sorter"]
+    );
+    w.press("Back to shortcuts");
+    w.rect("Keyboard and mouse shortcuts");
+    w.press("License");
+    w.key(Key::Escape);
+    assert!(!w.editor.dialog_open());
+    w.key(Key::F1);
+    w.rect("Keyboard and mouse shortcuts");
+}
+
+#[test]
 fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     let mut w = Window::new();
     w.idle();
@@ -214,7 +252,7 @@ fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     w.press("Auto-save");
     assert!(w.editor.prefs.autosave);
     w.key(Key::F1);
-    assert!(w.editor.help);
+    assert!(w.editor.help.is_some());
     let close = w.rect("Close");
     let version = w.rect(concat!("Image Sorter ", env!("CARGO_PKG_VERSION")));
     assert!(close.bottom() <= 540. && version.bottom() <= 540.);
@@ -225,7 +263,7 @@ fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
         "Ctrl + L"
     });
     w.key(Key::Escape);
-    assert!(!w.editor.help);
+    assert!(w.editor.help.is_none());
     w.load();
     assert_eq!(positions, commands.map(|name| w.rect(name)));
     w.editor
@@ -235,9 +273,9 @@ fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
         .selection
         .replace(Lane::Ordered, [1]);
     w.press("Help");
-    assert!(w.editor.help);
+    assert!(w.editor.help.is_some());
     w.press("Close");
-    assert!(!w.editor.help && w.board().selection.len() == 1);
+    assert!(w.editor.help.is_none() && w.board().selection.len() == 1);
     assert!(!w.board().has_changes());
 }
 

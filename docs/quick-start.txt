@@ -1,13 +1,18 @@
 Image Sorter  ·  测试版使用说明
 
 请先解压整个压缩包，用少量图片的副本试用。程序版本、源代码提交与编译环境见 BUILD.txt。
-本程序无需安装 Rust。打开 Help 或按 F1 可查看操作和版本号。
+无需安装 Rust。按 F1 打开 Help 查看操作和版本号。License 可离线查看 MIT 许可，GitHub 打开仓库。
+中文手册见 user-guide.md，英文手册见 user-guide.en.md。第三方许可见 THIRD-PARTY.txt。
 
 启动
   Linux    在解压目录运行 ./image_sorter。需要图形桌面、OpenGL 和可用的系统字体。
-  Windows  打开 image_sorter.exe。测试包没有 Windows 发布者签名。
-  macOS    打开 Image Sorter.app。仅有本机临时签名，未公证，系统可能阻止运行。
+  Windows  打开 image_sorter.exe。测试包没有发布者签名，SmartScreen 可能提示发布者未知。
+  macOS    打开 Image Sorter.app。实验性支持，未经人工验收。仅有本机临时签名，未公证，系统可能阻止运行。
   请只使用可信来源的包。若系统拦截，请核实来源和校验值，或使用源码自行构建。
+
+示例工程
+  把 test_dir 连同隐藏文件复制到可写目录，打开该副本。Ordered 中有 13 张图，Pending 中的两个空文件
+  显示 Invalid 属于正常现象。export 为平铺副本，export_1 为分层副本。
 
 第一次整理
   1. 在 Folder 输入图片目录，点击 Open。新图片出现在 Pending。

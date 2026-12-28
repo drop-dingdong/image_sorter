@@ -1,9 +1,5 @@
-//! 工程导出和旧版复制重命名共用的编号规则。
+//! 工程导出的层内编号规则。
 pub mod idx_name {
-    // 保留旧版的公开路径，编号生成器本身不依赖界面状态。
-    #[cfg(feature = "legacy")]
-    pub use crate::legacy::input_panel::RenamePatternState;
-
     /// 按 aNbM 规则生成层内编号，例如 a1b2 从 a00 到 z99。
     #[derive(Debug, PartialEq, Eq, Clone)]
     pub struct IndexName {

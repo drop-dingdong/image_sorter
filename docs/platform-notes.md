@@ -78,8 +78,8 @@
 `0.2.0-beta.1`（`cd22d35`）的 Linux 和 Windows 测试包已通过用户验收。以下现象留待后续对照。
 
 - Linux 在 Wayland 会话中使用 `env -u WAYLAND_DISPLAY` 启动，调整窗口尺寸时观察到黑边。若 `WAYLAND_SOCKET` 也为空且 `DISPLAY` 有值，当前 winit 会选择 X11 后端，通常连接 XWayland。原生 X11 桌面下调整尺寸的表现仍待确认。Xvfb 的打开及保存测试不覆盖此现象。
-- Windows 双击启动时没有额外的控制台窗口。用户看到一条警告，具体文字未记录。该包未做发布者签名，尚不能确认警告来源。
-- macOS 仅完成自动化检查，尚无实机桌面验收结果。
+- Windows 双击启动时没有额外的控制台窗口。已观察到 Microsoft Defender SmartScreen 提示“无法识别的应用”，发行者显示“未知”。测试包未做发布者签名。
+- macOS 为实验性支持，仅完成自动化检查，尚无实机桌面验收结果。
 
 ## 发布前检查
 

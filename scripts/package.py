@@ -1,6 +1,7 @@
 """Build and check one native Image Sorter package. Requires Python 3.12+."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -24,24 +25,64 @@ def output(*args):
     return subprocess.check_output(args, cwd=ROOT, timeout=120).decode().strip()
 
 
+def include_demo(folder):
+    # A user may have added private photos to their working copy of test_dir.
+    data = subprocess.check_output(
+        ["git", "archive", "--format=zip", "HEAD", "test_dir"], cwd=ROOT, timeout=120)
+    with zipfile.ZipFile(io.BytesIO(data)) as demo:
+        demo.extractall(folder)
+
+
+def supplemental_licenses(name, license_id):
+    if "Apache-2.0" in license_id:
+        return ["Apache-2.0"]
+    if license_id in ("BSL-1.0", "CC0-1.0"):
+        return [license_id]
+    if name == "dispatch":
+        return ["objc2"]
+    if name.startswith("objc") or name == "block2":
+        return ["objc2", "objc2-notes"]
+    if name == "pulp-wasm-simd-flag":
+        return ["pulp"]
+    if name == "simd_helpers":
+        return [name]
+    raise RuntimeError(f"Check license for {name} ({license_id}) before packaging")
+
+
 def notices(packages, dest):
     """Include Cargo attribution and the license files shipped with the crates."""
     with dest.open("w", encoding="utf-8") as file:
+        supplements = set()
         for pkg in sorted(packages, key=lambda p: (p["name"], p["version"])):
             if pkg["source"] is None:
                 continue
             name, version = pkg["name"], pkg["version"]
             print(f"\n=== {name} {version} ({pkg['license']}) ===", file=file)
             print(f"https://crates.io/crates/{name}/{version}", file=file)
+            print(f"Source: https://crates.io/api/v1/crates/{name}/{version}/download", file=file)
             folder = Path(pkg["manifest_path"]).parent
-            files = [p for p in folder.iterdir()
-                     if p.name.lower().startswith(("license", "licence", "notice", "copying"))]
+            files = set()
+            for entry in folder.iterdir():
+                if entry.name.lower().startswith(("license", "licence", "notice", "copying")):
+                    if entry.is_dir():
+                        files.update(p for p in entry.rglob("*") if p.is_file())
+                    else:
+                        files.add(entry)
+            if pkg["license_file"]:
+                files.add(folder / pkg["license_file"])
+            if not files:
+                refs = supplemental_licenses(name, pkg["license"] or "")
+                supplements.update(refs)
+                print("See supplemental texts:", ", ".join(refs), file=file)
             if name == "epaint_default_fonts":
-                files.extend((folder / "fonts").glob("*.txt"))
+                files.update((folder / "fonts").glob("*.txt"))
             for path in sorted(files):
-                if path.is_file():
-                    print(f"\n--- {path.relative_to(folder).as_posix()} ---", file=file)
-                    print(path.read_text(encoding="utf-8", errors="replace"), file=file)
+                print(f"\n--- {path.relative_to(folder).as_posix()} ---", file=file)
+                print(path.read_text(encoding="utf-8", errors="replace"), file=file)
+        for label in sorted(supplements):
+            print(f"\n=== Supplemental text: {label} ===", file=file)
+            path = ROOT / "docs" / "licenses" / f"{label}.txt"
+            print(path.read_text(encoding="utf-8"), file=file)
 
 
 def mac_bundle(folder, version):
@@ -77,8 +118,9 @@ def archive_and_check(folder, archive, version):
         subprocess.run(["ditto", "-x", "-k", archive, unpacked], check=True)
     elif WINDOWS:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-            for path in folder.iterdir():
-                z.write(path, path.relative_to(folder.parent))
+            for path in folder.rglob("*"):
+                if path.is_file():
+                    z.write(path, path.relative_to(folder.parent))
         with zipfile.ZipFile(archive) as z:
             z.extractall(unpacked)
     else:
@@ -136,6 +178,10 @@ def main():
         if MAC:
             mac_bundle(folder, version)
         shutil.copyfile(ROOT / "docs/quick-start.txt", folder / "README.txt")
+        shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
+        for guide in ("user-guide.md", "user-guide.en.md"):
+            shutil.copyfile(ROOT / "docs" / guide, folder / guide)
+        include_demo(folder)
         (folder / "BUILD.txt").write_text(
             f"Image Sorter {version}\n{commit}\n{compiler}\n", encoding="utf-8")
         notices(metadata["packages"], folder / "THIRD-PARTY.txt")

@@ -188,13 +188,13 @@ impl Editor {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let help = ui
                 .button("Help")
-                .on_hover_text("F1 · Keyboard and mouse shortcuts");
+                .on_hover_text("F1 · Shortcuts, license and GitHub repository");
             if shortcut
                 && !self.dialog_open()
                 && self.search.is_none()
                 && (help.clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)))
             {
-                self.help = true;
+                self.help = Some(super::help::Page::Shortcuts);
             }
             self.prefs.menu(ui);
         });

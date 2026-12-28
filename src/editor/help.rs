@@ -18,17 +18,55 @@ enum Action {
     Mouse(&'static str),
 }
 
-pub(super) fn show(ui: &Ui) -> bool {
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(super) enum Page {
+    Shortcuts,
+    License,
+}
+
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const LICENSE: &str = include_str!("../../LICENSE");
+
+fn license(ui: &mut Ui) {
+    ui.label(REPOSITORY);
+    for paragraph in LICENSE.replace("\r\n", "\n").trim().split("\n\n").skip(1) {
+        ui.add_space(8.);
+        ui.label(paragraph.replace('\n', " "));
+    }
+    ui.add_space(8.);
+    ui.separator();
+    ui.label("See THIRD-PARTY.txt in the download for dependency and font licenses.");
+}
+
+pub(super) fn show(ui: &Ui, page: &mut Page) -> bool {
     let modal = Modal::new("workspace-help".into()).show(ui.ctx(), |ui| {
         ui.set_width(600.);
-        ui.heading("Keyboard and mouse shortcuts");
+        ui.heading(match page {
+            Page::Shortcuts => "Keyboard and mouse shortcuts",
+            Page::License => "MIT License",
+        });
         ui.separator();
         egui::ScrollArea::vertical()
+            .id_salt(*page)
+            .auto_shrink([false, false])
             .max_height((ui.ctx().content_rect().height() - 150.).min(500.))
-            .show(ui, contents);
+            .show(ui, |ui| match page {
+                Page::Shortcuts => contents(ui),
+                Page::License => license(ui),
+            });
         ui.separator();
         ui.horizontal(|ui| {
             let close = ui.button("Close").clicked();
+            let (label, next) = match page {
+                Page::Shortcuts => ("License", Page::License),
+                Page::License => ("Back to shortcuts", Page::Shortcuts),
+            };
+            if ui.button(label).clicked() {
+                *page = next;
+            }
+            if ui.button("GitHub").on_hover_text(REPOSITORY).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(REPOSITORY));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(concat!("Image Sorter ", env!("CARGO_PKG_VERSION")));
             });

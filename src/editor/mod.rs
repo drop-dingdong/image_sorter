@@ -43,7 +43,7 @@ pub struct Editor {
     maintenance: Option<maintenance::Dialog>,
     drag: Option<view::Drag>,
     rename: Option<groups::Rename>,
-    help: bool,
+    help: Option<help::Page>,
     entered_by_click: bool,
     cache: cache::Cache,
     prefs: Preferences,
@@ -89,7 +89,7 @@ impl Editor {
             || self.scan.is_some()
             || self.maintenance.is_some()
             || self.rename.is_some()
-            || self.help
+            || self.help.is_some()
     }
 
     fn restore_directory(&mut self) {
@@ -249,10 +249,10 @@ impl Editor {
             }
             ui.ctx().request_repaint();
         }
-        if self.help
-            && (help::show(ui) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)))
+        if let Some(page) = &mut self.help
+            && (help::show(ui, page) || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)))
         {
-            self.help = false;
+            self.help = None;
             ui.ctx().request_repaint();
         }
         if let (Some(rename), Some(b)) = (&mut self.rename, &mut self.board)

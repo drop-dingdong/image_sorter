@@ -67,15 +67,12 @@ jobs:
             target/debug
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
 
-      - name: Test default build with legacy support
+      - name: Test the editor, project model and CLI
         run: cargo test --locked
 
-      - name: Test standalone editor
-        run: cargo test --locked --no-default-features
-
-      - name: Lint editor and shared modules
+      - name: Lint all targets
         if: runner.os == 'Linux'
-        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Open a folder and save from the X11 window
         if: runner.os == 'Linux'
