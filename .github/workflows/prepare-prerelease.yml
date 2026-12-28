@@ -1,0 +1,67 @@
+name: Prepare prerelease assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful main CI run ID for the tagged commit
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Verify the CI run, version tag and prerelease draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID" |
+            jq -e --arg sha "$GITHUB_SHA" --arg repo "$GH_REPO" '
+              .path == ".github/workflows/ci.yml" and .head_branch == "main" and
+              .head_repository.full_name == $repo and .head_sha == $sha and
+              (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"'
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[a-zA-Z0-9.-]+$ ]]
+          [[ $(gh api "repos/$GH_REPO/commits/v$version" --jq .sha) == "$GITHUB_SHA" ]]
+          gh release view "v$version" --json isDraft,isPrerelease |
+            jq -e '.isDraft and .isPrerelease'
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Verify original packages and attach them without publishing or overwriting
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" > artifacts.json
+          mkdir packages
+          for platform in x86_64-unknown-linux-gnu.tar.gz x86_64-pc-windows-msvc.zip aarch64-apple-darwin.zip; do
+            name="image_sorter-$VERSION-$platform"
+            record=$(jq -ce --arg name "$name" '
+              [.artifacts[] | select(.name == $name and .expired == false)] |
+              select(length == 1) | .[0]' artifacts.json)
+            id=$(jq -r .id <<< "$record")
+            hash=$(jq -r .digest <<< "$record")
+            [[ "$hash" =~ ^sha256:[0-9a-f]{64}$ ]]
+            # CI uploads the raw tar.gz or zip with archive: false.
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "packages/$name"
+            printf '%s  %s\n' "${hash#sha256:}" "$name" >> packages/SHA256SUMS.txt
+          done
+          cd packages
+          sha256sum --check SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "v$VERSION" image_sorter-* SHA256SUMS.txt

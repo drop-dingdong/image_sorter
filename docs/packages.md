@@ -2,7 +2,7 @@
 
 ## 下载及核对
 
-在 [CI](https://github.com/drop-dingdong/image_sorter/actions?query=workflow%3ACI+branch%3Afeature%2Fproject-editor) 打开对应推送的记录。确认目标平台的任务已成功，下载 **Artifacts** 中匹配平台的压缩包。工作流摘要中列出了原始压缩包的 SHA-256。请对解压前的文件计算摘要，替换下列示例中的文件名。
+在 [v0.2.0-beta.1 发布页](https://github.com/drop-dingdong/image_sorter/releases/tag/v0.2.0-beta.1) 下载系统对应的压缩包和 `SHA256SUMS.txt`。校验文件中每行包含一个 SHA-256 值和对应的文件名。请对解压前的文件计算摘要，替换下列示例中的文件名。
 
 | 系统 | 命令 |
 | --- | --- |
@@ -29,3 +29,7 @@
 [打包脚本](../scripts/package.py)从 Cargo 读取版本和输出目录，暂存程序、随附文本和 Git 当前提交中的 `test_dir`。示例不包含本地未提交的文件。在临时目录解压并逐文件比对后，检查成品版本。全部通过后才将压缩包及相应的 `.sha256` 文件写入 Cargo 目标目录的 `packages/`。同版本、同平台的本地测试包会被替换。未提交变更会在构建信息中标明。
 
 CI 仅在推送或手动运行时上传已验证的压缩包，保留 30 天。工作流只有读取仓库的权限，不创建标签、不修改 Releases。面向公众发布前仍应复核项目与依赖授权、签名方案、兼容范围及各桌面实测情况。
+
+## 准备预发行附件
+
+[准备预发行附件](../.github/workflows/prepare-prerelease.yml)仅由维护者在 `main` 手动运行，独立于只读 CI。先确认 `main` 的 CI 成功，建立与 Cargo 版本对应的标签和 GitHub 预发行草稿。在工作流中填写该次 CI 的运行编号。工作流检查分支、提交、标签和草稿状态，按三个平台的文件名下载原包，核对 GitHub 记录的摘要，再上传原包和 `SHA256SUMS.txt`。工作流不会覆盖同名附件，也不会公开草稿。发布前需复核附件和说明。

@@ -10,7 +10,9 @@
 
 ## 下载测试版
 
-在 [GitHub Actions](https://github.com/drop-dingdong/image_sorter/actions?query=workflow%3ACI+branch%3Afeature%2Fproject-editor) 选择最近一次成功的推送，在 **Artifacts** 下载对应平台的文件。下载需要登录 GitHub，构建产物保留 30 天。请[核对校验值](docs/packages.md)并完整解压。程序界面使用英文，按 **F1** 查看操作和版本。
+打开 [v0.2.0-beta.1 公开测试版](https://github.com/drop-dingdong/image_sorter/releases/tag/v0.2.0-beta.1)，在 **Assets** 中选择对应平台的程序包。Linux 下载 `linux-gnu.tar.gz` 结尾的文件，Windows 选择 `windows-msvc.zip`，Apple 芯片的 Mac 选择 `apple-darwin.zip`。GitHub 自动生成的 **Source code** 仅含源码。
+
+请[核对校验值](docs/packages.md)并完整解压。程序界面使用英文，按 **F1** 查看操作和版本。
 
 | 平台 | 启动方式 | 注意事项 |
 | --- | --- | --- |
