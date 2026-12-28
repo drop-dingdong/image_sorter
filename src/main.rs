@@ -1,8 +1,17 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use egui::Color32;
 use image_sorter::editor::Editor;
 
 fn main() -> eframe::Result {
-    let legacy = std::env::args_os().skip(1).any(|arg| arg == "--legacy");
+    let mut legacy = false;
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--version" || arg == "-V" {
+            println!("Image Sorter {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        legacy |= arg == "--legacy";
+    }
     #[cfg(not(feature = "legacy"))]
     if legacy {
         eprintln!("This build does not include --legacy. Rebuild with --features legacy.");

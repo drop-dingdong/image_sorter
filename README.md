@@ -3,6 +3,20 @@
 
 默认启动排序工程编辑器，**Save order** 保存顺序和分组，**Export** 才会复制图片。旧版复制重命名界面仍可通过 `--legacy` 启动。
 
+## 下载测试版
+
+在 [GitHub Actions 的 CI 列表](https://github.com/drop-dingdong/image_sorter/actions?query=workflow%3ACI+branch%3Afeature%2Fproject-editor) 选择 `feature/project-editor` 最近一次成功的推送，核对提交号，在 **Artifacts** 下载对应平台的文件。下载需要登录 GitHub，构建产物保留 30 天。这里的测试包独立于 GitHub Releases 中的旧版。
+
+| 平台 | 文件名末尾 | 解压后启动 |
+| --- | --- | --- |
+| Linux x86-64 | `x86_64-unknown-linux-gnu.tar.gz` | 在解压目录运行 `./image_sorter`，支持 X11 和 Wayland |
+| Windows x64 | `x86_64-pc-windows-msvc.zip` | 双击 `image_sorter.exe` |
+| macOS Apple 芯片 | `aarch64-apple-darwin.zip` | 打开 `Image Sorter.app` |
+
+请先完整解压。打开 **Help** 或按 **F1** 查看版本，包内 `BUILD.txt` 记录了对应的提交。建议先用图片副本试用。程序版本与 `.image_sorter.json` 的工程格式版本相互独立。
+
+Windows 测试包未做发布者签名，macOS 测试包仅有临时签名，未公证。系统可能阻止运行。Linux 在 Ubuntu 24.04 构建，较旧的系统可能缺少运行库。详见[快速上手](docs/quick-start.txt)和[校验及平台限制](docs/packages.md)。
+
 ## 构建和运行
 
 安装 Rust 稳定版及 Cargo 后，在仓库根目录运行以下命令。

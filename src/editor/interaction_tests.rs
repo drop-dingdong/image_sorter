@@ -215,7 +215,10 @@ fn empty_and_loaded_toolbar_match_and_help_does_not_change_selection() {
     assert!(w.editor.prefs.autosave);
     w.key(Key::F1);
     assert!(w.editor.help);
-    assert!(w.rect("Close").bottom() <= 540.);
+    let close = w.rect("Close");
+    let version = w.rect(concat!("Image Sorter ", env!("CARGO_PKG_VERSION")));
+    assert!(close.bottom() <= 540. && version.bottom() <= 540.);
+    assert!(version.left() > close.right());
     w.rect(if cfg!(target_os = "macos") {
         "Cmd + L"
     } else {

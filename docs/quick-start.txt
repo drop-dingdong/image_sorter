@@ -1,0 +1,22 @@
+Image Sorter  ·  测试版使用说明
+
+请先解压整个压缩包，用少量图片的副本试用。程序版本、源代码提交与编译环境见 BUILD.txt。
+本程序无需安装 Rust。打开 Help 或按 F1 可查看操作和版本号。
+
+启动
+  Linux    在解压目录运行 ./image_sorter。需要图形桌面、OpenGL 和可用的系统字体。
+  Windows  打开 image_sorter.exe。测试包没有 Windows 发布者签名。
+  macOS    打开 Image Sorter.app。仅有本机临时签名，未公证，系统可能阻止运行。
+  请只使用可信来源的包。若系统拦截，请核实来源和校验值，或使用源码自行构建。
+
+第一次整理
+  1. 在 Folder 输入图片目录，点击 Open。新图片出现在 Pending。
+  2. 将图片拖到 Ordered，拖到另一张图片中央可将两张图片成组。
+     单击图片打开预览。按 Esc 返回工作区。Excluded 保留排除记录，原图仍在磁盘上。
+  3. 点击 Save order，在图片目录写入 .image_sorter.json。再次打开目录即可继续。
+     请连同原图和子目录一起备份该文件。.image_sorter.json.bak 只保留上一版记录。
+  4. 只在需要复制 Ordered 中的图片时使用 Export。先 Preview 核对路径，再 Export copies。
+  5. 已打开的目录中加入了新图时，点击 Refresh 以保留当前编辑。Open 会从磁盘重读记录。
+
+反馈问题时请附 BUILD.txt 的版本与提交、操作系统及复现步骤。请勿附带私人照片或敏感路径。
+使用说明和问题反馈见 https://github.com/drop-dingdong/image_sorter

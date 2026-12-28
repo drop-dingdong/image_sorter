@@ -27,7 +27,14 @@ pub(super) fn show(ui: &Ui) -> bool {
             .max_height((ui.ctx().content_rect().height() - 150.).min(500.))
             .show(ui, contents);
         ui.separator();
-        ui.button("Close").clicked()
+        ui.horizontal(|ui| {
+            let close = ui.button("Close").clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(concat!("Image Sorter ", env!("CARGO_PKG_VERSION")));
+            });
+            close
+        })
+        .inner
     });
     modal.inner || modal.should_close() || ui.input(|i| i.key_pressed(Key::Escape))
 }

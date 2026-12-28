@@ -1,0 +1,31 @@
+# 17.5 · 原生测试包与验收
+
+## 下载及核对
+
+在 [CI](https://github.com/drop-dingdong/image_sorter/actions?query=workflow%3ACI+branch%3Afeature%2Fproject-editor) 打开对应推送的记录。确认目标平台的任务已成功，下载 **Artifacts** 中匹配平台的压缩包。工作流摘要中列出了原始压缩包的 SHA-256。请对解压前的文件计算摘要，替换下列示例中的文件名。
+
+| 系统 | 命令 |
+| --- | --- |
+| Linux | `sha256sum 文件名.tar.gz` |
+| Windows PowerShell | `Get-FileHash .\文件名.zip -Algorithm SHA256` |
+| macOS | `shasum -a 256 文件名.zip` |
+
+核对摘要时忽略字母大小写。若不一致，先核实提交和文件名，重新下载。摘要可检测下载是否完整，不能代替发布者签名。
+
+解压目录包含程序、中文快速说明 `README.txt`、构建信息 `BUILD.txt`、依赖及随依赖提供的许可文本 `THIRD-PARTY.txt`。程序的 **Help** 底栏显示 Cargo 版本。命令行参数 `--version` 或 `-V` 在初始化图形界面之前输出相同版本并退出。Windows 图形程序请直接看 Help，自动化测试通过管道捕获输出。
+
+## 兼容性与验收范围
+
+- **Linux x86-64** 在 Ubuntu 24.04 上构建。运行时需要兼容的 glibc、图形桌面、OpenGL 和相应的 X11 或 Wayland 库。中文显示需要系统字体。CI 在 Xvfb 中从解压目录启动，打开含空格的测试目录，保存并核对中文文件名。Wayland、输入法和桌面缩放仍需实机验证。
+- **Windows x64** 在 Windows Server 2025 上用 MSVC 构建。优化构建使用图形子系统。请在普通桌面双击启动，确认没有多余的控制台窗口，并检查中文路径和保存。若提示缺少 VCRUNTIME 运行库，可从微软获取 x64 版 Visual C++ Redistributable。
+- **macOS Apple 芯片** 在 macOS 26 上创建应用包，使用 ad hoc 签名。工作流解压后通过 codesign 核对签名，并运行包内程序查询版本。没有 Developer ID 签名或公证，不能据此认定 Gatekeeper 放行或 Finder 启动已经通过人工验收。暂未提供 Intel 版本。
+
+首次使用请选择测试目录。打开、排列、保存、关闭后重开，核对分组和顺序，再导出到新目录。原始文件名和原图应保持不变。测试包保留旧版入口 `--legacy`，直接启动进入新版排序工程编辑器。详细操作见 [README](../README.md)。
+
+## 从源码建立测试包
+
+在本机的 Git 检出目录中准备稳定版 Rust、Git、Python 3.12 或更新版本及[平台构建依赖](../.github/workflows/ci.yml)。macOS 使用系统自带的 ditto 和 codesign。Linux、macOS 运行 `python3 scripts/package.py`，Windows 运行 `python scripts/package.py`。脚本面向原生编译，使用默认功能和锁定的依赖，不支持交叉打包。
+
+[打包脚本](../scripts/package.py)从 Cargo 读取版本和输出目录，仅暂存程序和随附文本。在临时目录解压并逐文件比对后，检查成品版本。全部通过后才将压缩包及相应的 `.sha256` 文件写入 Cargo 目标目录的 `packages/`。同版本、同平台的本地测试包会被替换。未提交变更会在构建信息中标明。
+
+CI 仅在推送或手动运行时上传已验证的压缩包，保留 30 天。工作流只有读取仓库的权限，不创建标签、不修改 Releases。面向公众发布前仍应复核项目与依赖授权、签名方案、兼容范围及各桌面实测情况。
