@@ -308,7 +308,7 @@ impl Address {
         let stroke = if self.invalid {
             Color32::RED
         } else if draft.is_some() {
-            Color32::from_rgb(201, 111, 0)
+            Color32::from_rgb(0, 122, 54)
         } else if focused {
             Color32::from_rgb(25, 96, 163)
         } else {

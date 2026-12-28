@@ -898,7 +898,17 @@ fn address_error_outlives_the_popup_and_clears_on_correction_or_cancel() {
     let valid = dir.display().to_string();
     let invalid = format!("{valid}e");
     let red = egui::Color32::RED;
-    let orange = egui::Color32::from_rgb(201, 111, 0);
+    let green = egui::Color32::from_rgb(0, 122, 54);
+    w.focus_address();
+    assert_eq!(border(&mut w), egui::Color32::from_rgb(25, 96, 163));
+
+    // 仅输入前缀时也属于地址草稿，绿色不代表该目录已经存在。
+    let album = w._dir.path().join("album");
+    std::fs::create_dir(&album).unwrap();
+    w.address(&w._dir.path().join("alb").display().to_string());
+    w.wait_for_label(&format!("album{}", std::path::MAIN_SEPARATOR));
+    assert_eq!(border(&mut w), green);
+
     w.address(&invalid);
     w.wait_for_label("No matching folder");
     assert_eq!(border(&mut w), red);
@@ -909,9 +919,9 @@ fn address_error_outlives_the_popup_and_clears_on_correction_or_cancel() {
 
     w.address(&valid);
     w.wait_for_label(&format!("c{}", std::path::MAIN_SEPARATOR));
-    assert_eq!(border(&mut w), orange);
+    assert_eq!(border(&mut w), green);
     w.press("Folder");
-    assert_eq!(border(&mut w), orange);
+    assert_eq!(border(&mut w), green);
 
     w.address(&invalid);
     w.wait_for_label("No matching folder");
@@ -929,7 +939,7 @@ fn address_error_outlives_the_popup_and_clears_on_correction_or_cancel() {
     std::fs::create_dir(&invalid).unwrap();
     w.click(w.rect(&invalid).center(), PointerButton::Primary);
     w.wait_for_label(&format!("ce{}", std::path::MAIN_SEPARATOR));
-    assert_eq!(border(&mut w), orange);
+    assert_eq!(border(&mut w), green);
     w.key(Key::Enter);
     w.wait_for(|w| w.board().dir == std::path::Path::new(&invalid));
     assert_eq!(border(&mut w), egui::Color32::from_gray(154));

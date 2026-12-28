@@ -48,7 +48,7 @@ fn contents(ui: &mut Ui) {
         &[
             (
                 Key("Ctrl + L"),
-                "Select the folder address. Amber marks an unopened path.",
+                "Select the folder address. Green marks an unopened draft.",
             ),
             (
                 Key("Up / Down"),
