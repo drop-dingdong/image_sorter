@@ -1,4 +1,4 @@
-use super::{Changes, Error, ImportSettings, MAX_VERSION, Project, Result, SortBy};
+use super::{Changes, Error, ImportSettings, MAX_VERSION, Project, ProjectId, Result, SortBy};
 use std::{
     fs,
     io::{self, Read, Write},
@@ -7,23 +7,45 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub const RECORD: &str = ".image_sorter.json";
+#[cfg(test)]
 pub(super) const BACKUP: &str = ".image_sorter.json.bak";
 
-pub(crate) fn previous(dir: &Path) -> Result<Option<Vec<u8>>> {
-    read_record(dir, RECORD)
+/// 一次打开、保存和恢复使用同一份记录。只有默认工程可直接读写版本 1–4。
+#[derive(Clone)]
+pub(crate) struct RecordTarget {
+    main: PathBuf,
 }
 
-fn read_record(dir: &Path, name: &str) -> Result<Option<Vec<u8>>> {
-    let path = dir.join(name);
-    match fs::symlink_metadata(&path) {
+impl RecordTarget {
+    pub fn default_in(image_root: &Path) -> Self {
+        Self {
+            main: ProjectId::Default.record_path(image_root),
+        }
+    }
+
+    fn directory(&self) -> &Path {
+        self.main.parent().expect("record path has a file name")
+    }
+
+    fn backup(&self) -> PathBuf {
+        self.main.with_added_extension("bak")
+    }
+
+    pub fn previous(&self) -> Result<Option<Vec<u8>>> {
+        read_record(&self.main)
+    }
+}
+
+fn read_record(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => {
             let mut bytes = Vec::new();
-            super::source::open_regular(&path)?.read_to_end(&mut bytes)?;
+            super::source::open_regular(path)?.read_to_end(&mut bytes)?;
             Ok(Some(bytes))
         }
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{name} must be a regular file."),
+            format!("{} must be a regular file.", path.display()),
         )
         .into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -56,23 +78,24 @@ fn lock_directory(dir: &Path) -> io::Result<fs::File> {
     Ok(directory)
 }
 
-fn verify(dir: &Path, name: &str, expected: Option<&[u8]>) -> Result<()> {
-    if read_record(dir, name)?.as_deref() != expected {
-        return Err(
-            io::Error::other(format!("{name} changed on disk. Reopen before saving.")).into(),
-        );
+fn verify(path: &Path, expected: Option<&[u8]>) -> Result<()> {
+    if read_record(path)?.as_deref() != expected {
+        return Err(io::Error::other(format!(
+            "{} changed on disk. Reopen before saving.",
+            path.display()
+        ))
+        .into());
     }
     Ok(())
 }
 
 // 临时文件已写完并同步。首次写入时即使检查后出现了同名文件也不能覆盖。
-fn publish(dir: &Path, name: &str, temp: NamedTempFile, prior: Option<&[u8]>) -> Result<()> {
+fn publish(path: &Path, temp: NamedTempFile, prior: Option<&[u8]>) -> Result<()> {
     if prior.is_some() {
-        verify(dir, name, prior)?;
-        temp.persist(dir.join(name)).map_err(|e| e.error)?;
+        verify(path, prior)?;
+        temp.persist(path).map_err(|e| e.error)?;
     } else {
-        temp.persist_noclobber(dir.join(name))
-            .map_err(|e| e.error)?;
+        temp.persist_noclobber(path).map_err(|e| e.error)?;
     }
     Ok(())
 }
@@ -90,13 +113,15 @@ fn newer_version(data: &[u8]) -> Option<u64> {
 /// 仅用于主记录缺失或损坏时的显式恢复。保留提示时看到的两个文件，确认后重新核对。
 pub(crate) struct Recovery {
     pub dir: PathBuf,
+    pub target: RecordTarget,
     original: Option<Vec<u8>>,
     backup: Vec<u8>,
 }
 
 impl Recovery {
     pub fn find(dir: PathBuf) -> Result<Option<Self>> {
-        let original = previous(&dir)?;
+        let target = RecordTarget::default_in(&dir);
+        let original = target.previous()?;
         if let Some(data) = &original {
             match Project::from_json(data) {
                 Ok(_) => return Ok(None),
@@ -104,12 +129,13 @@ impl Recovery {
                 Err(_) => (),
             }
         }
-        let Some(backup) = read_record(&dir, BACKUP)? else {
+        let Some(backup) = read_record(&target.backup())? else {
             return Ok(None);
         };
         Project::from_json(&backup)?;
         Ok(Some(Self {
             dir,
+            target,
             original,
             backup,
         }))
@@ -124,23 +150,26 @@ impl Recovery {
     }
 
     pub fn restore(&self) -> Result<Option<PathBuf>> {
+        let dir = self.target.directory();
+        let main = &self.target.main;
+        let backup = self.target.backup();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let _lock = lock_directory(&self.dir)?;
-        verify(&self.dir, RECORD, self.original.as_deref())?;
-        verify(&self.dir, BACKUP, Some(&self.backup))?;
-        let temp = staged_record(&self.dir, &self.backup)?;
+        let _lock = lock_directory(dir)?;
+        verify(main, self.original.as_deref())?;
+        verify(&backup, Some(&self.backup))?;
+        let temp = staged_record(dir, &self.backup)?;
         let preserved = if let Some(bytes) = &self.original {
-            let mut file = tempfile::Builder::new()
-                .prefix(".image_sorter.json.damaged-")
-                .tempfile_in(&self.dir)?;
+            let mut prefix = main.file_name().unwrap().to_os_string();
+            prefix.push(".damaged-");
+            let mut file = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
             file.write_all(bytes)?;
             file.as_file().sync_all()?;
             Some(file.keep().map_err(|e| e.error)?.1)
         } else {
             None
         };
-        verify(&self.dir, BACKUP, Some(&self.backup))?;
-        publish(&self.dir, RECORD, temp, self.original.as_deref())?;
+        verify(&backup, Some(&self.backup))?;
+        publish(main, temp, self.original.as_deref())?;
         Ok(preserved)
     }
 }
@@ -161,7 +190,7 @@ impl Project {
     }
 
     pub(crate) fn load(dir: &Path) -> Result<Self> {
-        match previous(dir)? {
+        match RecordTarget::default_in(dir).previous()? {
             Some(data) => Self::from_json(&data),
             None => Ok(Self::default()),
         }
@@ -169,25 +198,24 @@ impl Project {
 
     /// 先校验旧记录，再备份、替换。调用方负责避免并发编辑同一目录。
     pub fn save(&self, dir: &Path) -> Result<()> {
-        self.write_record(dir, None).map(|_| ())
+        RecordTarget::default_in(dir).write(self, None).map(|_| ())
     }
+}
 
+impl RecordTarget {
     /// expected 为打开或上次保存时的记录。Some(None) 表示当时还没有记录。
-    pub(crate) fn write_record(
-        &self,
-        dir: &Path,
-        expected: Option<Option<&[u8]>>,
-    ) -> Result<Vec<u8>> {
-        self.files()?;
-        let data = serde_json::to_vec_pretty(self)?;
+    pub fn write(&self, project: &Project, expected: Option<Option<&[u8]>>) -> Result<Vec<u8>> {
+        project.files()?;
+        let data = serde_json::to_vec_pretty(project)?;
+        let dir = self.directory();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let _lock = lock_directory(dir)?;
-        let prior = previous(dir)?;
+        let prior = self.previous()?;
         if expected.is_some_and(|bytes| bytes != prior.as_deref()) {
             return Err(io::Error::other("Record changed on disk. Reopen before saving.").into());
         }
         if let Some(old) = prior.as_deref() {
-            Self::from_json(old)?;
+            Project::from_json(old)?;
             if old == data {
                 return Ok(data);
             }
@@ -195,20 +223,22 @@ impl Project {
         // 先准备主记录。空间不足等错误不应提前轮换备份。
         let temp = staged_record(dir, &data)?;
         if let Some(old) = prior.as_deref() {
-            let backup = read_record(dir, BACKUP)?;
+            let backup_path = self.backup();
+            let backup = read_record(&backup_path)?;
             if let Some(version) = backup.as_deref().and_then(newer_version) {
                 return Err(io::Error::other(format!(
-                    "{BACKUP} requires version {version}. Move it to a safe location before saving."
+                    "{} requires version {version}. Move it to a safe location before saving.",
+                    backup_path.display()
                 ))
                 .into());
             }
             if backup.as_deref() != Some(old) {
                 let staged_backup = staged_record(dir, old)?;
-                verify(dir, RECORD, Some(old))?;
-                publish(dir, BACKUP, staged_backup, backup.as_deref())?;
+                verify(&self.main, Some(old))?;
+                publish(&backup_path, staged_backup, backup.as_deref())?;
             }
         }
-        publish(dir, RECORD, temp, prior.as_deref())?;
+        publish(&self.main, temp, prior.as_deref())?;
         Ok(data)
     }
 }
@@ -276,7 +306,7 @@ mod tests {
                 }
                 let staged = staged_record(root, b"staged").unwrap();
                 fs::write(&path, b"external").unwrap();
-                assert!(publish(root, slot, staged, prior).is_err());
+                assert!(publish(&path, staged, prior).is_err());
                 assert_eq!(fs::read(path).unwrap(), b"external");
                 assert_eq!(fs::read_dir(root).unwrap().count(), 1);
             }

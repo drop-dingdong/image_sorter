@@ -15,6 +15,7 @@
 | 面板布局和拖放 | [工作区视图](../src/editor/view.rs)、[滚动定位](../src/editor/scroll.rs) | 视图计算命中位置和动作，编辑器负责提交命令 |
 | 图片卡片与预览 | [卡片](../src/editor/cards.rs)、[缓存](../src/editor/cache.rs)、[解码](../src/editor/decode.rs)、[大图](../src/editor/viewer.rs) | 主面板、查找和缺失管理共用卡片绘制。缓存按工程和相对路径区分图片 |
 | 递归导入 | [扫描](../src/project/scan.rs)、[后台任务](../src/editor/scan_job.rs)、[子目录预览](../src/editor/subfolders.rs) | 预览只产生扫描计划，确认应用后才改变当前工程 |
+| 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |
 
@@ -61,7 +62,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 ## 排序工程模型（开发接口）
 
-默认的 [工程窗口](../src/editor/mod.rs) 使用独立的 [project 模块](../src/project/mod.rs) 管理排序。
+默认的 [工程窗口](../src/editor/mod.rs) 使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录，`RecordTarget` 保存本次打开的主记录位置，所有备份与恢复操作按该位置计算。当前只接入默认记录。
 
 - `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找支持的图片文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
 - `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 和 4 通过 `recursion` 字段保存这些设置。

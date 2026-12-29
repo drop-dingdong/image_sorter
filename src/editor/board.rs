@@ -7,7 +7,7 @@ use super::selection::Selection;
 use crate::project::history::{Order, Paths};
 use crate::project::{
     Error, Group, ImportSettings, Insertions, Item, Panel, Project, Repair, ScanOptions, ScanPlan,
-    ScanProgress, storage,
+    ScanProgress, storage::RecordTarget,
 };
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -108,7 +108,9 @@ pub(super) struct Unsaved {
 const DEFAULT_PATTERN: &str = "a2b3";
 
 pub struct Board {
+    /// 图片根目录，供扫描、预览及导出解析相对路径。
     pub dir: PathBuf,
+    record: RecordTarget,
     pub project: Project,
     pub path: Vec<usize>,
     pub missing: HashSet<String>,
@@ -145,12 +147,14 @@ impl Board {
         order: ImportSettings,
         progress: &ScanProgress,
     ) -> Result<Self, Error> {
-        let saved = storage::previous(&dir)?;
-        Self::from_record(dir, order, saved, progress)
+        let record = RecordTarget::default_in(&dir);
+        let saved = record.previous()?;
+        Self::from_record(dir, record, order, saved, progress)
     }
 
     pub(super) fn from_record(
         dir: PathBuf,
+        record: RecordTarget,
         order: ImportSettings,
         saved: Option<Vec<u8>>,
         progress: &ScanProgress,
@@ -176,6 +180,7 @@ impl Board {
         let reveal = saved.is_some() && first.is_some();
         Ok(Self {
             dir,
+            record,
             saved_scan,
             notices: plan.notices,
             baseline: project.clone(),
@@ -321,8 +326,8 @@ impl Board {
     pub fn save(&mut self) -> Result<(), Error> {
         self.deadline = None;
         self.saved = Some(
-            self.project
-                .write_record(&self.dir, Some(self.saved.as_deref()))?,
+            self.record
+                .write(&self.project, Some(self.saved.as_deref()))?,
         );
         self.baseline = self.project.clone();
         self.saved_scan = self.project.scan_options();

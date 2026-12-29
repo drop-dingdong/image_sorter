@@ -16,6 +16,8 @@
 //! ```
 pub mod export;
 pub(crate) mod history;
+mod identity;
+pub use identity::{AlbumSource, ProjectId, ProjectKind};
 mod maintenance;
 pub(crate) use maintenance::Repair;
 mod scan;
@@ -54,6 +56,8 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// 排列中的一次出现。图片引用相对于图片根目录的资源，所在面板和组路径由排列决定。
+/// 格式 1–4 仍要求同一资源在整个工程中只出现一次。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Item {
@@ -68,6 +72,7 @@ pub struct Group {
     pub children: Vec<Item>,
 }
 
+/// 排列和工程设置。工程身份及存储位置独立于这份版本 1–4 的数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {

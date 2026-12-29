@@ -1,16 +1,23 @@
-# 开发交接 · 17.8
+# 开发交接 · 18.2.1
 
 ## 新会话从哪里开始
 
-第一个公开测试版已经发布。下一阶段在 **`feature/multi-project`** 讨论同一图片目录下保存多份独立排序记录。17.8 只整理文档和开发分支，程序仍按单工程运行。
+在 **`feature/multi-project`** 继续 **18.2.2 命名工程存储与发现**。18.1 已完成业务讨论，18.2.1 已分离图片根目录和默认记录位置。界面仍只打开默认工程，尚无命名工程文件。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
-3. 对照 [现行格式](project-format.md) 和 [多工程讨论稿](multi-project-design.md)，阅读 [待考虑事项](low-priority.md)。先讨论 18.1 的业务规则，尤其是“派生时复制哪一份状态”和“新图进入哪些工程”。
+3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-### 新会话开场说明
+## 18.2.1 交付与验证
 
-> 请在 drop-dingdong/image_sorter 的 feature/multi-project 分支继续第 18.1 阶段。先读 AGENTS.md 及其链接的交接、设计和多工程文档，对照当前实现讨论单目录多工程。请用同一目录下两个工程的具体操作说明保存、派生、刷新及冲突处理，列出需要我决定的取舍。这轮先讨论，不修改代码。
+- [identity.rs](../src/project/identity.rs) 定义工程 ID、类型和相册来源。命名 ID 只用于计算位置，不接受显示名拼接路径。公共入口和 Default 是不同来源。
+- [Board](../src/editor/board.rs) 保留图片根目录和打开时的 [RecordTarget](../src/project/storage.rs)。相对图片路径仍从图片根目录解析，保存和恢复跟随记录。未修改默认工程格式、应用版本和操作界面。
+- 本轮 Linux 本地验证通过 `cargo fmt --all -- --check`、`cargo test --locked`（204 项通过，3 项默认忽略）、严格 Clippy、调试构建和 Xvfb 窗口测试。另单独通过调试版万条路径递归打开与刷新测试。未运行优化版大数据套件。远端结果请按本轮提交核对 Actions。
+- 重点回归见[身份测试](../src/project/identity.rs)、[分离目录的工作区测试](../src/editor/board/tests.rs)和[旧版兼容测试](../src/project/compatibility_tests.rs)。
+
+## 下一批验收范围
+
+18.2.2 在临时目录实现命名工程的独立封装、创建、读取和发现。先验证目录占用、链接、ID 与显示名冲突、记录内外身份不一致以及未知版本的处理。新增工程时不重写 Default，不将命名元数据塞入旧版排列。确保扫描不会把应用存储当作图片目录。不要将命名记录直接交给当前默认记录序列化器。18.2.3 再系统验证独立备份、恢复、并发冲突和目录迁移。
 
 ## 发布基线
 

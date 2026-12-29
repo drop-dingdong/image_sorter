@@ -1,7 +1,7 @@
 //! 用文档中的固定数据验证磁盘格式，不依赖当前序列化器来构造输入。
 use super::{
     Error, Panel, Project, RECORD,
-    storage::{BACKUP, Recovery},
+    storage::{BACKUP, RecordTarget, Recovery},
 };
 use serde_json::{Value, json};
 use std::fs;
@@ -34,6 +34,35 @@ fn documented_records_round_trip_in_all_versions() {
         opened.save(root).unwrap();
         assert_eq!(fs::read(root.join(BACKUP)).unwrap(), bytes);
         assert_eq!(Project::open(root).unwrap().0, expected);
+        assert!(!root.join(".image_sorter").exists());
+    }
+}
+
+#[test]
+fn legacy_records_reject_project_metadata_and_repeated_occurrences() {
+    for bytes in EXAMPLES {
+        let data: Value = serde_json::from_slice(bytes).unwrap();
+        for field in ["id", "name", "kind", "source"] {
+            let mut record = data.clone();
+            record[field] = json!("foreign");
+            assert!(matches!(
+                Project::from_json(&serde_json::to_vec(&record).unwrap()),
+                Err(Error::Json(_))
+            ));
+        }
+        let mut duplicate = data;
+        duplicate["ordered"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type": "image", "file": "extra.jpg"}));
+        duplicate["excluded"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("extra.jpg"));
+        assert!(matches!(
+            Project::from_json(&serde_json::to_vec(&duplicate).unwrap()),
+            Err(Error::Duplicate(_))
+        ));
     }
 }
 
@@ -146,7 +175,11 @@ fn rejected_saves_leave_both_slots_unchanged_and_clean_up_staging() {
     fs::write(root.join(BACKUP), EXAMPLES[1]).unwrap();
     // 打开时还没有主记录，或磁盘上已保存了别的排列。
     for expected in [None, Some(EXAMPLES[2])] {
-        assert!(project.write_record(root, Some(expected)).is_err());
+        assert!(
+            RecordTarget::default_in(root)
+                .write(&project, Some(expected))
+                .is_err()
+        );
         assert_eq!(fs::read(root.join(RECORD)).unwrap(), EXAMPLES[0]);
         assert_eq!(fs::read(root.join(BACKUP)).unwrap(), EXAMPLES[1]);
     }

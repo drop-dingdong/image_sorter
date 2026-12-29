@@ -480,7 +480,7 @@ impl Plan {
         let manifest = Manifest::new(self.layout, &self.entries);
         write_json(&stage.path().join(MARKER), &manifest)?;
         if let Some(record) = &self.record {
-            write_json(&stage.path().join(super::RECORD), record)?;
+            write_json(&super::ProjectId::Default.record_path(stage.path()), record)?;
         }
         // 即使某张图片已经复制完成，之后也可能被移动或替换。发布前按路径复核。
         for (entry, stamp) in self.entries.iter().zip(&stamps) {

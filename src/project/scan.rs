@@ -294,7 +294,8 @@ impl Scan<'_> {
         if self.plan.options.prefer_records
             && !self.seen_dirs.contains(prefix.trim_end_matches('/'))
         {
-            match storage::previous(&dir)
+            match storage::RecordTarget::default_in(&dir)
+                .previous()
                 .and_then(|data| data.map(|d| Project::from_json(&d)).transpose())
             {
                 Ok(Some(child)) => {

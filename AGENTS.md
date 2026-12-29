@@ -3,7 +3,7 @@
 ## 开始工作
 
 - 用中文讨论设计、进度和验收。现有界面用英文，README 和使用手册以中文为主。更改用户操作时同步检查中英文手册。
-- 先看 [开发交接](docs/development-handoff.md) 和 [设计原则](docs/design-principles.md)，再按任务查阅 [路线图](docs/roadmap.md)、[待考虑事项](docs/low-priority.md) 和相关代码。第十八阶段先读 [多工程讨论稿](docs/multi-project-design.md)。文档中的候选方案仍待决策。
+- 先看 [开发交接](docs/development-handoff.md) 和 [设计原则](docs/design-principles.md)，再按任务查阅 [路线图](docs/roadmap.md)、[待考虑事项](docs/low-priority.md) 和相关代码。第十八阶段先读 [多工程设计](docs/multi-project-design.md)，区分已确认的规则与待试用的暂定交互。
 - 核对 `git status -sb`、当前分支和最近提交。第十八阶段使用 `feature/multi-project`。若新环境只检出了 `main`，先获取远端的开发分支并在干净工作区切换，保留用户已有修改。
 - 按阶段协作。用户要求评价或讨论时先给出权衡，说明待确认的业务规则。用户授权实施后完成该轮修改、验证和交付。
 

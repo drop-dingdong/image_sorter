@@ -53,7 +53,13 @@ fn prepare(
     let mut recovery = None;
     let result = match mode {
         Mode::Restore(r) => {
-            let board = Board::from_record(dir, order, Some(r.data().to_vec()), progress);
+            let board = Board::from_record(
+                dir,
+                r.target.clone(),
+                order,
+                Some(r.data().to_vec()),
+                progress,
+            );
             recovery = Some(r);
             board
         }

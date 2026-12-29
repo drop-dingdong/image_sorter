@@ -34,6 +34,47 @@ fn ordered_fixture() -> (tempfile::TempDir, Board) {
 }
 
 #[test]
+fn scan_uses_the_image_root_and_save_keeps_the_opened_record_target() {
+    use crate::project::RECORD;
+    use std::fs;
+
+    // 用两个临时目录验证职责分离，无需引入命名工程的磁盘格式。
+    let images = tempfile::tempdir().unwrap();
+    let records = tempfile::tempdir().unwrap();
+    let root = images.path();
+    let store = records.path();
+    fs::write(root.join("a.jpg"), []).unwrap();
+    fs::write(root.join(RECORD), b"unrelated").unwrap();
+    fs::write(store.join("unrelated.jpg"), []).unwrap();
+    let original = br#"{"version":1,"ordered":[],"pending":["a.jpg"],"excluded":[]}"#;
+    fs::write(store.join(RECORD), original).unwrap();
+    let target = RecordTarget::default_in(store);
+    let bytes = target.previous().unwrap();
+    let mut board = Board::from_record(
+        root.into(),
+        target,
+        Default::default(),
+        bytes,
+        &ScanProgress::default(),
+    )
+    .unwrap();
+    assert!(board.missing.is_empty() && board.new_files.is_empty());
+    assert_eq!(names(board.project.pending()), ["a.jpg"]);
+    board.place(Source(Pending, 0), Gap(Ordered, 0)).unwrap();
+    fs::write(root.join("b.jpg"), []).unwrap();
+    board.refresh(Default::default()).unwrap();
+    assert_eq!(names(board.project.pending()), ["b.jpg"]);
+    board.save().unwrap();
+    assert_eq!(Project::load(store).unwrap(), board.project);
+    assert_eq!(
+        fs::read(store.join(".image_sorter.json.bak")).unwrap(),
+        original
+    );
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"unrelated");
+    assert!(!root.join(".image_sorter.json.bak").exists());
+}
+
+#[test]
 fn drag_preserves_display_order_and_gathers_at_either_selected_slot() {
     for (target, first, expected) in [
         (Gap(Ordered, 0), 0, ["b.jpg", "d.jpg", "a.jpg", "c.jpg"]),
