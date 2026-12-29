@@ -22,13 +22,13 @@
 
 ## 持续集成
 
-[GitHub Actions 工作流](../.github/workflows/ci.yml)在向 `main`、`feature/project-editor` 推送以及提交或更新拉取请求时运行。每次使用 Rust 稳定版和已提交的 Cargo.lock。相同分支、同一事件的较新提交会取消旧检查。三个平台独立运行，某个平台失败时，其他平台仍能给出结果。
+[GitHub Actions 工作流](../.github/workflows/ci.yml)在向 `main`、`feature/project-editor`、`feature/multi-project` 推送以及提交或更新拉取请求时运行。每次使用 Rust 稳定版和已提交的 Cargo.lock。相同分支、同一事件的较新提交会取消旧检查。三个平台独立运行，某个平台失败时，其他平台仍能给出结果。
 
 | 环境 | 自动检查 |
 | --- | --- |
 | Ubuntu 24.04、Windows 2025、macOS 26 | 单元、集成和文档测试 |
 | Ubuntu 24.04 | rustfmt、所有目标的严格 Clippy 和 Xvfb 中的实际窗口测试 |
-| 向两个受检分支推送或手动触发 | 在三个平台分别生成[原生测试包](packages.md)，解压回读并运行版本检查，Linux 额外打开成品窗口测试。拉取请求只运行常规检查 |
+| 向受检分支推送或手动触发 | 在三个平台分别生成[原生测试包](packages.md)，解压回读并运行版本检查，Linux 额外打开成品窗口测试。拉取请求只运行常规检查 |
 | 推送到 main 或手动触发时的 Ubuntu 24.04 | 串行运行 Release 版全部库测试，含三个大数据用例 |
 
 [工程迁移测试](../tests/project_roundtrip.rs)在临时目录生成两张同名、像素不同的 PNG，验证移动原工程和两种布局的导出副本后，重新打开仍能还原顺序、分组和图片内容。[入口测试](../tests/cli.rs)检查程序的版本输出，以及收到 `--legacy` 时的退出状态和提示。Rust 界面测试通过 egui 模拟帧和输入，无需桌面会话。Linux CI 另用虚拟显示器运行实际程序。

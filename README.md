@@ -35,7 +35,7 @@
 
 安装稳定版 Rust 和 Cargo，准备[对应平台的构建依赖](.github/workflows/ci.yml)，在仓库根目录执行 `cargo run --locked --release`。运行 `cargo test --locked` 检查代码。
 
-[代码结构与回归检查](docs/architecture.md) · [跨平台记录](docs/platform-notes.md) · [后续备选功能](docs/low-priority.md)
+[开发交接](docs/development-handoff.md) · [开发路线图](docs/roadmap.md) · [代码结构与回归检查](docs/architecture.md) · [跨平台记录](docs/platform-notes.md) · [后续备选功能](docs/low-priority.md)
 
 ## 许可与致谢
 
