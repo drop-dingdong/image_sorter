@@ -3,20 +3,30 @@ use std::num::NonZeroU128;
 use std::path::{Path, PathBuf};
 
 /// 同一图片根目录内的稳定标识。移动整个目录时保留该值。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProjectId {
     Default,
     Named(NonZeroU128),
 }
 
+pub(super) const STORE: &str = ".image_sorter";
+pub(super) const PROJECTS: &str = "projects";
+
 impl ProjectId {
+    pub(super) fn parse_named(text: &str) -> Option<Self> {
+        if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        NonZeroU128::new(u128::from_str_radix(text, 16).ok()?).map(Self::Named)
+    }
+
     /// 仅计算记录位置。命名工程的读写还需核验存储目录及记录中的身份。
     pub fn record_path(self, image_root: &Path) -> PathBuf {
         match self {
             Self::Default => image_root.join(super::RECORD),
             Self::Named(id) => image_root
-                .join(".image_sorter")
-                .join("projects")
+                .join(STORE)
+                .join(PROJECTS)
                 .join(format!("{id:032x}.json")),
         }
     }

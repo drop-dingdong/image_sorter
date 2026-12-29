@@ -1,3 +1,5 @@
+pub(super) mod named;
+
 use super::{Changes, Error, ImportSettings, MAX_VERSION, Project, ProjectId, Result, SortBy};
 use std::{
     fs,
@@ -207,9 +209,8 @@ impl RecordTarget {
     pub fn write(&self, project: &Project, expected: Option<Option<&[u8]>>) -> Result<Vec<u8>> {
         project.files()?;
         let data = serde_json::to_vec_pretty(project)?;
-        let dir = self.directory();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let _lock = lock_directory(dir)?;
+        let _lock = lock_directory(self.directory())?;
         let prior = self.previous()?;
         if expected.is_some_and(|bytes| bytes != prior.as_deref()) {
             return Err(io::Error::other("Record changed on disk. Reopen before saving.").into());
@@ -220,17 +221,34 @@ impl RecordTarget {
                 return Ok(data);
             }
         }
-        // 先准备主记录。空间不足等错误不应提前轮换备份。
-        let temp = staged_record(dir, &data)?;
-        if let Some(old) = prior.as_deref() {
-            let backup_path = self.backup();
-            let backup = read_record(&backup_path)?;
-            if let Some(version) = backup.as_deref().and_then(newer_version) {
+        self.replace(&data, prior.as_deref(), |bytes| {
+            if let Some(version) = newer_version(bytes) {
                 return Err(io::Error::other(format!(
                     "{} requires version {version}. Move it to a safe location before saving.",
-                    backup_path.display()
+                    self.backup().display()
                 ))
                 .into());
+            }
+            Ok(())
+        })?;
+        Ok(data)
+    }
+
+    // 调用方已锁定保存目录并核对主记录。备份按各自的封装格式检查。
+    fn replace(
+        &self,
+        data: &[u8],
+        prior: Option<&[u8]>,
+        check_backup: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let dir = self.directory();
+        // 先准备主记录。空间不足等错误不应提前轮换备份。
+        let temp = staged_record(dir, data)?;
+        if let Some(old) = prior {
+            let backup_path = self.backup();
+            let backup = read_record(&backup_path)?;
+            if let Some(bytes) = &backup {
+                check_backup(bytes)?;
             }
             if backup.as_deref() != Some(old) {
                 let staged_backup = staged_record(dir, old)?;
@@ -238,8 +256,7 @@ impl RecordTarget {
                 publish(&backup_path, staged_backup, backup.as_deref())?;
             }
         }
-        publish(&self.main, temp, prior.as_deref())?;
-        Ok(data)
+        publish(&self.main, temp, prior)
     }
 }
 

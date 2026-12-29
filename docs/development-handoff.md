@@ -1,23 +1,25 @@
-# 开发交接 · 18.2.1
+# 开发交接 · 18.2.2
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.2.2 命名工程存储与发现**。18.1 已完成业务讨论，18.2.1 已分离图片根目录和默认记录位置。界面仍只打开默认工程，尚无命名工程文件。
+在 **`feature/multi-project`** 继续 **18.2.3 独立恢复与冲突处理**。命名工程已能通过 Rust 接口独立创建、读取、保存和发现。桌面界面仍只打开默认工程，标签页安排在 18.3。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.2.1 交付与验证
+## 18.2.2 交付与验证
 
-- [identity.rs](../src/project/identity.rs) 定义工程 ID、类型和相册来源。命名 ID 只用于计算位置，不接受显示名拼接路径。公共入口和 Default 是不同来源。
-- [Board](../src/editor/board.rs) 保留图片根目录和打开时的 [RecordTarget](../src/project/storage.rs)。相对图片路径仍从图片根目录解析，保存和恢复跟随记录。未修改默认工程格式、应用版本和操作界面。
-- 本轮 Linux 本地验证通过 `cargo fmt --all -- --check`、`cargo test --locked`（204 项通过，3 项默认忽略）、严格 Clippy、调试构建和 Xvfb 窗口测试。另单独通过调试版万条路径递归打开与刷新测试。未运行优化版大数据套件。远端结果请按本轮提交核对 Actions。
-- 重点回归见[身份测试](../src/project/identity.rs)、[分离目录的工作区测试](../src/editor/board/tests.rs)和[旧版兼容测试](../src/project/compatibility_tests.rs)。
+- [身份模型](../src/project/identity.rs)区分工程 ID、类型和相册来源。[命名存储](../src/project/storage/named.rs)实现封装版本 1，复用[默认存储](../src/project/storage.rs)的暂存、发布和备份轮换。参见[接口与测试命令](architecture.md#命名工程开发接口)和[样例](examples/named-album-v1.json)。
+- `NamedProject::open` 只加载指定 ID 的快照，不扫描目录。列表发现只读，首项为逻辑 Default，其余按名称及 ID 排序。检查 `issues` 获取个别损坏记录和失效来源。新建时拒绝重名，外部复制产生的同名记录均保留。
+- 仅在首次创建命名工程时发布带标记的存储目录。已有未标记目录不能被接管，扫描仍可导入其中的图片。显示名不参与路径拼接。默认工程继续读写版本 1–4。
+- [集成测试](../tests/named_projects.rs)覆盖独立保存、目录占用、链接、格式、来源、损坏隔离、外部变更与移动目录。另有 ID 碰撞和无主备份保护的单元测试。
+- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。并行构建时地址栏测试曾超时，文档测试也曾找不到被重编译的库。两项单独复测通过，串行复测 `RUST_TEST_THREADS=1 cargo test --locked` 通过 215 项，默认忽略 3 项。
+- 上轮 18.2.1 的[三平台 CI](https://github.com/drop-dingdong/image_sorter/actions/runs/52513635568)已通过。当前批次远端结果请按提交核对 Actions。
 
 ## 下一批验收范围
 
-18.2.2 在临时目录实现命名工程的独立封装、创建、读取和发现。先验证目录占用、链接、ID 与显示名冲突、记录内外身份不一致以及未知版本的处理。新增工程时不重写 Default，不将命名元数据塞入旧版排列。确保扫描不会把应用存储当作图片目录。不要将命名记录直接交给当前默认记录序列化器。18.2.3 再系统验证独立备份、恢复、并发冲突和目录迁移。
+18.2.3 扩展当前仅适用于默认记录的 `Recovery`，让命名记录按 ID 查找和验证主记录、备份及损坏原文。覆盖只有备份时的发现与恢复、确认前记录被换、未知封装或排列版本、跨工程错误配对、两个写者交替保存和目录迁移。保留现有默认工程的恢复与冲突回归测试。暂不接入多标签或修改相册成员。
 
 ## 发布基线
 
@@ -65,4 +67,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、单目录多工程和同工程多重引用均未实现。
+- 低优先级事项仍需逐项评估。物理删除、桌面多工程切换和同工程多重引用尚未实现。

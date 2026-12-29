@@ -223,7 +223,7 @@ impl Scan<'_> {
                 let staging = name
                     .strip_prefix(".image-sorter-")
                     .is_some_and(|s| s.len() == 6 && s.bytes().all(|c| c.is_ascii_alphanumeric()));
-                if !staging {
+                if !staging && !storage::named::skip_directory(&dir, &name)? {
                     self.walk(&format!("{file}/"), depth + 1)?;
                 }
             } else {

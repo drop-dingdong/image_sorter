@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "id": "0123456789abcdef0123456789abcdef",
+  "name": "旅行精选",
+  "kind": {"type": "album", "source": "default"},
+  "project": {
+    "version": 4,
+    "ordered": [{"type": "image", "file": "cover.jpg"}],
+    "pending": ["旅行/夜景.webp"],
+    "excluded": [],
+    "export_pattern": null,
+    "recursion": {"depth": 0}
+  }
+}

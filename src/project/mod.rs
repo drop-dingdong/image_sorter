@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 pub use storage::RECORD;
+pub use storage::named::{NamedProject, ProjectInfo, ProjectList, RecordIssue};
 pub(crate) const MAX_VERSION: u64 = 4;
 pub const MAX_GROUP_DEPTH: usize = 32;
 
@@ -44,6 +45,8 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error("不支持工程版本 {0}")]
     Version(u64),
+    #[error("Unsupported named project format {0}")]
+    NamedVersion(u64),
     #[error("重复的图片记录: {0}")]
     Duplicate(String),
     #[error("无效的图片文件名: {0}")]

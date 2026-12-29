@@ -1732,6 +1732,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "getrandom 0.4.3",
  "image",
  "indexmap",
  "jpeg-decoder",

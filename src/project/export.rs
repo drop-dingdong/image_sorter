@@ -490,7 +490,7 @@ impl Plan {
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", entry.source)))?;
         }
         check_cancel()?;
-        publish(stage.path(), &self.target)?;
+        publish_directory(stage.path(), &self.target)?;
         let _ = stage.keep();
         Ok(())
     }
@@ -498,14 +498,14 @@ impl Plan {
 
 // 暂存目录和目标同级。即使检查后有其他程序抢先创建了空目录，也不能替换。
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(stage: &Path, target: &Path) -> io::Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     renameat_with(CWD, stage, CWD, target, RenameFlags::NOREPLACE)?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(stage: &Path, target: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
@@ -513,7 +513,7 @@ fn publish(stage: &Path, target: &Path) -> io::Result<()> {
     fn wide(path: &Path) -> io::Result<Vec<u16>> {
         let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
         if units.contains(&0) {
-            return Err(invalid("NUL in export path"));
+            return Err(invalid("NUL in directory path"));
         }
         units.push(0);
         Ok(units)
@@ -536,7 +536,7 @@ fn publish(stage: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn publish(stage: &Path, target: &Path) -> io::Result<()> {
+pub(super) fn publish_directory(stage: &Path, target: &Path) -> io::Result<()> {
     check_target(target)?;
     fs::rename(stage, target)
 }
@@ -894,7 +894,7 @@ mod tests {
         fs::create_dir(&stage).unwrap();
         fs::write(stage.join("photo.png"), b"new").unwrap();
         fs::create_dir(&target).unwrap();
-        assert!(publish(&stage, &target).is_err());
+        assert!(publish_directory(&stage, &target).is_err());
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         assert!(stage.join("photo.png").exists());
     }
