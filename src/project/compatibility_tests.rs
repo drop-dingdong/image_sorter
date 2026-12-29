@@ -132,9 +132,12 @@ fn future_versions_are_protected_in_either_record_slot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let future = br#"{"future":true,"version":4294967296}"#;
+    let truncated = br#"{"version":5,"ordered":["#;
     for (main, backup) in [
         (future.as_slice(), EXAMPLES[0]),
         (EXAMPLES[0], future.as_slice()),
+        (truncated.as_slice(), EXAMPLES[0]),
+        (EXAMPLES[0], truncated.as_slice()),
     ] {
         fs::write(root.join(RECORD), main).unwrap();
         fs::write(root.join(BACKUP), backup).unwrap();
@@ -260,4 +263,19 @@ fn incompatible_image_names_stay_in_the_record_without_opening_windows_devices()
     assert_eq!(project.pending().len(), 2);
     assert!(Recovery::find(root.into()).unwrap().is_none());
     assert_eq!(fs::read(root.join(RECORD)).unwrap(), data);
+}
+
+#[test]
+fn misplaced_named_records_are_never_replaced_by_default_recovery_or_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let named = include_bytes!("../../docs/examples/named-album-v1.json").as_slice();
+    for (main, backup) in [(named, EXAMPLES[0]), (EXAMPLES[0], named)] {
+        fs::write(root.join(RECORD), main).unwrap();
+        fs::write(root.join(BACKUP), backup).unwrap();
+        assert!(!matches!(Recovery::find(root.into()), Ok(Some(_))));
+        assert!(Project::default().save(root).is_err());
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), main);
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), backup);
+    }
 }

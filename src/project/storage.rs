@@ -1,3 +1,5 @@
+mod header;
+use header::check_header;
 pub(super) mod named;
 
 use super::{Changes, Error, ImportSettings, MAX_VERSION, Project, ProjectId, Result, SortBy};
@@ -102,16 +104,6 @@ fn publish(path: &Path, temp: NamedTempFile, prior: Option<&[u8]>) -> Result<()>
     Ok(())
 }
 
-// 即使新版工程的其他字段不再兼容，也能识别版本号。
-fn newer_version(data: &[u8]) -> Option<u64> {
-    #[derive(serde::Deserialize)]
-    struct Header {
-        version: u64,
-    }
-    let version = serde_json::from_slice::<Header>(data).ok()?.version;
-    (version > MAX_VERSION).then_some(version)
-}
-
 /// 仅用于主记录缺失或损坏时的显式恢复。保留提示时看到的两个文件，确认后重新核对。
 pub(crate) struct Recovery {
     pub dir: PathBuf,
@@ -128,7 +120,7 @@ impl Recovery {
             match Project::from_json(data) {
                 Ok(_) => return Ok(None),
                 Err(Error::Version(v)) if v > MAX_VERSION => return Ok(None),
-                Err(_) => (),
+                Err(_) => check_header(ProjectId::Default, data)?,
             }
         }
         let Some(backup) = read_record(&target.backup())? else {
@@ -152,11 +144,16 @@ impl Recovery {
     }
 
     pub fn restore(&self) -> Result<Option<PathBuf>> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _lock = lock_directory(self.target.directory())?;
+        self.restore_locked()
+    }
+
+    // 默认和命名记录分别取得对应的写锁，再按提示时的原始字节复核并恢复。
+    fn restore_locked(&self) -> Result<Option<PathBuf>> {
         let dir = self.target.directory();
         let main = &self.target.main;
         let backup = self.target.backup();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let _lock = lock_directory(dir)?;
         verify(main, self.original.as_deref())?;
         verify(&backup, Some(&self.backup))?;
         let temp = staged_record(dir, &self.backup)?;
@@ -178,8 +175,13 @@ impl Recovery {
 
 impl Project {
     pub fn from_json(data: &[u8]) -> Result<Self> {
-        let project: Self = serde_json::from_slice(data)
-            .map_err(|error| newer_version(data).map_or(Error::Json(error), Error::Version))?;
+        let project: Self = match serde_json::from_slice(data) {
+            Ok(project) => project,
+            Err(error) => {
+                check_header(ProjectId::Default, data)?;
+                return Err(error.into());
+            }
+        };
         project.files()?;
         Ok(project)
     }
@@ -222,14 +224,14 @@ impl RecordTarget {
             }
         }
         self.replace(&data, prior.as_deref(), |bytes| {
-            if let Some(version) = newer_version(bytes) {
-                return Err(io::Error::other(format!(
+            match check_header(ProjectId::Default, bytes) {
+                Err(Error::Version(version)) => Err(io::Error::other(format!(
                     "{} requires version {version}. Move it to a safe location before saving.",
                     self.backup().display()
                 ))
-                .into());
+                .into()),
+                result => result,
             }
-            Ok(())
         })?;
         Ok(data)
     }

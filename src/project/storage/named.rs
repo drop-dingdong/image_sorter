@@ -1,4 +1,7 @@
 //! 命名记录按 ID 定位，列表可从各份记录独立重建。打开记录不触发图片扫描。
+mod recovery;
+pub use recovery::NamedRecovery;
+
 use super::{RecordTarget, read_record};
 use crate::project::{
     AlbumSource, Error, Project, ProjectId, ProjectKind, Result, export,
@@ -6,7 +9,7 @@ use crate::project::{
     source::open_regular,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZeroU128;
@@ -14,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 const MARKER: &str = "format";
 const SIGNATURE: &[u8] = b"Image Sorter project storage\n";
-const FORMAT: u64 = 1;
+pub(super) const FORMAT: u64 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectInfo {
@@ -33,6 +36,8 @@ pub struct RecordIssue {
 pub struct ProjectList {
     /// Default 始终排在首项，外部复制产生的同名工程按 ID 区分。
     pub projects: Vec<ProjectInfo>,
+    /// 主记录缺失或损坏，且同一 ID 的备份有效。只能在确认恢复后打开。
+    pub recoverable: Vec<ProjectInfo>,
     pub issues: Vec<RecordIssue>,
 }
 
@@ -44,7 +49,7 @@ pub struct NamedProject {
     pub project: Project,
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+pub(super) fn invalid(message: impl Into<String>) -> Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into()).into()
 }
 
@@ -100,19 +105,14 @@ fn encode(info: &ProjectInfo, project: &Project) -> Result<Vec<u8>> {
 }
 
 fn decode(id: ProjectId, bytes: &[u8]) -> Result<(ProjectInfo, Project)> {
-    // 即使未来改动了封装字段，也应识别高版本并保留原文件。
-    #[derive(Deserialize)]
-    struct Header {
-        format_version: u64,
-    }
-    let record: Envelope = serde_json::from_slice(bytes).map_err(|error| {
-        match serde_json::from_slice::<Header>(bytes) {
-            Ok(header) if header.format_version != FORMAT => {
-                Error::NamedVersion(header.format_version)
-            }
-            _ => Error::Json(error),
-        }
-    })?;
+    parse(id, bytes).or_else(|error| {
+        super::check_header(id, bytes)?;
+        Err(error)
+    })
+}
+
+fn parse(id: ProjectId, bytes: &[u8]) -> Result<(ProjectInfo, Project)> {
+    let record: Envelope = serde_json::from_slice(bytes)?;
     if record.format_version != FORMAT {
         return Err(Error::NamedVersion(record.format_version));
     }
@@ -226,33 +226,53 @@ impl ProjectList {
                 name: "Default".into(),
                 kind: ProjectKind::Root,
             }],
+            recoverable: Vec::new(),
             issues: Vec::new(),
         };
         let Some(dir) = directory(root, false)? else {
             return Ok(list);
         };
+        let mut ids = BTreeSet::new();
         for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path
+            let path = entry?.path();
+            let main = if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bak"))
+            {
+                path.with_extension("")
+            } else {
+                path.clone()
+            };
+            if main
                 .extension()
                 .is_none_or(|ext| !ext.eq_ignore_ascii_case("json"))
             {
                 continue;
             }
-            let result = entry
+            let id = path
                 .file_name()
-                .to_str()
-                .and_then(|s| s.strip_suffix(".json"))
-                .and_then(ProjectId::parse_named)
-                .ok_or_else(|| invalid("Invalid project filename"))
-                .and_then(|id| read(id, &path).map(|(info, _, _)| info));
-            match result {
-                Ok(info) => list.projects.push(info),
-                Err(error) => list.issues.push(RecordIssue { path, error }),
+                .and_then(|s| s.to_str())
+                .and_then(|s| {
+                    s.strip_suffix(".json")
+                        .or_else(|| s.strip_suffix(".json.bak"))
+                })
+                .and_then(ProjectId::parse_named);
+            if let Some(id) = id {
+                ids.insert(id);
+            } else {
+                list.issues.push(RecordIssue {
+                    path,
+                    error: invalid("Invalid project filename"),
+                });
             }
         }
-        list.projects[1..].sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        for id in ids {
+            list.inspect(root, id);
+        }
+        let by_name =
+            |a: &ProjectInfo, b: &ProjectInfo| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id));
+        list.projects[1..].sort_by(by_name);
+        list.recoverable.sort_by(by_name);
         let roots: HashSet<_> = list
             .projects
             .iter()
@@ -357,6 +377,7 @@ impl NamedProject {
         if list
             .projects
             .iter()
+            .chain(&list.recoverable)
             .any(|entry| entry.name.to_lowercase() == key)
         {
             return Err(io::Error::new(
@@ -423,6 +444,32 @@ impl NamedProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn named_save_and_restore_use_the_same_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut a = NamedProject::create(root, "A", ProjectKind::Root, Project::default()).unwrap();
+        let mut b = NamedProject::create(root, "B", ProjectKind::Root, Project::default()).unwrap();
+        let main = a.info().id.record_path(root);
+        a.project.export_pattern = Some("a1b2".into());
+        a.save().unwrap();
+        fs::remove_file(&main).unwrap();
+        let recovery = NamedRecovery::find(root, a.info().id).unwrap().unwrap();
+        let lock = write_lock(main.parent().unwrap()).unwrap();
+        b.project.export_pattern = Some("a1b3".into());
+        assert!(b.save().is_err());
+        assert!(recovery.restore().is_err());
+        assert!(!main.exists());
+        drop(lock);
+        b.save().unwrap();
+        recovery.restore().unwrap();
+        assert_eq!(
+            NamedProject::open(root, a.info().id).unwrap().project,
+            Project::default()
+        );
+    }
 
     #[test]
     fn allocation_skips_existing_records_and_detached_backups() {

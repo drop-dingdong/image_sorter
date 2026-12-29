@@ -1,25 +1,25 @@
-# 开发交接 · 18.2.2
+# 开发交接 · 18.2.3
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.2.3 独立恢复与冲突处理**。命名工程已能通过 Rust 接口独立创建、读取、保存和发现。桌面界面仍只打开默认工程，标签页安排在 18.3。
+在 **`feature/multi-project`** 继续 **18.3.1 多工程会话**。18.2 已完成独立存储、发现、保存冲突保护和显式恢复。桌面界面仍只打开默认工程。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.2.2 交付与验证
+## 18.2.3 交付与验证
 
-- [身份模型](../src/project/identity.rs)区分工程 ID、类型和相册来源。[命名存储](../src/project/storage/named.rs)实现封装版本 1，复用[默认存储](../src/project/storage.rs)的暂存、发布和备份轮换。参见[接口与测试命令](architecture.md#命名工程开发接口)和[样例](examples/named-album-v1.json)。
-- `NamedProject::open` 只加载指定 ID 的快照，不扫描目录。列表发现只读，首项为逻辑 Default，其余按名称及 ID 排序。检查 `issues` 获取个别损坏记录和失效来源。新建时拒绝重名，外部复制产生的同名记录均保留。
-- 仅在首次创建命名工程时发布带标记的存储目录。已有未标记目录不能被接管，扫描仍可导入其中的图片。显示名不参与路径拼接。默认工程继续读写版本 1–4。
-- [集成测试](../tests/named_projects.rs)覆盖独立保存、目录占用、链接、格式、来源、损坏隔离、外部变更与移动目录。另有 ID 碰撞和无主备份保护的单元测试。
-- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。并行构建时地址栏测试曾超时，文档测试也曾找不到被重编译的库。两项单独复测通过，串行复测 `RUST_TEST_THREADS=1 cargo test --locked` 通过 215 项，默认忽略 3 项。
-- 上轮 18.2.1 的[三平台 CI](https://github.com/drop-dingdong/image_sorter/actions/runs/52513635568)已通过。当前批次远端结果请按提交核对 Actions。
+- [命名存储](../src/project/storage/named.rs)按 ID 发现主记录和备份。`ProjectList::discover` 分开返回可打开工程、可恢复摘要和逐文件问题。可恢复工程保留名称，恢复前不能作为新相册来源。默认工程继续读写排列版本 1–4。
+- [命名恢复](../src/project/storage/named/recovery.rs)按 ID 读取确认用快照，取消不写盘。确认时取得与保存相同的写锁，复核主记录和备份，另存损坏原文后按原始字节恢复。参见[接口与测试命令](architecture.md#命名工程开发接口)和[恢复规则](project-format.md#命名工程的保存与恢复)。
+- [身份与版本检查](../src/project/storage/header.rs)阻止跨工程误恢复和不支持的版本被旧备份覆盖。测试中发现完整 JSON 解析会丢失截断前读到的 ID 和版本，改为逐字段核验后已通过复测。
+- [恢复集成测试](../tests/named_recovery.rs)覆盖仅剩备份、取消及确认期间变化、跨工程错误配对、并发保存、链接替换和目录迁移。[默认工程回归](../src/project/compatibility_tests.rs)补充误放命名记录和截断高版本的保护。
+- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。`cargo test --locked` 通过 224 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 206 项。
+- 上轮 18.2.2 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52535182548)中 Linux、Windows 通过，macOS 任务取消。本轮远端结果请按提交核对 Actions。
 
 ## 下一批验收范围
 
-18.2.3 扩展当前仅适用于默认记录的 `Recovery`，让命名记录按 ID 查找和验证主记录、备份及损坏原文。覆盖只有备份时的发现与恢复、确认前记录被换、未知封装或排列版本、跨工程错误配对、两个写者交替保存和目录迁移。保留现有默认工程的恢复与冲突回归测试。暂不接入多标签或修改相册成员。
+18.3.1 先建立同目录多工程会话，区分稳定的工程 ID 和每次打开产生的会话身份。切回 A 时保留未保存排列、撤销历史、选择和浏览位置，不重新读盘。验证 A、B 各自保存和失败隔离，关闭后重新打开同一 ID 时拒绝旧会话的后台结果。标签、创建与派生、改名、保存全部和后台自动保存按[路线图](roadmap.md)继续接入。
 
 ## 发布基线
 

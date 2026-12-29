@@ -74,10 +74,12 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 [命名存储](../src/project/storage/named.rs)按[封装版本 1](project-format.md#命名工程封装版本-1)读写。所有接口使用图片根目录，`Project::save` 仍专用于默认工程。
 
-- `ProjectList::discover(root)` 只读列举。首项为逻辑 Default，即使尚未保存也存在。其余有效项目取自命名记录。使用 `issues` 区分不可读记录、来源异常和有效空列表。
+- `ProjectList::discover(root)` 只读列举。首项为逻辑 Default，即使尚未保存也存在。其余有效项目取自命名记录。`recoverable` 只存可恢复命名工程的摘要，`issues` 按路径报告损坏、读取失败和来源异常。
 - `NamedProject::create(root, name, kind, project)` 直接保存传入的排列快照。使用 `info().id` 获取稳定 ID。公共入口和 Default 在相册来源中分别表示为 `AlbumSource::Directory` 和 `AlbumSource::Root(ProjectId::Default)`。
 - `NamedProject::open(root, id)` 加载指定记录，不隐式扫描。修改 `project` 后用命名工程自身的 `save()` 写回。不要用默认工程的全目录刷新为相册引入新成员。
-- 运行 `cargo test --locked --test named_projects` 验证独立保存、身份与路径校验、损坏隔离、目录迁移和递归扫描。测试仅使用临时目录。
+- [命名恢复](../src/project/storage/named/recovery.rs)使用 `NamedRecovery::find(root, id)` 获取确认用快照。`info()` 提供备份中的工程信息，`missing()` 区分主记录缺失和损坏。取消时放弃快照。确认后调用 `restore()`，返回另存的损坏原文路径或 `None`。成功后用 `NamedProject::open` 重新建立保存基线。
+- [身份和版本检查](../src/project/storage/header.rs)逐字段识别错误配对和不支持的版本，已识别的冲突在 JSON 截断时仍有效。两类工程在各自写锁内复用[字节核对与恢复](../src/project/storage.rs)。
+- 运行 `cargo test --locked --test named_projects --test named_recovery` 验证独立读写、备份发现与恢复、并发保存、身份与路径校验、迁移和递归扫描。测试仅使用临时目录。
 
 运行 `cargo test --locked --lib project::` 验证模型，使用 `cargo test --locked --doc project` 运行模块示例。
 
