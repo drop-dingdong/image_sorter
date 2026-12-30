@@ -219,3 +219,112 @@ fn pending_background_edits_block_close_and_save_conflicts_are_independent() {
     assert!(editor.active_project().is_none());
     assert!(editor.open_project(id).is_err());
 }
+
+#[test]
+fn named_backup_confirmation_rechecks_files_and_keeps_other_tabs() {
+    let (dir, mut editor) = fixture();
+    let root = dir.path();
+    let id = create(&editor, "Trip");
+    let main = id.record_path(root);
+    let first = fs::read(&main).unwrap();
+    let mut named = NamedProject::open(root, id).unwrap();
+    named.project.export_pattern = Some("a2b1".into());
+    named.save().unwrap();
+    fs::write(&main, b"broken").unwrap();
+    let old = editor.board.as_ref().unwrap().session;
+    for choice in [Choice::Cancel, Choice::Restore] {
+        editor.open_project(id).unwrap();
+        wait_for_open(&mut editor);
+        assert!(matches!(
+            editor.confirm.as_ref().unwrap().prompt,
+            Prompt::Recover(_)
+        ));
+        editor.resolve(choice);
+        if editor.confirm.is_some() {
+            fs::write(&main, b"changed").unwrap();
+            wait_for_open(&mut editor);
+            assert!(editor.confirm.as_ref().unwrap().error.is_some());
+            editor.resolve(Choice::Cancel);
+            assert_eq!(fs::read(&main).unwrap(), b"changed");
+        } else {
+            assert_eq!(fs::read(&main).unwrap(), b"broken");
+        }
+        assert_eq!(editor.board.as_ref().unwrap().session, old);
+    }
+    editor.open_project(id).unwrap();
+    wait_for_open(&mut editor);
+    editor.resolve(Choice::Restore);
+    wait_for_open(&mut editor);
+    assert_eq!(editor.active_project(), Some(id));
+    assert_eq!(fs::read(&main).unwrap(), first);
+    assert_eq!(editor.open_projects().count(), 2);
+    switch(&mut editor, ProjectId::Default);
+    assert_eq!(editor.board.as_ref().unwrap().session, old);
+    assert!(!root.join(RECORD).exists());
+}
+
+#[test]
+fn folder_memory_tracks_successful_activation_and_falls_back_when_record_disappears() {
+    let (dir, mut editor) = fixture();
+    let root = dir.path();
+    editor.board.as_mut().unwrap().save().unwrap();
+    let id = create(&editor, "Trip");
+    switch(&mut editor, id);
+    let prefs = serde_json::to_vec(&editor.prefs).unwrap();
+    let mut reopened = Editor {
+        prefs: serde_json::from_slice(&prefs).unwrap(),
+        ..Editor::default()
+    };
+    reopened.open(root.into());
+    wait_for_open(&mut reopened);
+    assert_eq!(reopened.active_project(), Some(id));
+    switch(&mut reopened, ProjectId::Default);
+    assert_eq!(reopened.prefs.last_project(root), None);
+    fs::remove_file(id.record_path(root)).unwrap();
+    editor.open(root.into());
+    wait_for_open(&mut editor);
+    assert_eq!(editor.active_project(), Some(ProjectId::Default));
+    assert_eq!(editor.open_projects().count(), 1);
+    assert!(editor.message.contains("Opened Default"));
+    assert_eq!(editor.prefs.last_project(root), None);
+}
+
+#[test]
+fn broken_default_does_not_block_an_independent_named_project() {
+    let (dir, mut editor) = fixture();
+    let root = dir.path();
+    let id = create(&editor, "Trip");
+    let original = editor.board.as_ref().unwrap().session;
+    fs::write(root.join(RECORD), b"broken default").unwrap();
+    editor.open(root.into());
+    wait_for_open(&mut editor);
+    assert!(matches!(
+        editor.confirm.as_ref().unwrap().prompt,
+        Prompt::Choose(_)
+    ));
+    editor.resolve(Choice::Cancel);
+    assert_eq!(editor.board.as_ref().unwrap().session, original);
+    editor.open(root.into());
+    wait_for_open(&mut editor);
+    editor.resolve(Choice::Pick(id));
+    wait_for_open(&mut editor);
+    assert_eq!(editor.active_project(), Some(id));
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"broken default");
+
+    fs::write(id.record_path(root), b"broken named").unwrap();
+    fs::write(
+        root.join(RECORD),
+        serde_json::to_vec(&Project::default()).unwrap(),
+    )
+    .unwrap();
+    editor.open(root.into());
+    wait_for_open(&mut editor);
+    assert!(matches!(
+        editor.confirm.as_ref().unwrap().prompt,
+        Prompt::Choose(_)
+    ));
+    editor.resolve(Choice::Pick(ProjectId::Default));
+    wait_for_open(&mut editor);
+    assert_eq!(editor.active_project(), Some(ProjectId::Default));
+    assert_eq!(fs::read(id.record_path(root)).unwrap(), b"broken named");
+}

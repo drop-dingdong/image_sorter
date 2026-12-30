@@ -13,7 +13,7 @@ pub(super) const STORE: &str = ".image_sorter";
 pub(super) const PROJECTS: &str = "projects";
 
 impl ProjectId {
-    pub(super) fn parse_named(text: &str) -> Option<Self> {
+    pub(crate) fn parse_named(text: &str) -> Option<Self> {
         if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }

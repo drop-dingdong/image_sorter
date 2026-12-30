@@ -96,6 +96,23 @@ impl NamedRecovery {
         }))
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.snapshot.dir
+    }
+
+    // 在确认写回前准备工作区，扫描失败或取消时原文件保持不变。
+    pub(crate) fn preview(&self) -> Result<super::NamedProject> {
+        let (info, project) = decode(self.info.id, self.snapshot.data())?;
+        Ok(super::NamedProject {
+            record: super::NamedRecord {
+                root: self.snapshot.dir.clone(),
+                info,
+                saved: self.snapshot.data().to_vec(),
+            },
+            project,
+        })
+    }
+
     /// 待恢复备份中的工程身份、名称和类型。
     pub fn info(&self) -> &ProjectInfo {
         &self.info

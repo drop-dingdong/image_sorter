@@ -183,8 +183,35 @@ impl Board {
         progress: &ScanProgress,
     ) -> Result<Self, Error> {
         progress.check()?;
-        let (record, project) = NamedProject::open(&dir, id)?.into_parts();
+        Self::from_named(NamedProject::open(&dir, id)?, order, progress)
+    }
+
+    pub(super) fn from_named(
+        named: NamedProject,
+        order: ImportSettings,
+        progress: &ScanProgress,
+    ) -> Result<Self, Error> {
+        let dir = named.image_root().to_owned();
+        let (record, project) = named.into_parts();
         Self::from_loaded(dir, Record::Named(record), project, order, progress)
+    }
+
+    pub(super) fn rename_project(&mut self, name: &str) -> Result<(), Error> {
+        match &mut self.record {
+            Record::Named(record) => record.rename(name),
+            Record::Default { .. } => {
+                Err(std::io::Error::other("Default cannot be renamed.").into())
+            }
+        }
+    }
+
+    /// 创建和派生使用刚写入的精确快照，不在首次激活时再次扫描。
+    pub(super) fn created(named: NamedProject, missing: HashSet<String>) -> Self {
+        let dir = named.image_root().to_owned();
+        let (record, project) = named.into_parts();
+        let mut board = Self::snapshot(dir, Record::Named(record), project);
+        board.missing = missing;
+        board
     }
 
     #[cfg(test)]
@@ -229,49 +256,60 @@ impl Board {
     fn from_loaded(
         dir: PathBuf,
         record: Record,
-        mut project: Project,
+        project: Project,
         order: ImportSettings,
         progress: &ScanProgress,
     ) -> Result<Self, Error> {
-        let saved_scan = project.scan_options();
-        let saved_order = project.clone();
-        let mut plan = project.plan_for_kind(record.kind(), &dir, order, saved_scan, progress)?;
+        let mut plan =
+            project.plan_for_kind(record.kind(), &dir, order, project.scan_options(), progress)?;
         if record.exists() {
             plan.warn_on_upgrade(&project);
         }
+        let mut board = Self::snapshot(dir, record, project);
         let first = plan
-            .apply(&mut project)
+            .apply(&mut board.project)
             .into_iter()
             .find(|&(_, n)| n > 0)
             .map(|(i, _)| Source(Lane::Pending, i));
-        let changes = plan.changes;
-        let order_dirty = !changes.added.is_empty();
-        let reveal = record.exists() && first.is_some();
-        Ok(Self {
+        board.baseline = board.project.clone();
+        board.notices = plan.notices;
+        board.missing = plan.changes.missing.into_iter().collect();
+        board.imported = plan.changes.added.len();
+        board.new_files = plan.changes.added.into_iter().collect();
+        board.reveal = board.has_record() && first.is_some();
+        board.focus = first.filter(|_| board.reveal);
+        if board.imported > 0 {
+            board.changed();
+        }
+        Ok(board)
+    }
+
+    fn snapshot(dir: PathBuf, record: Record, project: Project) -> Self {
+        Self {
             session: SessionId::new(),
             dir,
             record,
-            saved_scan,
-            notices: plan.notices,
+            saved_scan: project.scan_options(),
+            notices: vec![],
+            saved_order: project.clone(),
             baseline: project.clone(),
             project,
             path: vec![],
             selection: Selection::default(),
-            missing: changes.missing.into_iter().collect(),
-            order_dirty,
-            saved_order,
-            imported: changes.added.len(),
+            missing: HashSet::new(),
+            order_dirty: false,
+            imported: 0,
             check_baseline: false,
-            new_files: changes.added.into_iter().collect(),
+            new_files: HashSet::new(),
             status: Default::default(),
             pending_insertions: None,
-            focus: first.filter(|_| reveal),
-            reveal,
+            focus: None,
+            reveal: false,
             paths: Paths::default(),
             undo: VecDeque::new(),
             redo: vec![],
-            deadline: order_dirty.then(|| Instant::now() + Duration::from_secs(3)),
-        })
+            deadline: None,
+        }
     }
 
     #[cfg(test)]

@@ -1,0 +1,431 @@
+//! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
+use super::{Board, Editor, scan_job::ScanJob, sessions::SessionId};
+use crate::project::{NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList};
+use egui::{Button, Color32, Key, ScrollArea, Ui};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    New,
+    Duplicate,
+    Rename,
+}
+
+impl Operation {
+    fn title(self) -> &'static str {
+        match self {
+            Self::New => "New root project",
+            Self::Duplicate => "Duplicate project",
+            Self::Rename => "Rename project",
+        }
+    }
+}
+
+enum Page {
+    Loading(ScanJob<ProjectList>),
+    List(ProjectList),
+    Name(Operation),
+    Scanning(ScanJob<Project>),
+    Close(ProjectId),
+}
+
+pub(super) struct Dialog {
+    owner: SessionId,
+    page: Page,
+    name: String,
+    focus: bool,
+    error: String,
+}
+
+enum Action {
+    Open(ProjectId),
+    Name(Operation),
+    Submit(Operation),
+    Create(Project),
+    SaveClose(ProjectId),
+    Discard(ProjectId),
+    Cancel,
+}
+
+fn identity(id: ProjectId) -> String {
+    match id {
+        ProjectId::Default => "Default".into(),
+        ProjectId::Named(value) => format!("{value:032x}"),
+    }
+}
+
+fn kind(kind: ProjectKind) -> &'static str {
+    match kind {
+        ProjectKind::Root => "Root",
+        ProjectKind::Album(_) => "Album",
+    }
+}
+
+impl Dialog {
+    fn new(owner: SessionId, page: Page) -> Self {
+        Self {
+            owner,
+            page,
+            name: String::new(),
+            focus: false,
+            error: String::new(),
+        }
+    }
+
+    pub(super) fn row(
+        ui: &mut Ui,
+        editor: Option<&Editor>,
+        info: &ProjectInfo,
+        recover: bool,
+    ) -> bool {
+        let open = editor.is_some_and(|e| e.open_projects().any(|id| id == info.id));
+        let id = identity(info.id);
+        let status = if editor.and_then(Editor::active_project) == Some(info.id) {
+            "Active"
+        } else if open {
+            "Switch"
+        } else if recover {
+            "Restore…"
+        } else {
+            "Open"
+        };
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 208.;
+            let clicked = ui
+                .add_sized([width, 25.], Button::new(&info.name).truncate())
+                .on_hover_text(format!("{}\n{id}", info.name))
+                .clicked();
+            ui.add_sized(
+                [128., 25.],
+                egui::Label::new(format!("{} · {:.8}", kind(info.kind), id)),
+            )
+            .on_hover_text(&id);
+            ui.add_sized([64., 25.], Button::new(status)).clicked() || clicked
+        })
+        .inner
+    }
+
+    fn list(ui: &mut Ui, editor: &Editor, list: &ProjectList) -> Option<Action> {
+        ui.heading("Projects");
+        let board = editor.board.as_ref()?;
+        ui.add(egui::Label::new(board.dir.display().to_string()).truncate());
+        let mut action = None;
+        ui.horizontal(|ui| {
+            for op in [Operation::New, Operation::Duplicate, Operation::Rename] {
+                let enabled = op != Operation::Rename || board.id() != ProjectId::Default;
+                if ui
+                    .add_enabled(enabled, Button::new(op.title()))
+                    .on_disabled_hover_text("Default keeps its original name.")
+                    .clicked()
+                {
+                    action = Some(Action::Name(op));
+                }
+            }
+        });
+        ui.separator();
+        let height = (ui.ctx().input(|i| i.content_rect().height()) - 260.).clamp(110., 360.);
+        ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            for info in &list.projects {
+                if Self::row(ui, Some(editor), info, false) {
+                    action = Some(Action::Open(info.id));
+                }
+            }
+            if !list.recoverable.is_empty() {
+                ui.strong("Available backups");
+                for info in &list.recoverable {
+                    if Self::row(ui, Some(editor), info, true) {
+                        action = Some(Action::Open(info.id));
+                    }
+                }
+            }
+            for issue in &list.issues {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{} · {}",
+                            issue.path.file_name().unwrap_or_default().to_string_lossy(),
+                            issue.error
+                        ))
+                        .color(Color32::DARK_RED),
+                    )
+                    .wrap(),
+                )
+                .on_hover_text(issue.path.display().to_string());
+            }
+        });
+        action
+    }
+
+    fn show(&mut self, ui: &Ui, editor: &Editor) -> Option<Action> {
+        let modal = egui::Modal::new("projects".into()).show(ui.ctx(), |ui| {
+            ui.set_width(490.);
+            let mut action = None;
+            match &self.page {
+                Page::Loading(_) => { ui.heading("Loading projects…"); ui.spinner(); }
+                Page::List(list) => action = Self::list(ui, editor, list),
+                Page::Name(op) => {
+                    ui.heading(op.title());
+                    let source = editor.board.as_ref().unwrap();
+                    ui.add(egui::Label::new(format!("Current project · {}", source.name())).truncate());
+                    ui.label(match op {
+                        Operation::New => "Scan this folder using Import settings. All images start in Pending.",
+                        Operation::Duplicate => "Copy the current arrangement, including unsaved edits. The original stays open.",
+                        Operation::Rename => "Only the name will be saved. Edits to the arrangement stay in this tab.",
+                    });
+                    ui.add_space(6.);
+                    let input = ui.add(egui::TextEdit::singleline(&mut self.name)
+                        .desired_width(f32::INFINITY).hint_text("Project name"));
+                    if self.focus {
+                        input.request_focus();
+                        self.focus = false;
+                    }
+                    let submit = if *op == Operation::Rename { "Rename" } else { "Create" };
+                    if !self.name.trim().is_empty() && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        action = Some(Action::Submit(*op));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!self.name.trim().is_empty(), Button::new(submit)).clicked() {
+                            action = Some(Action::Submit(*op));
+                        }
+                        if ui.button("Cancel").clicked() { action = Some(Action::Cancel); }
+                    });
+                }
+                Page::Scanning(job) => {
+                    ui.heading("Scanning for new root project…");
+                    job.status(ui);
+                }
+                Page::Close(id) => {
+                    let board = editor.boards().find(|b| b.id() == *id).unwrap();
+                    ui.heading("Save before closing this tab?");
+                    ui.add(egui::Label::new(board.name()).truncate()).on_hover_text(board.name());
+                    ui.label("Discard only affects unsaved changes in this tab.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Save and close").clicked() { action = Some(Action::SaveClose(*id)); }
+                        if ui.button("Discard").clicked() { action = Some(Action::Discard(*id)); }
+                        if ui.button("Cancel").clicked() { action = Some(Action::Cancel); }
+                    });
+                }
+            }
+            if !self.error.is_empty() {
+                ui.colored_label(Color32::DARK_RED, &self.error);
+            }
+            if !matches!(self.page, Page::Name(_) | Page::Close(_)) && ui.button("Cancel").clicked() {
+                action = Some(Action::Cancel);
+            }
+            action
+        });
+        if modal.should_close() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            return Some(Action::Cancel);
+        }
+        if modal.inner.is_some() {
+            return modal.inner;
+        }
+        // 同一帧内取消优先于扫描完成。写入只发生在接收扫描结果之后。
+        match &self.page {
+            Page::Loading(job) => match job.poll() {
+                Some(Ok(list)) => self.page = Page::List(list),
+                Some(Err(e)) => {
+                    self.error = e;
+                    self.page = Page::List(ProjectList {
+                        projects: vec![],
+                        recoverable: vec![],
+                        issues: vec![],
+                    });
+                }
+                None => (),
+            },
+            Page::Scanning(job) => match job.poll() {
+                Some(Ok(project)) => return Some(Action::Create(project)),
+                Some(Err(e)) => {
+                    self.error = e;
+                    self.page = Page::Name(Operation::New);
+                }
+                None => (),
+            },
+            _ => return None,
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(20));
+        None
+    }
+}
+
+impl Editor {
+    pub(super) fn project_bar(&mut self, ui: &mut Ui) {
+        let Some(active) = &self.board else { return };
+        let session = active.session;
+        let mut switch = None;
+        let mut close = None;
+        let mut browse = false;
+        ui.add_enabled_ui(self.drag.is_none() && !self.dialog_open(), |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                browse = ui
+                    .button("Projects")
+                    .on_hover_text("Open, create, duplicate or rename a project in this folder.")
+                    .clicked();
+                ui.separator();
+                let mut tabs: Vec<_> = self.boards().collect();
+                tabs.sort_by_key(|b| b.session);
+                let key = ui.make_persistent_id("front-session");
+                let reveal = ui.data_mut(|d| {
+                    let changed = d.get_temp::<SessionId>(key) != Some(session);
+                    d.insert_temp(key, session);
+                    changed
+                });
+                ScrollArea::horizontal()
+                    .id_salt("project-tabs")
+                    .max_height(30.)
+                    .show(ui, |ui| {
+                        for b in tabs {
+                            let current = b.session == session;
+                            let suffix = if b.has_changes() { " •" } else { "" };
+                            let name = super::cards::short_name(ui, b.name(), 162.);
+                            let tab = ui
+                                .add(Button::selectable(current, format!("{name}{suffix}")))
+                                .on_hover_text(format!(
+                                    "{} · {}\n{}",
+                                    b.name(),
+                                    kind(b.kind()),
+                                    identity(b.id())
+                                ));
+                            if tab.clicked() {
+                                switch = Some(b.id());
+                            }
+                            let x = ui
+                                .small_button("×")
+                                .on_hover_text(format!("Close {}", b.name()));
+                            if x.clicked() {
+                                close = Some((b.id(), b.has_changes()));
+                            }
+                            if current && reveal {
+                                ui.scroll_to_rect(
+                                    tab.rect.union(x.rect),
+                                    Some(egui::Align::Center),
+                                );
+                            }
+                            ui.separator();
+                        }
+                    });
+            });
+        });
+        if browse {
+            let dir = active.dir.clone();
+            match ScanJob::spawn(move |_| ProjectList::discover(&dir).map_err(|e| e.to_string())) {
+                Ok(job) => self.projects = Some(Dialog::new(session, Page::Loading(job))),
+                Err(e) => self.message = e.to_string(),
+            }
+        } else if let Some((id, dirty)) = close {
+            if dirty {
+                self.projects = Some(Dialog::new(session, Page::Close(id)));
+            } else if let Err(e) = self.close_project(id) {
+                self.message = e;
+            }
+        } else if let Some(id) = switch
+            && let Err(e) = self.open_project(id)
+        {
+            self.message = e;
+        }
+    }
+
+    pub(super) fn project_dialog(&mut self, ui: &Ui) {
+        let Some(mut dialog) = self.projects.take() else {
+            return;
+        };
+        if self
+            .board
+            .as_ref()
+            .is_none_or(|b| b.session != dialog.owner)
+        {
+            return;
+        }
+        let Some(action) = dialog.show(ui, self) else {
+            self.projects = Some(dialog);
+            return;
+        };
+        ui.ctx().request_repaint();
+        match self.project_action(&mut dialog, action) {
+            Ok(true) => return,
+            Ok(false) => dialog.error.clear(),
+            Err(error) => dialog.error = error,
+        }
+        self.projects = Some(dialog);
+    }
+
+    // true 表示操作完成，可以关闭弹窗。失败时保留输入和原会话。
+    fn project_action(&mut self, dialog: &mut Dialog, action: Action) -> Result<bool, String> {
+        let board = self.board.as_ref().unwrap();
+        if let Action::Submit(op) = &action {
+            let key = dialog.name.trim().to_lowercase();
+            if self.boards().any(|b| {
+                (*op != Operation::Rename || b.id() != board.id()) && b.name().to_lowercase() == key
+            }) {
+                return Err("Project name already exists".into());
+            }
+        }
+        match action {
+            Action::Cancel => (),
+            Action::Open(id) => self.open_project(id)?,
+            Action::Name(op) => {
+                if op == Operation::Rename {
+                    dialog.name = board.name().to_owned();
+                }
+                dialog.page = Page::Name(op);
+                dialog.focus = true;
+                return Ok(false);
+            }
+            Action::Submit(Operation::New) => {
+                let root = board.dir.clone();
+                let order = self.prefs.initial;
+                dialog.page = Page::Scanning(
+                    ScanJob::spawn(move |progress| {
+                        let mut project = Project::default();
+                        let plan = project
+                            .plan_scan_with_progress(&root, order, project.scan_options(), progress)
+                            .map_err(|e| e.to_string())?;
+                        plan.apply(&mut project);
+                        Ok(project)
+                    })
+                    .map_err(|e| e.to_string())?,
+                );
+                return Ok(false);
+            }
+            Action::Submit(Operation::Rename) => {
+                self.board
+                    .as_mut()
+                    .unwrap()
+                    .rename_project(&dialog.name)
+                    .map_err(|e| e.to_string())?;
+                self.message = "Project renamed".into();
+            }
+            Action::Submit(Operation::Duplicate) => {
+                let copy = NamedProject::create(
+                    &board.dir,
+                    &dialog.name,
+                    board.kind(),
+                    board.project.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+                self.activate(Board::created(copy, board.missing.clone()));
+            }
+            Action::Create(project) => {
+                dialog.page = Page::Name(Operation::New);
+                let new =
+                    NamedProject::create(&board.dir, &dialog.name, ProjectKind::Root, project)
+                        .map_err(|e| e.to_string())?;
+                self.activate(Board::created(new, Default::default()));
+            }
+            Action::SaveClose(id) => {
+                let target = self
+                    .board
+                    .iter_mut()
+                    .chain(&mut self.background)
+                    .find(|b| b.id() == id)
+                    .unwrap();
+                target.save().map_err(|e| format!("Save failed. {e}"))?;
+                self.remove_session(id);
+            }
+            Action::Discard(id) => self.remove_session(id),
+        }
+        Ok(true)
+    }
+}

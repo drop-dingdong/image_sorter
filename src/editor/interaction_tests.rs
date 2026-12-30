@@ -1023,3 +1023,181 @@ fn same_folder_projects_restore_independent_card_positions_until_closed() {
     assert_eq!(w.rect("p00.jpg"), first);
     assert!(w.debug_outlines.is_empty());
 }
+
+impl Window {
+    fn project_form(&mut self, command: &str) {
+        self.press("Projects");
+        self.wait_for_label(command);
+        self.press(command);
+        self.wait_for_label(if command == "Rename project" {
+            "Rename"
+        } else {
+            "Create"
+        });
+    }
+}
+
+#[test]
+fn project_tabs_duplicate_unsaved_order_rename_and_close_without_saving_source() {
+    use crate::project::{NamedProject, ProjectId, RECORD};
+    let mut w = Window::new();
+    w.load();
+    let path = w._dir.path().join(RECORD);
+    let initial = std::fs::read(&path).unwrap();
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Pending, 1), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    let edited = b.project.clone();
+    std::fs::write(w._dir.path().join("late.jpg"), []).unwrap();
+    w.idle();
+    w.project_form("Duplicate project");
+    w.frame(vec![Event::Paste("Trip".into())]);
+    w.press("Create");
+    let id = w.editor.active_project().unwrap();
+    assert_ne!(id, ProjectId::Default, "{:?}", w.labels);
+    assert_eq!(w.board().project, edited);
+    assert!(!w.board().has_changes() && w.board().new_files.is_empty());
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        edited
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+    let first = w.rect("Default •");
+    let second = w.rect("Trip");
+    assert!(first.right() < second.left() && second.right() < 800.);
+    w.press("Default •");
+    assert_eq!(w.editor.active_project(), Some(ProjectId::Default));
+    assert_eq!(w.board().project, edited);
+    assert!(w.board().has_changes() && w.board().can_step(false));
+    assert_eq!(w.rect("Trip"), second);
+    w.press("Trip");
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+        .unwrap();
+    let unsaved = w.board().project.clone();
+    w.project_form("Rename project");
+    w.frame(vec![Event::Paste(" 2".into())]);
+    w.press("Rename");
+    let renamed = NamedProject::open(w._dir.path(), id).unwrap();
+    assert_eq!(renamed.info().name, "Trip 2");
+    assert_eq!(renamed.project, edited);
+    assert_eq!(w.board().project, unsaved);
+    assert!(w.board().has_changes() && w.board().can_step(false));
+    let close = w
+        .labels
+        .iter()
+        .filter(|(s, _)| s == "×")
+        .map(|(_, r)| r.center())
+        .next_back()
+        .unwrap();
+    w.click(close, PointerButton::Primary);
+    w.press("Cancel");
+    assert_eq!(w.board().id(), id);
+    w.click(close, PointerButton::Primary);
+    w.press("Save and close");
+    assert_eq!(w.board().id(), ProjectId::Default);
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        unsaved
+    );
+    assert_eq!(std::fs::read(path).unwrap(), initial);
+}
+
+#[test]
+fn project_picker_new_root_scans_independently_and_reopens_a_closed_tab() {
+    use crate::project::{ProjectId, ProjectList};
+    let mut w = Window::new();
+    w.load();
+    let original = w.board().project.clone();
+    std::fs::write(w._dir.path().join("late.jpg"), []).unwrap();
+    w.project_form("New root project");
+    w.frame(vec![Event::Paste("Fresh".into())]);
+    w.press("Create");
+    w.wait_for_label("Fresh");
+    let id = w.board().id();
+    assert_ne!(id, ProjectId::Default);
+    assert_eq!(w.board().project.pending().len(), 7);
+    assert!(w.board().project.ordered().is_empty());
+    let session = w.board().session;
+    w.editor.close_project(id).unwrap();
+    w.idle();
+    assert_eq!(w.board().project, original);
+    w.press("Projects");
+    w.wait_for_label("Fresh");
+    w.press("Fresh");
+    w.wait_for(|w| w.board().id() == id);
+    assert_ne!(w.board().session, session);
+    w.project_form("Duplicate project");
+    w.frame(vec![Event::Paste("fresh".into())]);
+    w.press("Create");
+    w.wait_for_label("Project name already exists");
+    w.press("Cancel");
+    assert_eq!(w.board().id(), id);
+    assert_eq!(
+        ProjectList::discover(w._dir.path()).unwrap().projects.len(),
+        2
+    );
+}
+
+#[test]
+fn project_picker_restores_by_id_or_cancels_without_writing() {
+    use crate::project::{NamedProject, ProjectKind};
+    let mut w = Window::new();
+    w.load();
+    let mut named = NamedProject::create(
+        w._dir.path(),
+        "Rescue",
+        ProjectKind::Root,
+        w.board().project.clone(),
+    )
+    .unwrap();
+    let id = named.info().id;
+    let main = id.record_path(w._dir.path());
+    let saved = std::fs::read(&main).unwrap();
+    named.project.export_pattern = Some("a1b2".into());
+    named.save().unwrap();
+    std::fs::remove_file(&main).unwrap();
+    let first = w.board().session;
+    for button in ["Cancel", "Restore and open"] {
+        w.press("Projects");
+        w.wait_for_label("Available backups");
+        w.press("Rescue");
+        w.wait_for_label("Restore and open");
+        w.press(button);
+        if button == "Cancel" {
+            assert_eq!(w.board().session, first);
+            assert!(!main.exists());
+        } else {
+            w.wait_for(|w| w.board().id() == id);
+            assert_eq!(std::fs::read(&main).unwrap(), saved);
+            assert_eq!(w.editor.open_projects().count(), 2);
+        }
+    }
+}
+
+#[test]
+fn project_picker_duplicates_album_members_and_retains_source() {
+    use crate::project::{AlbumSource, NamedProject, ProjectId, ProjectKind};
+    let mut w = Window::new();
+    w.load();
+    let kind = ProjectKind::Album(AlbumSource::Root(ProjectId::Default));
+    let album =
+        NamedProject::create(w._dir.path(), "Album A", kind, w.board().project.clone()).unwrap();
+    let id = album.info().id;
+    std::fs::write(w._dir.path().join("not-member.jpg"), []).unwrap();
+    w.editor.open_project(id).unwrap();
+    w.wait_for(|w| w.board().id() == id);
+    w.project_form("Duplicate project");
+    w.frame(vec![Event::Paste("Album B".into())]);
+    w.press("Create");
+    assert_ne!(w.board().id(), id);
+    assert_eq!(w.board().kind(), kind);
+    assert_eq!(w.board().project, album.project);
+    assert_eq!(w.editor.open_projects().count(), 3);
+    w.press("Album A");
+    assert_eq!(w.board().id(), id);
+    assert!(!w.board().has_changes());
+}

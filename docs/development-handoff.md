@@ -1,24 +1,25 @@
-# 开发交接 · 18.3.1
+# 开发交接 · 18.3.2
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.3.2 标签与工程管理**。18.3.1 已实现同目录会话切换和各自保存。桌面界面仍只提供默认工程入口。
+在 **`feature/multi-project`** 继续 **18.3.3 保存全部与后台自动保存**。18.3.2 已开放多工程标签。当前 Auto-save 只处理前台，切回有未保存修改的工程后继续。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.3.1 交付与验证
+## 18.3.2 交付与验证
 
-- [会话接口](architecture.md#同目录会话开发接口)复用已打开的工作区，保留编辑、撤销重做、选择、滚动位置和保存基线。按工程 ID 定位，按每次打开分配的会话 ID 检查后台结果。相册只核对已有成员。工程格式不变。
-- [切换与关闭](../src/editor/sessions.rs)在同目录共享图片缓存。关闭前台时激活最近使用的工程，直接关闭有修改的工程会被拒绝。[退出与打开目录](../src/editor/confirmation.rs)会检查前后台的未保存修改，已成功的保存不会因另一工程冲突而撤销。
-- [会话测试](../src/editor/confirmation/session_tests.rs)覆盖独立保存、关闭重开、编辑状态、相册和打开失败。[交互测试](../src/editor/interaction_tests.rs)发现框选控件切换 ID 会触发 egui 调试红框。保持控件 ID 稳定并按会话核对框选起点后复测通过。[子目录测试](../src/editor/subfolders.rs)验证已完成的旧扫描计划不能写入重开后的同一工程。
-- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。`cargo test --locked` 通过 230 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 212 项。
-- 上轮 18.2.3 的[三平台 CI](https://github.com/drop-dingdong/image_sorter/actions/runs/52641371458)已通过。本轮远端结果请按提交核对 Actions。
+- [Projects 和标签](../src/editor/projects.rs)支持工程列表、新建根工程、复制、改名、切换和关闭。使用说明见[中文手册](user-guide.md#同一目录里的多份排列)和[英文手册](user-guide.en.md#multiple-projects-in-one-folder)。工程格式保持不变。
+- [工作区](../src/editor/board.rs)直接接收新建快照。复制包含未保存编辑，不触发源工程保存或再次扫描。改名通过[命名存储](../src/project/storage/named.rs)只更新已保存记录的名称。Default 保留旧路径及名称。
+- [打开与确认](../src/editor/confirmation.rs)接入按 ID 恢复、切换前确认和损坏时另选工程。[本机偏好](../src/editor/preferences.rs)最多记忆 32 个使用命名工程的目录。确认和扫描完成前保留当前窗口内容。
+- [交互测试](../src/editor/interaction_tests.rs)覆盖复制未保存排列、新建、关闭、改名、相册副本和恢复。新增标签栏后，关闭最后一份工程曾引起状态栏控件 ID 变化，调整绘制顺序后复测通过。[会话测试](../src/editor/confirmation/session_tests.rs)验证恢复前文件变化、目录记忆和错误隔离。
+- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。另在临时示例副本上检查了 800 × 540 的 Xvfb 窗口和工程列表。`cargo test --locked` 通过 239 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 220 项。
+- 上轮 18.3.1 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52680674428)中 Linux 和 Windows 通过，macOS 任务取消。本轮结果请按提交核对 Actions。
 
 ## 下一批验收范围
 
-18.3.2 接入工程列表和标签、创建与派生、改名。已有会话直接切换，新会话在加载成功后激活。副本取自内存中的当前排列，原工程不额外保存。接入[命名恢复](../src/project/storage/named/recovery.rs)时保留取消和错误处理。当前尚无标签栏、上次工程记忆、保存全部按钮或后台自动保存，自动保存仍只处理前台工程。面向用户开放交互时同步中英文手册。
+18.3.3 接入 Save all 和后台 Auto-save，逐份汇报成功与失败。检查某一工程冲突时的暂停与重试、单标签关闭、切换目录和退出确认。保留现有 Ctrl+S 只保存前台的行为，复核开启和关闭自动保存时的倒计时。完成后进行首次多工程人工体验。
 
 ## 发布基线
 
@@ -66,4 +67,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、桌面多工程切换和同工程多重引用尚未实现。
+- 低优先级事项仍需逐项评估。物理删除、相册成员提交和同工程多重引用尚未实现。

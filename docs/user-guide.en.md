@@ -32,6 +32,18 @@ A green outline marks an edited address. A red outline indicates no match or a f
 
 **Open** reads the saved record. **Refresh** discovers changes while preserving current edits and history. Cancel a scan to keep the current project. Supported extensions include JPEG, PNG, WebP, BMP, GIF and TIFF. The viewer shows the first frame of an animated GIF. Back up your record before accepting a format upgrade. Projects containing the additional WebP, BMP, GIF or TIFF extensions require record version 4.
 
+## Multiple projects in one folder
+
+After opening a folder, click **Projects** below the toolbar. You can start with **Default**. To try a second arrangement of the same pictures, choose **Duplicate project**, enter a name and click **Create**. Each tab now has its own arrangement.
+
+- **New root project** scans the current folder using the Import settings and starts with pictures in Pending. Use **Subfolders** to include nested folders later.
+- **Duplicate project** copies the active arrangement, including unsaved edits, groups, exclusions, missing entries, scan settings and the applied export pattern. The source stays open without saving or rescanning. The copy starts with fresh history. An existing album keeps its source and checks only its members.
+- **Rename project** immediately updates the active project's name. Unsaved arrangement edits remain in the tab. Default has a fixed name. Choose a unique name within this folder.
+- Click a project name or a tab to switch. Tabs stay in opening order. A **•** marks unsaved changes. Switching keeps selection, scroll position and history. Dragging between tabs is unavailable. The list shows an ID prefix. Hover to check the full ID.
+- Click **×** to close a tab. Choose **Save and close**, **Discard** or **Cancel** if prompted. Closing a tab keeps its record on disk.
+
+**Open** reads the last active project from disk. Local preferences keep up to 32 folder paths and named project IDs. Returning to Default clears the entry for that folder. If the project disappears, the app tries Default and shows a notice. A damaged record may offer recovery or another project.
+
 ## Import and subfolders
 
 - **Import** controls how newly discovered pictures are ordered. Choose natural filename order, modification time, creation time, size or extension and a direction. Creation time may differ from the date a photo was taken.
@@ -69,11 +81,11 @@ Select pictures and groups within one panel and level. Drag a selected card to m
 
 ## Save, recover and maintain
 
-Ctrl+S writes `.image_sorter.json` in the active folder. Back up this file with the pictures and subfolders. Do not edit the same project in two instances. If the record changed outside the app, saving stops to protect the other version.
+Ctrl+S saves the active tab. Default uses `.image_sorter.json`. Named records use `.image_sorter/projects/<id>.json`. Back up both the default record and the entire hidden `.image_sorter/` folder with your pictures and subfolders. Do not edit the same project in two instances. If the record changed outside the app, saving stops to protect the other version.
 
-- **Auto-save** is off by default. When enabled it saves after about three seconds without an edit. Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.
-- When switching or closing, save, discard pending edits, or cancel. A failed save keeps the project open. A changed export pattern alone does not start auto-save.
-- When replacing a changed record, the previous valid version is kept as `.image_sorter.json.bak`. If the main record is missing or damaged, the app may offer to restore a valid backup. Unsupported newer versions are protected. Keep a separate backup of your images.
+- **Auto-save** is off by default. When enabled it saves the active tab after about three seconds without an edit. Background tabs resume auto-save when activated in this build. Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.
+- When opening a folder or quitting, review all unsaved tabs. A failed save keeps edits open. Successful saves remain in effect. A changed export pattern alone does not start auto-save.
+- Each project keeps the previous valid version alongside its record with a `.bak` suffix. Look under **Projects → Available backups** and click **Restore and open** for a named project. Recovery preserves the backup and keeps a separate copy of the damaged record. Cancel to leave the files unchanged. If the main record is missing or damaged, the app may offer to restore a valid backup. Unsupported newer versions are protected. Keep a separate backup of your images.
 - For a missing picture, restore the original path and refresh, or find the replacement in Pending after refreshing. Click **Missing**, select the old record and use **Relink** to put the replacement in its place. Save the updated path. Removing missing records affects the project only. Batch removal is one undo step.
 
 ## Export numbered copies

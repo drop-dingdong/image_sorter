@@ -13,6 +13,7 @@ mod help;
 mod interaction_tests;
 mod maintenance;
 mod preferences;
+mod projects;
 mod scan_job;
 mod scroll;
 mod search;
@@ -38,6 +39,7 @@ pub struct Editor {
     address: address::Address,
     board: Option<Board>,
     background: Vec<Board>,
+    projects: Option<projects::Dialog>,
     message: String,
     confirm: Option<confirmation::Dialog>,
     export: Option<export::Dialog>,
@@ -87,6 +89,7 @@ impl Editor {
 
     fn dialog_open(&self) -> bool {
         self.confirm.is_some()
+            || self.projects.is_some()
             || self.export.is_some()
             || self.scan.is_some()
             || self.maintenance.is_some()
@@ -151,6 +154,7 @@ impl Editor {
             let mut actions = view::Actions::default();
             self.header(ui, &mut actions);
             self.status_bar(ui);
+            self.project_bar(ui);
             if ui.is_enabled() && (self.search.is_some() || self.dialog_open()) {
                 lock_workspace(ui);
             }
@@ -265,6 +269,7 @@ impl Editor {
         }
         self.maintenance(ui);
         self.confirmation(ui);
+        self.project_dialog(ui);
         if let (Some(before), Some(b)) = (before, &self.board)
             && before != b.project
         {

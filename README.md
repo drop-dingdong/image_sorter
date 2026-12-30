@@ -2,7 +2,7 @@
 
 一个用拖放整理图片的桌面工具。把图片排成想看的顺序，按主题建组，再把组拖进其他组。下次打开目录可以接着整理，新加入的图片会单独标出。
 
-**Save order** 将顺序和分组保存在图片目录的 `.image_sorter.json` 中，保留原图和原文件名。需要在其他软件中按顺序浏览时，再用 **Export** 生成带编号的副本。
+**Save order** 将默认工程的顺序和分组保存在图片目录的 `.image_sorter.json` 中，保留原图和原文件名。需要在其他软件中按顺序浏览时，再用 **Export** 生成带编号的副本。
 
 [中文使用手册](docs/user-guide.md) · [English guide](docs/user-guide.en.md) · [观看完整操作演示（GIF，约 60 秒，32.3 MiB）](process.gif?raw=true)
 
@@ -29,7 +29,9 @@
 3. 拖到卡片边缘改变顺序，拖到卡片中央成组。用 **Ctrl+Z** 撤销。点击 **Save order** 后重新打开，确认顺序已保存。后续有新图时用 **Refresh**，可保留未保存的编辑和撤销历史。
 4. 比较同一张图的两种输出。**Flat** 把组名放进文件名，得到 `export/05_Group_1_01_group_00.png`。**Folders** 把组变成子目录，得到 `export_1/05_Group_1/01_group/00.png`。再次导出请用 **Find free name** 选择可用目录。
 
-备份时请一并保留原图、子目录和排序记录。`.image_sorter.json.bak` 只保存上一份有效记录。详见[工程格式和恢复说明](docs/project-format.md)。
+开发分支从 18.3.2 起可用 **Projects → Duplicate project** 为同一批图片建立另一份排列，通过标签切换。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
+
+备份时请一并保留原图、子目录、默认排序记录及命名工程的隐藏目录 `.image_sorter/`。`.image_sorter.json.bak` 只保存上一份有效记录。详见[工程格式和恢复说明](docs/project-format.md)。
 
 ## 从源码运行
 

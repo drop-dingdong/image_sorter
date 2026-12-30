@@ -4,7 +4,7 @@ use crate::project::ProjectId;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// 同一工程关闭重开后也必须与前一次打开隔离。此标识不写入记录。
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, PartialOrd, Ord)]
 pub(super) struct SessionId(u64);
 
 impl SessionId {
@@ -64,6 +64,12 @@ impl Editor {
         if board.has_changes() {
             return Err(format!("{} has unsaved changes.", board.name()));
         }
+        self.remove_session(id);
+        Ok(())
+    }
+
+    // 已确认放弃，或已经完成保存。
+    pub(super) fn remove_session(&mut self, id: ProjectId) {
         if self.active_project() == Some(id) {
             self.board = self.background.pop();
             if self.board.is_none() {
@@ -74,7 +80,6 @@ impl Editor {
         } else {
             self.background.retain(|b| b.id() != id);
         }
-        Ok(())
     }
 
     pub(super) fn activate(&mut self, board: Board) {
@@ -100,6 +105,9 @@ impl Editor {
         self.viewer = None;
         self.search = None;
         self.restore_directory();
+        if let Some(b) = &self.board {
+            self.prefs.remember_project(&b.dir, b.id());
+        }
         self.message = self.board.as_ref().map_or_else(String::new, |b| {
             if self.background.is_empty() && b.id() == ProjectId::Default {
                 format!("{} new", b.new_files.len())

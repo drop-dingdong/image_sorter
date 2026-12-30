@@ -325,3 +325,48 @@ fn documented_album_keeps_relative_images_when_the_directory_moves() {
     );
     assert!(!moved.join(RECORD).exists());
 }
+
+#[test]
+fn rename_is_metadata_only_preserves_identity_and_obeys_conflicts() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let mut a = create(root, "A");
+    let id = a.info().id;
+    let main = id.record_path(root);
+    let backup = main.with_added_extension("bak");
+    let original = fs::read(&main).unwrap();
+    let mut stale = NamedProject::open(root, id).unwrap();
+    let mut b = create(root, "B");
+    let parent = ProjectKind::Album(AlbumSource::Root(id));
+    let album = NamedProject::create(root, "Album", parent, Project::default()).unwrap();
+    for invalid in ["Default", " ", " B ", "a\nb"] {
+        assert!(a.rename(invalid).is_err());
+    }
+    assert_eq!(fs::read(&main).unwrap(), original);
+    assert!(!backup.exists());
+    a.project.export_pattern = Some("a1b2".into());
+    a.rename("  旅行/精选  ").unwrap();
+    assert_eq!(a.info().id, id);
+    assert_eq!(a.info().name, "旅行/精选");
+    assert_eq!(
+        NamedProject::open(root, id).unwrap().project,
+        Project::default()
+    );
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert!(stale.rename("Stale").is_err());
+    assert_eq!(stale.info().name, "A");
+    assert_eq!(
+        NamedProject::open(root, album.info().id)
+            .unwrap()
+            .info()
+            .kind,
+        parent
+    );
+    a.save().unwrap();
+    assert_eq!(NamedProject::open(root, id).unwrap().project, a.project);
+    assert_eq!(read_json(&backup)["name"], "旅行/精选");
+    fs::remove_file(main).unwrap();
+    assert!(b.rename("旅行/精选").is_err());
+    assert!(!root.join("旅行").exists());
+    assert!(!root.join(RECORD).exists());
+}

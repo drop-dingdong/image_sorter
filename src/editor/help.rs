@@ -217,6 +217,10 @@ fn contents(ui: &mut Ui) {
         "Project",
         &[
             (
+                Button("Projects"),
+                "Open a project, scan a new root, duplicate the active tab or rename a named project.",
+            ),
+            (
                 Menu("Import / View"),
                 "Changes apply immediately. Click outside or press Esc to close the menu and keep your selection.",
             ),
@@ -228,7 +232,7 @@ fn contents(ui: &mut Ui) {
             (Key("Ctrl + Shift + Z"), "Redo an edit."),
             (
                 Key("Ctrl + S"),
-                "Save the order and settings. Original files stay in place.",
+                "Save the active tab’s order and settings. Original files stay in place.",
             ),
             (Key("Ctrl + E"), "Export copies of all Ordered images."),
             (Key("F1"), "Open or close this help window."),

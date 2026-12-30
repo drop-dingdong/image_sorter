@@ -223,6 +223,23 @@ fn directory(root: &Path, create: bool) -> Result<Option<PathBuf>> {
 }
 
 impl ProjectList {
+    fn check_name(&self, name: &str, except: Option<ProjectId>) -> Result<()> {
+        let key = name.to_lowercase();
+        if self
+            .projects
+            .iter()
+            .chain(&self.recoverable)
+            .any(|entry| Some(entry.id) != except && entry.name.to_lowercase() == key)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Project name already exists",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     /// 发现不会创建目录。单个记录出错时继续列出其他工程。
     pub fn discover(root: &Path) -> Result<Self> {
         let mut list = Self {
@@ -382,19 +399,7 @@ impl NamedProject {
         {
             return Err(invalid("An album must belong to a root project"));
         }
-        let key = name.to_lowercase();
-        if list
-            .projects
-            .iter()
-            .chain(&list.recoverable)
-            .any(|entry| entry.name.to_lowercase() == key)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "Project name already exists",
-            )
-            .into());
-        }
+        list.check_name(name, None)?;
         let id = allocate(root, random_id)?;
         let info = ProjectInfo {
             id,
@@ -431,6 +436,11 @@ impl NamedProject {
         })
     }
 
+    /// 仅更新已保存的名称。内存中尚未保存的排列仍由调用者掌握。
+    pub fn rename(&mut self, name: &str) -> Result<()> {
+        self.record.rename(name)
+    }
+
     /// 写回原 ID，拒绝覆盖打开后被外部替换或删除的记录。
     pub fn save(&mut self) -> Result<()> {
         self.record.write(&self.project)
@@ -445,6 +455,20 @@ impl NamedRecord {
     pub(crate) fn write(&mut self, project: &Project) -> Result<()> {
         project.files()?;
         let data = encode(&self.info, project)?;
+        self.commit(data, None)
+    }
+
+    pub(crate) fn rename(&mut self, name: &str) -> Result<()> {
+        let name = name.trim();
+        validate_name(name)?;
+        let (mut info, saved_project) = decode(self.info.id, &self.saved)?;
+        info.name = name.to_owned();
+        self.commit(encode(&info, &saved_project)?, Some(name))?;
+        self.info = info;
+        Ok(())
+    }
+
+    fn commit(&mut self, data: Vec<u8>, rename: Option<&str>) -> Result<()> {
         let dir = directory(&self.root, false)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -454,6 +478,12 @@ impl NamedRecord {
         };
         debug_assert_eq!(target.directory(), dir);
         super::verify(&target.main, Some(&self.saved))?;
+        if let Some(name) = rename {
+            if name == self.info.name {
+                return Ok(());
+            }
+            ProjectList::discover(&self.root)?.check_name(name, Some(self.info.id))?;
+        }
         if self.saved != data {
             target.replace(&data, Some(&self.saved), |bytes| {
                 decode(self.info.id, bytes).map(|_| ())

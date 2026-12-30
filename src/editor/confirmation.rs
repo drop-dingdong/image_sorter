@@ -1,7 +1,8 @@
 //! 切换工程和关闭窗口共用保存流程。替代工程准备好后才释放当前工程。
 use super::{Board, Editor, board::OrderChange, scan_job::ScanJob, sessions::SessionId};
 use crate::project::{
-    Error, ImportSettings, MAX_VERSION, ProjectId, ScanProgress, storage::Recovery,
+    Error, ImportSettings, MAX_VERSION, NamedRecovery, ProjectId, ProjectList, ScanProgress,
+    storage::Recovery,
 };
 use egui::{Color32, Ui};
 use std::{path::PathBuf, sync::Arc};
@@ -19,31 +20,93 @@ enum Prompt {
         scan_changed: bool,
         details: Vec<String>,
     },
-    Recover(Arc<Recovery>),
+    Recover(Arc<Backup>),
     Opening {
         dir: PathBuf,
         job: ScanJob<OpenResult>,
-        recovery: Option<Arc<Recovery>>,
+        recovery: Option<Arc<Backup>>,
     },
     Review(Box<Prepared>),
+    Choose(Alternatives),
 }
 
 struct Prepared {
     board: Board,
-    recovery: Option<Arc<Recovery>>,
+    recovery: Option<Arc<Backup>>,
     warning: Option<String>,
 }
 
 enum OpenResult {
     Ready(Box<Prepared>),
-    Backup(Recovery),
+    Backup(Backup),
+    Choose(Alternatives, String),
+}
+
+// 打开目录时，某一份记录损坏不能挡住其余工程。选择前不替换现有工作区。
+struct Alternatives {
+    dir: PathBuf,
+    list: ProjectList,
+}
+
+impl Alternatives {
+    fn discover(dir: &std::path::Path, skip: ProjectId) -> Option<Self> {
+        let mut list = ProjectList::discover(dir).ok()?;
+        list.projects.retain(|p| p.id != skip);
+        list.recoverable.retain(|p| p.id != skip);
+        (!list.projects.is_empty() || !list.recoverable.is_empty()).then(|| Self {
+            dir: dir.into(),
+            list,
+        })
+    }
+
+    fn show(&self, ui: &mut Ui) -> Option<Choice> {
+        ui.separator();
+        ui.strong("Open another project");
+        let mut choice = None;
+        egui::ScrollArea::vertical()
+            .max_height(155.)
+            .show(ui, |ui| {
+                for (items, recover) in
+                    [(&self.list.projects, false), (&self.list.recoverable, true)]
+                {
+                    for info in items {
+                        if super::projects::Dialog::row(ui, None, info, recover) {
+                            choice = Some(Choice::Pick(info.id));
+                        }
+                    }
+                }
+            });
+        choice
+    }
+}
+
+enum Backup {
+    Default(Recovery, Option<Alternatives>),
+    Named(NamedRecovery),
+}
+
+impl Backup {
+    fn root(&self) -> PathBuf {
+        match self {
+            Self::Default(r, _) => r.dir.clone(),
+            Self::Named(r) => r.root().to_owned(),
+        }
+    }
+
+    fn restore(&self) -> Result<Option<PathBuf>, Error> {
+        match self {
+            Self::Default(r, _) => r.restore(),
+            Self::Named(r) => r.restore(),
+        }
+    }
 }
 
 enum Mode {
     Open,
     Named(ProjectId),
+    Folder(Option<ProjectId>),
     StartFresh,
-    Restore(Arc<Recovery>),
+    Restore(Arc<Backup>),
 }
 
 // 后台只读取记录和扫描图片。确认接收结果之前不能改动备份或当前工程。
@@ -57,24 +120,76 @@ fn prepare(
     let mut recovery = None;
     let result = match mode {
         Mode::Restore(r) => {
-            let board = Board::from_record(
-                dir,
-                r.target.clone(),
-                order,
-                Some(r.data().to_vec()),
-                progress,
-            );
+            let board = match r.as_ref() {
+                Backup::Default(r, _) => Board::from_record(
+                    dir,
+                    r.target.clone(),
+                    order,
+                    Some(r.data().to_vec()),
+                    progress,
+                ),
+                Backup::Named(r) => r
+                    .preview()
+                    .and_then(|p| Board::from_named(p, order, progress)),
+            };
             recovery = Some(r);
             board
         }
-        Mode::Named(id) => Board::read_named(dir, id, order, progress),
+        Mode::Folder(last) => {
+            if let Some(id) = last {
+                match prepare(dir.clone(), order, Mode::Named(id), progress) {
+                    Ok(opened) => return Ok(opened),
+                    Err(message) => {
+                        progress.check().map_err(|e| e.to_string())?;
+                        if id.record_path(&dir).try_exists().unwrap_or(true)
+                            && let Some(other) = Alternatives::discover(&dir, id)
+                        {
+                            return Ok(OpenResult::Choose(other, message));
+                        }
+                        warning = Some(format!(
+                            "Last project unavailable. Opened Default. {message}"
+                        ));
+                    }
+                }
+            }
+            return match prepare(dir.clone(), order, Mode::Open, progress) {
+                Ok(OpenResult::Ready(mut ready)) => {
+                    if warning.is_some() {
+                        ready.warning = warning;
+                    }
+                    Ok(OpenResult::Ready(ready))
+                }
+                Err(message) => {
+                    progress.check().map_err(|e| e.to_string())?;
+                    Alternatives::discover(&dir, ProjectId::Default)
+                        .map(|other| OpenResult::Choose(other, message.clone()))
+                        .ok_or(message)
+                }
+                other => other,
+            };
+        }
+        Mode::Named(id) => {
+            let result = Board::read_named(dir.clone(), id, order, progress);
+            if result.is_err() {
+                progress.check().map_err(|e| e.to_string())?;
+                match NamedRecovery::find(&dir, id) {
+                    Ok(Some(r)) => return Ok(OpenResult::Backup(Backup::Named(r))),
+                    Err(e) => return Err(format!("Open failed: {e}")),
+                    Ok(None) => (),
+                }
+            }
+            result
+        }
         Mode::StartFresh => Board::read(dir, order, progress),
         Mode::Open => {
             let result = Board::read(dir.clone(), order, progress);
             progress.check().map_err(|e| e.to_string())?;
             if !result.as_ref().is_ok_and(|b| b.has_record()) {
                 match Recovery::find(dir) {
-                    Ok(Some(r)) => return Ok(OpenResult::Backup(r)),
+                    Ok(Some(r)) => {
+                        let other = Alternatives::discover(&r.dir, ProjectId::Default);
+                        return Ok(OpenResult::Backup(Backup::Default(r, other)));
+                    }
                     Err(e) if result.is_ok() => {
                         warning = Some(format!("No order record. Could not read the backup. {e}"))
                     }
@@ -111,6 +226,8 @@ enum Choice {
     Restore,
     Accept,
     StartFresh,
+    DefaultProject,
+    Pick(ProjectId),
     Cancel,
 }
 
@@ -256,26 +373,63 @@ impl Dialog {
                     }
                 });
             }
+            Prompt::Choose(other) => {
+                ui.heading("Unable to open the saved project");
+                ui.add(egui::Label::new(other.dir.display().to_string()).truncate());
+                choice = other.show(ui);
+                if ui.button("Cancel").clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            }
             Prompt::Recover(recovery) => {
                 ui.heading("Restore the backup?");
-                ui.label(recovery.dir.display().to_string());
-                ui.label(if recovery.missing() {
-                    "The order record is missing. Restore .image_sorter.json.bak or open the folder without its saved order."
-                } else {
-                    "The order record is damaged. Restoring .image_sorter.json.bak keeps a separate copy of the damaged file."
-                });
+                ui.add(egui::Label::new(recovery.root().display().to_string()).truncate());
+                match recovery.as_ref() {
+                    Backup::Default(r, _) => {
+                        ui.label(if r.missing() {
+                            "The order record is missing. Restore .image_sorter.json.bak or open the folder without its saved order."
+                        } else {
+                            "The order record is damaged. Restoring .image_sorter.json.bak keeps a separate copy of the damaged file."
+                        });
+                    }
+                    Backup::Named(r) => {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&r.info().name).strong())
+                                .truncate(),
+                        )
+                        .on_hover_text(&r.info().name);
+                        ui.label(if r.missing() {
+                            "This project's record is missing. Restore its last backup?"
+                        } else {
+                            "This project's record is damaged. Restoring its backup keeps a separate copy of the damaged file."
+                        });
+                    }
+                }
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
                     if ui.button("Restore and open").clicked() {
                         choice = Some(Choice::Restore);
                     }
-                    if recovery.missing() && ui.button("Open without backup").clicked() {
+                    if matches!(recovery.as_ref(), Backup::Default(r, _) if r.missing())
+                        && ui.button("Open without backup").clicked()
+                    {
                         choice = Some(Choice::StartFresh);
+                    }
+                    if self.parent.is_none()
+                        && matches!(recovery.as_ref(), Backup::Named(_))
+                        && ui.button("Open Default").clicked()
+                    {
+                        choice = Some(Choice::DefaultProject);
                     }
                     if ui.button("Cancel").clicked() {
                         choice = Some(Choice::Cancel);
                     }
                 });
+                if self.parent.is_none()
+                    && let Backup::Default(_, Some(other)) = recovery.as_ref()
+                {
+                    choice = choice.or_else(|| other.show(ui));
+                }
             }
         }
         if let Some(error) = &self.error {
@@ -317,7 +471,8 @@ impl Editor {
     }
 
     fn open(&mut self, dir: PathBuf) {
-        if let Err(message) = self.start_open(dir, Mode::Open, None) {
+        let mode = Mode::Folder(self.prefs.last_project(&dir));
+        if let Err(message) = self.start_open(dir, mode, None) {
             self.message = message;
         }
     }
@@ -356,7 +511,7 @@ impl Editor {
     fn open_failed(
         &mut self,
         parent: Option<SessionId>,
-        recovery: Option<Arc<Recovery>>,
+        recovery: Option<Arc<Backup>>,
         message: String,
     ) {
         if let Some(r) = recovery {
@@ -391,6 +546,13 @@ impl Editor {
         self.confirm = None;
         match result {
             Err(message) => self.open_failed(parent, recovery, message),
+            Ok(OpenResult::Choose(other, error)) => {
+                self.confirm = Some(Dialog {
+                    parent,
+                    prompt: Prompt::Choose(other),
+                    error: Some(error),
+                });
+            }
             Ok(OpenResult::Backup(r)) => {
                 self.confirm = Some(Dialog {
                     parent,
@@ -501,13 +663,33 @@ impl Editor {
                     }
                 }
             }
+            (prompt, Choice::Pick(id)) if parent.is_none() => {
+                let dir = match prompt {
+                    Prompt::Choose(other) => other.dir.clone(),
+                    Prompt::Recover(r) => r.root(),
+                    _ => return false,
+                };
+                let mode = if id == ProjectId::Default {
+                    Mode::Open
+                } else {
+                    Mode::Named(id)
+                };
+                if let Err(e) = self.start_open(dir, mode, None) {
+                    self.message = e;
+                }
+            }
             (Prompt::Recover(r), Choice::Restore) => {
-                if let Err(e) = self.start_open(r.dir.clone(), Mode::Restore(r.clone()), parent) {
+                if let Err(e) = self.start_open(r.root(), Mode::Restore(r.clone()), parent) {
                     self.open_failed(parent, Some(r.clone()), e);
                 }
             }
-            (Prompt::Recover(r), Choice::StartFresh) if r.missing() => {
-                if let Err(e) = self.start_open(r.dir.clone(), Mode::StartFresh, parent) {
+            (Prompt::Recover(r), Choice::DefaultProject) if parent.is_none() => {
+                if let Err(e) = self.start_open(r.root(), Mode::Open, None) {
+                    self.open_failed(parent, Some(r.clone()), e);
+                }
+            }
+            (Prompt::Recover(r), Choice::StartFresh) if matches!(r.as_ref(), Backup::Default(d, _) if d.missing()) => {
+                if let Err(e) = self.start_open(r.root(), Mode::StartFresh, parent) {
                     self.open_failed(parent, Some(r.clone()), e);
                 }
             }

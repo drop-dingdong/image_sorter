@@ -1,9 +1,10 @@
-use crate::project::{ImportSettings, SortBy};
+use crate::project::{ImportSettings, ProjectId, SortBy};
 use egui::{
     PopupCloseBehavior, Ui,
     menu::{MenuButton, MenuConfig},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{
     env, fs,
     io::{self, Write},
@@ -25,6 +26,8 @@ pub struct Preferences {
     pub pending: f32,
     pub collapsed: bool,
     pub initial: ImportSettings,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) recent_projects: Arc<Vec<(PathBuf, String)>>,
 }
 
 impl Default for Preferences {
@@ -39,6 +42,7 @@ impl Default for Preferences {
             pending: 0.72,
             collapsed: false,
             initial: Default::default(),
+            recent_projects: Arc::default(),
         }
     }
 }
@@ -65,6 +69,31 @@ fn legacy_config() -> Option<PathBuf> {
 }
 
 impl Preferences {
+    pub(super) fn last_project(&self, dir: &Path) -> Option<ProjectId> {
+        let path = std::path::absolute(dir).ok()?;
+        let (_, id) = self
+            .recent_projects
+            .iter()
+            .find(|(root, _)| *root == path)?;
+        ProjectId::parse_named(id)
+    }
+
+    // Default 不需要记录。只在本机保留最近 32 个使用命名工程的目录。
+    pub(super) fn remember_project(&mut self, dir: &Path, id: ProjectId) {
+        let Ok(path) = std::path::absolute(dir) else {
+            return;
+        };
+        if path.to_str().is_none() {
+            return;
+        }
+        let recent = Arc::make_mut(&mut self.recent_projects);
+        recent.retain(|(root, _)| *root != path);
+        if let ProjectId::Named(value) = id {
+            recent.insert(0, (path, format!("{value:032x}")));
+        }
+        recent.truncate(32);
+    }
+
     pub fn load() -> Self {
         config()
             .and_then(|path| Self::read(&path, legacy_config().as_deref()))
@@ -224,4 +253,20 @@ fn native_preferences_path_is_absolute_and_user_specific() {
     assert!(path.ends_with(Path::new("Library/Application Support").join(FILE)));
     #[cfg(windows)]
     assert_eq!(path, dirs::data_dir().unwrap().join(FILE));
+}
+
+#[test]
+fn named_project_memory_is_local_bounded_and_skips_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefs = Preferences::default();
+    let id = ProjectId::Named(std::num::NonZeroU128::new(42).unwrap());
+    for i in 0..33 {
+        prefs.remember_project(&dir.path().join(i.to_string()), id);
+    }
+    assert_eq!(prefs.last_project(&dir.path().join("0")), None);
+    assert_eq!(prefs.last_project(&dir.path().join("1")), Some(id));
+    prefs.remember_project(&dir.path().join("1"), ProjectId::Default);
+    assert_eq!(prefs.last_project(&dir.path().join("1")), None);
+    assert_eq!(prefs.recent_projects.len(), 31);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }

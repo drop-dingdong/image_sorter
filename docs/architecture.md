@@ -63,7 +63,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 ## 排序工程模型（开发接口）
 
-[工程窗口](../src/editor/mod.rs)使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录。默认工程持有 `RecordTarget` 与原始字节，命名工程持有 `NamedRecord`。两者各自维护保存基线。桌面界面目前仅提供默认工程入口。
+[工程窗口](../src/editor/mod.rs)使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录。默认工程持有 `RecordTarget` 与原始字节，命名工程持有 `NamedRecord`。两者各自维护保存基线。桌面界面通过 [Projects 和标签](../src/editor/projects.rs) 选择工程。
 
 - `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找支持的图片文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
 - `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 和 4 通过 `recursion` 字段保存这些设置。
@@ -73,10 +73,12 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 ### 同目录会话开发接口
 
-- 在编辑器中打开目录后调用 [`Editor::open_project(id)`](../src/editor/sessions.rs)。已打开的工程立即激活，未打开的工程异步读取。`Ok(())` 表示请求已接受，等待后续界面帧完成扫描和确认。通过 `active_project()` 查询前台 ID，`open_projects()` 按最近使用顺序遍历，包括前台。标签显示顺序尚未定义。
+- 在编辑器中打开目录后调用 [`Editor::open_project(id)`](../src/editor/sessions.rs)。已打开的工程立即激活，未打开的工程异步读取。`Ok(())` 表示请求已接受，等待后续界面帧完成扫描和确认。通过 `active_project()` 查询前台 ID，`open_projects()` 按最近使用顺序遍历，包括前台。界面按会话创建顺序显示标签，切换时位置不变。
 - 每次打开都分配新的 `SessionId`。切换只移动已有 [Board](../src/editor/board.rs)，保留选择、焦点、分组路径、历史、待保存状态和计时。卡片滚动按会话、面板和组路径定位。图片缓存按目录共享，查看、查找、拖放或对话框操作期间暂不切换。
-- [打开与确认](../src/editor/confirmation.rs)核对同目录打开请求的发起会话，成功后才加入新工作区。默认工程沿用原恢复提示。损坏命名工程保留原工作区并报告失败，恢复仍使用下文的库接口。[刷新计划](../src/editor/subfolders.rs)和[缺失管理](../src/editor/maintenance.rs)绑定发起会话。根工程发现新图，相册只检查现有成员。
+- [打开与确认](../src/editor/confirmation.rs)核对同目录打开请求的发起会话，成功后才加入新工作区。默认或命名记录需要恢复时先按备份准备工作区，扫描及提示通过后再复核原文并恢复。打开目录时若一份记录不可用，可改选同目录其他工程。[刷新计划](../src/editor/subfolders.rs)和[缺失管理](../src/editor/maintenance.rs)绑定发起会话。根工程发现新图，相册只检查现有成员。
 - `close_project(id)` 拒绝关闭含未保存修改的工程。关闭前台会回到最近使用的后台工程。退出或重新打开目录时列出所有未保存工程，选择保存时逐份复核。部分失败时保留窗口和编辑，重试只处理仍有修改的工程。
+- [工程管理](../src/editor/projects.rs)在后台发现列表和扫描新根工程。复制直接使用当前快照，创建成功后用 `Board::created` 建立干净会话，避免重新扫描。改名在存储写锁内复核重名与保存基线。标签关闭弹窗只处理目标 ID。[本机偏好](../src/editor/preferences.rs)按目录记忆最近成功激活的命名工程。
+- 运行 `cargo test --locked --lib -- project_tabs project_picker` 检查标签、派生、新建、改名、关闭和恢复的 egui 交互。
 - 运行 `cargo test --locked --lib session_tests` 验证[会话切换与保存](../src/editor/confirmation/session_tests.rs)，`cargo test --locked --lib same_folder_projects` 验证 egui 滚动状态，`cargo test --locked --lib completed_preview` 验证迟到的扫描计划被丢弃。
 
 ### 命名工程开发接口
