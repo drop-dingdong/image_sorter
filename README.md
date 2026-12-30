@@ -29,7 +29,7 @@
 3. 拖到卡片边缘改变顺序，拖到卡片中央成组。用 **Ctrl+Z** 撤销。点击 **Save order** 后重新打开，确认顺序已保存。后续有新图时用 **Refresh**，可保留未保存的编辑和撤销历史。
 4. 比较同一张图的两种输出。**Flat** 把组名放进文件名，得到 `export/05_Group_1_01_group_00.png`。**Folders** 把组变成子目录，得到 `export_1/05_Group_1/01_group/00.png`。再次导出请用 **Find free name** 选择可用目录。
 
-开发分支从 18.3.2 起可用 **Projects → Duplicate project** 为同一批图片建立另一份排列，通过标签切换。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
+开发分支从 18.3.2 起可用 **Projects → Duplicate project** 为同一批图片建立另一份排列，通过标签切换。18.3.3 增加 **Save all**，开启 **Auto-save** 后后台标签也会独立保存。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
 
 备份时请一并保留原图、子目录、默认排序记录及命名工程的隐藏目录 `.image_sorter/`。`.image_sorter.json.bak` 只保存上一份有效记录。详见[工程格式和恢复说明](docs/project-format.md)。
 

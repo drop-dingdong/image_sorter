@@ -1,5 +1,5 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
-use super::{Board, Editor, scan_job::ScanJob, sessions::SessionId};
+use super::{Board, Editor, saving::SaveReport, scan_job::ScanJob, sessions::SessionId};
 use crate::project::{NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList};
 use egui::{Button, Color32, Key, ScrollArea, Ui};
 
@@ -26,6 +26,7 @@ enum Page {
     Name(Operation),
     Scanning(ScanJob<Project>),
     Close(ProjectId),
+    Saves(SaveReport),
 }
 
 pub(super) struct Dialog {
@@ -193,6 +194,10 @@ impl Dialog {
                     ui.heading("Scanning for new root project…");
                     job.status(ui);
                 }
+                Page::Saves(report) => {
+                    report.show(ui);
+                    if ui.button("Done").clicked() { action = Some(Action::Cancel); }
+                }
                 Page::Close(id) => {
                     let board = editor.boards().find(|b| b.id() == *id).unwrap();
                     ui.heading("Save before closing this tab?");
@@ -208,7 +213,7 @@ impl Dialog {
             if !self.error.is_empty() {
                 ui.colored_label(Color32::DARK_RED, &self.error);
             }
-            if !matches!(self.page, Page::Name(_) | Page::Close(_)) && ui.button("Cancel").clicked() {
+            if !matches!(self.page, Page::Name(_) | Page::Close(_) | Page::Saves(_)) && ui.button("Cancel").clicked() {
                 action = Some(Action::Cancel);
             }
             action
@@ -256,6 +261,8 @@ impl Editor {
         let mut switch = None;
         let mut close = None;
         let mut browse = false;
+        let mut save_all = false;
+        let mut show_errors = false;
         ui.add_enabled_ui(self.drag.is_none() && !self.dialog_open(), |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
@@ -263,6 +270,26 @@ impl Editor {
                     .button("Projects")
                     .on_hover_text("Open, create, duplicate or rename a project in this folder.")
                     .clicked();
+                if !self.background.is_empty() {
+                    save_all = ui
+                        .add_enabled(
+                            self.boards().any(Board::has_changes),
+                            Button::new("Save all"),
+                        )
+                        .on_hover_text("Save the order and settings of every changed tab.")
+                        .on_disabled_hover_text("No unsaved changes.")
+                        .clicked();
+                }
+                let failures = self.boards().filter(|b| b.save_error.is_some()).count();
+                if failures > 0 {
+                    show_errors = ui
+                        .button(
+                            egui::RichText::new(format!("Save failed ({failures})"))
+                                .color(Color32::DARK_RED),
+                        )
+                        .on_hover_text("See which projects have auto-save paused and why.")
+                        .clicked();
+                }
                 ui.separator();
                 let mut tabs: Vec<_> = self.boards().collect();
                 tabs.sort_by_key(|b| b.session);
@@ -278,7 +305,13 @@ impl Editor {
                     .show(ui, |ui| {
                         for b in tabs {
                             let current = b.session == session;
-                            let suffix = if b.has_changes() { " •" } else { "" };
+                            let suffix = if b.save_error.is_some() {
+                                " !"
+                            } else if b.has_changes() {
+                                " •"
+                            } else {
+                                ""
+                            };
                             let name = super::cards::short_name(ui, b.name(), 162.);
                             let tab = ui
                                 .add(Button::selectable(current, format!("{name}{suffix}")))
@@ -308,7 +341,16 @@ impl Editor {
                     });
             });
         });
-        if browse {
+        if save_all || show_errors {
+            let report = if save_all {
+                let report = self.save_all();
+                self.message = report.summary();
+                report
+            } else {
+                self.save_errors()
+            };
+            self.projects = Some(Dialog::new(session, Page::Saves(report)));
+        } else if browse {
             let dir = active.dir.clone();
             match ScanJob::spawn(move |_| ProjectList::discover(&dir).map_err(|e| e.to_string())) {
                 Ok(job) => self.projects = Some(Dialog::new(session, Page::Loading(job))),
@@ -415,14 +457,11 @@ impl Editor {
                 self.activate(Board::created(new, Default::default()));
             }
             Action::SaveClose(id) => {
-                let target = self
-                    .board
-                    .iter_mut()
-                    .chain(&mut self.background)
-                    .find(|b| b.id() == id)
-                    .unwrap();
+                let target = self.boards_mut().find(|b| b.id() == id).unwrap();
                 target.save().map_err(|e| format!("Save failed. {e}"))?;
+                let name = target.name().to_owned();
                 self.remove_session(id);
+                self.message = format!("Saved and closed {name}");
             }
             Action::Discard(id) => self.remove_session(id),
         }

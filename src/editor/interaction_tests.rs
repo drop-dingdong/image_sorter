@@ -1201,3 +1201,132 @@ fn project_picker_duplicates_album_members_and_retains_source() {
     assert_eq!(w.board().id(), id);
     assert!(!w.board().has_changes());
 }
+
+impl Window {
+    fn two_changed_tabs(&mut self) {
+        self.load();
+        self.editor
+            .board
+            .as_mut()
+            .unwrap()
+            .place(Source(Lane::Pending, 1), Target::Gap(Lane::Excluded, 0))
+            .unwrap();
+        self.project_form("Duplicate project");
+        self.frame(vec![Event::Paste("Trip".into())]);
+        self.press("Create");
+        self.editor
+            .board
+            .as_mut()
+            .unwrap()
+            .place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+            .unwrap();
+        self.idle();
+        self.debug_outlines.clear();
+    }
+}
+
+#[test]
+fn save_all_reports_partial_success_and_keeps_background_edits_for_retry() {
+    use crate::project::{NamedProject, Project, RECORD};
+    let mut w = Window::new();
+    w.two_changed_tabs();
+    let path = w._dir.path().join(RECORD);
+    let initial = std::fs::read(&path).unwrap();
+    let id = w.board().id();
+    let first = w.editor.background[0].project.clone();
+    let second = w.board().project.clone();
+    std::fs::write(&path, b"external").unwrap();
+    w.press("Save all");
+    w.rect("Save results");
+    w.rect("Failed · auto-save paused");
+    w.rect("Trip");
+    assert!(w.labels.iter().any(|(s, _)| s.starts_with("Default · ")));
+    assert_eq!(std::fs::read(&path).unwrap(), b"external");
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        second
+    );
+    w.press("Done");
+    w.rect("Default !");
+    w.press("Save failed (1)");
+    w.rect("Failed · auto-save paused");
+    w.press("Done");
+    assert_eq!(w.board().id(), id);
+    assert!(!w.board().has_changes());
+    assert!(w.editor.background[0].has_changes());
+    std::fs::write(&path, initial).unwrap();
+    w.press("Save all");
+    w.rect("Save results");
+    w.press("Done");
+    assert_eq!(Project::load(w._dir.path()).unwrap(), first);
+    assert!(
+        w.editor
+            .boards()
+            .all(|b| !b.has_changes() && b.save_error.is_none())
+    );
+    assert!(!w.labels.iter().any(|(s, _)| s.contains("Save failed")));
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn save_shortcut_only_writes_front_and_autosave_toggle_schedules_background() {
+    use crate::project::RECORD;
+    let mut w = Window::new();
+    w.two_changed_tabs();
+    let path = w._dir.path().join(RECORD);
+    let initial = std::fs::read(&path).unwrap();
+    w.frame(vec![Event::Key {
+        key: Key::S,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    w.idle();
+    assert!(!w.board().has_changes());
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+    w.editor.background[0].deadline = Some(Instant::now());
+    w.press("Auto-save");
+    assert!(w.editor.background[0].deadline.unwrap() > Instant::now());
+    w.press("Auto-save");
+    assert!(w.editor.background[0].deadline.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+    w.press("Auto-save");
+    w.editor.background[0].deadline = Some(Instant::now());
+    w.idle();
+    assert_ne!(std::fs::read(&path).unwrap(), initial);
+    assert_eq!(w.board().name(), "Trip");
+    assert!(w.editor.boards().all(|b| !b.has_changes()));
+    assert!(w.debug_outlines.is_empty());
+}
+
+#[test]
+fn closing_background_tab_guards_against_autosave_and_preserves_front_edits() {
+    use crate::project::RECORD;
+    let mut w = Window::new();
+    w.two_changed_tabs();
+    let path = w._dir.path().join(RECORD);
+    let initial = std::fs::read(&path).unwrap();
+    let active = w.board().session;
+    let edit = w.board().project.clone();
+    w.press("×");
+    w.press("Cancel");
+    assert_eq!(w.editor.open_projects().count(), 2);
+    w.press("×");
+    w.editor.prefs.autosave = true;
+    w.editor.background[0].deadline = Some(Instant::now());
+    w.idle();
+    assert_eq!(std::fs::read(&path).unwrap(), initial);
+    std::fs::write(&path, b"external").unwrap();
+    w.press("Save and close");
+    w.rect("Save before closing this tab?");
+    assert_eq!(w.editor.open_projects().count(), 2);
+    assert!(w.editor.background[0].save_error.is_some());
+    w.press("Discard");
+    assert_eq!(w.editor.open_projects().count(), 1);
+    assert_eq!(w.board().session, active);
+    assert!(w.board().has_changes());
+    assert_eq!(w.board().project, edit);
+    assert_eq!(std::fs::read(path).unwrap(), b"external");
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}

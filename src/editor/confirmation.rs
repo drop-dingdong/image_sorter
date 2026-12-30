@@ -318,6 +318,10 @@ impl Dialog {
                 egui::ScrollArea::vertical()
                     .max_height(240.)
                     .show(ui, |ui| {
+                        if let Some(error) = &self.error {
+                            ui.colored_label(Color32::DARK_RED, error);
+                            ui.separator();
+                        }
                         for line in details {
                             ui.label(line);
                         }
@@ -432,7 +436,9 @@ impl Dialog {
                 }
             }
         }
-        if let Some(error) = &self.error {
+        if !matches!(self.prompt, Prompt::Save { .. })
+            && let Some(error) = &self.error
+        {
             ui.colored_label(Color32::DARK_RED, error);
         }
         choice
@@ -633,23 +639,12 @@ impl Editor {
             }
             (Prompt::Save { next, .. }, action @ (Choice::Save | Choice::Discard)) => {
                 if matches!(action, Choice::Save) {
-                    let mut failures = Vec::new();
-                    for b in self
-                        .board
-                        .iter_mut()
-                        .chain(self.background.iter_mut().rev())
-                    {
-                        if b.has_changes()
-                            && let Err(e) = b.save()
-                        {
-                            failures.push(format!("{} · {e}", b.name()));
-                        }
-                    }
-                    if !failures.is_empty() {
+                    let report = self.save_all();
+                    if !report.failed.is_empty() {
                         // 已成功的工程不再显示为待保存，重试只处理仍有修改的工程。
                         self.request(next.clone());
                         if let Some(retry) = &mut self.confirm {
-                            retry.error = Some(format!("Save failed. {}", failures.join("\n")));
+                            retry.error = Some(report.summary());
                         }
                         return false;
                     }

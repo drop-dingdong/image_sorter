@@ -234,6 +234,14 @@ fn contents(ui: &mut Ui) {
                 Key("Ctrl + S"),
                 "Save the active tab’s order and settings. Original files stay in place.",
             ),
+            (
+                Button("Save all"),
+                "Save every changed tab. Check Save failed for details and retry after resolving the error.",
+            ),
+            (
+                Button("Auto-save"),
+                "Save each tab after 3 seconds without order edits. Settings alone do not start the timer.",
+            ),
             (Key("Ctrl + E"), "Export copies of all Ordered images."),
             (Key("F1"), "Open or close this help window."),
         ],

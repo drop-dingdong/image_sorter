@@ -14,6 +14,7 @@ mod interaction_tests;
 mod maintenance;
 mod preferences;
 mod projects;
+mod saving;
 mod scan_job;
 mod scroll;
 mod search;
@@ -270,6 +271,7 @@ impl Editor {
         self.maintenance(ui);
         self.confirmation(ui);
         self.project_dialog(ui);
+        self.autosave(ui.ctx(), Instant::now());
         if let (Some(before), Some(b)) = (before, &self.board)
             && before != b.project
         {
@@ -288,27 +290,6 @@ impl eframe::App for Editor {
             self.prefs_dirty = false;
             if let Err(e) = self.prefs.save() {
                 self.message = format!("Preferences: {e}");
-            }
-        }
-        if !self.dialog_open()
-            && let Some(b) = &mut self.board
-            && b.order_dirty
-            && self.prefs.autosave
-        {
-            if !old.autosave {
-                b.changed();
-            }
-            if let Some(deadline) = b.deadline {
-                let delay = deadline.saturating_duration_since(Instant::now());
-                if delay.is_zero() {
-                    ui.ctx().request_repaint();
-                    self.message = match b.save() {
-                        Ok(()) => "Auto-saved".into(),
-                        Err(e) => format!("Auto-save failed: {e}"),
-                    };
-                } else {
-                    ui.ctx().request_repaint_after(delay);
-                }
             }
         }
     }

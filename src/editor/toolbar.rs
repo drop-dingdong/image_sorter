@@ -127,7 +127,7 @@ impl Editor {
         let can_save = self.board.as_ref().is_some_and(|b| b.can_save());
         let save = header_button(ui, can_save, "Save order")
             .on_hover_text(super::help::shortcut(
-                "Ctrl+S · Save the order and project settings together.",
+                "Ctrl+S · Save the active tab’s order and settings.",
             ))
             .on_disabled_hover_text(if loaded {
                 "No unsaved changes."
@@ -143,8 +143,12 @@ impl Editor {
                 Err(e) => format!("Save failed: {e}"),
             };
         }
-        ui.checkbox(&mut self.prefs.autosave, "Auto-save")
-            .on_hover_text("Save after 3 seconds without order edits. Settings alone do not trigger auto-save.");
+        if ui.checkbox(&mut self.prefs.autosave, "Auto-save")
+            .on_hover_text("Save each tab after 3 seconds without order edits. Settings alone do not trigger auto-save.")
+            .changed()
+        {
+            self.reset_autosave(std::time::Instant::now());
+        }
         ui.separator();
         let (label, help) = if self.board.as_ref().is_some_and(|b| b.pattern_changed()) {
             (

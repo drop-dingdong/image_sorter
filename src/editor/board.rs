@@ -153,6 +153,8 @@ pub struct Board {
     imported: usize,
     check_baseline: bool,
     pub deadline: Option<Instant>,
+    // 保存失败后保留原因。继续编辑、切换标签或重新开启自动保存均不能解除暂停。
+    pub(super) save_error: Option<String>,
     pub saved_scan: ScanOptions,
     pub notices: Vec<String>,
 }
@@ -309,6 +311,7 @@ impl Board {
             undo: VecDeque::new(),
             redo: vec![],
             deadline: None,
+            save_error: None,
         }
     }
 
@@ -436,12 +439,14 @@ impl Board {
 
     pub fn save(&mut self) -> Result<(), Error> {
         self.deadline = None;
-        match &mut self.record {
-            Record::Default { target, saved } => {
-                *saved = Some(target.write(&self.project, Some(saved.as_deref()))?);
-            }
-            Record::Named(record) => record.write(&self.project)?,
-        }
+        let result = match &mut self.record {
+            Record::Default { target, saved } => target
+                .write(&self.project, Some(saved.as_deref()))
+                .map(|bytes| *saved = Some(bytes)),
+            Record::Named(record) => record.write(&self.project),
+        };
+        self.save_error = result.as_ref().err().map(ToString::to_string);
+        result?;
         self.baseline = self.project.clone();
         self.saved_scan = self.project.scan_options();
         self.saved_order = self.project.clone();
@@ -492,9 +497,12 @@ impl Board {
 
     pub fn changed(&mut self) {
         self.order_dirty = !self.project.same_order(&self.saved_order);
-        self.deadline = self
-            .order_dirty
-            .then(|| Instant::now() + Duration::from_secs(3));
+        self.schedule_save(Instant::now());
+    }
+
+    pub(super) fn schedule_save(&mut self, now: Instant) {
+        self.deadline =
+            (self.order_dirty && self.save_error.is_none()).then(|| now + Duration::from_secs(3));
     }
 
     pub(super) fn has_record(&self) -> bool {

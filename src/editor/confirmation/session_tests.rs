@@ -328,3 +328,173 @@ fn broken_default_does_not_block_an_independent_named_project() {
     assert_eq!(editor.active_project(), Some(ProjectId::Default));
     assert_eq!(fs::read(id.record_path(root)).unwrap(), b"broken named");
 }
+
+#[test]
+fn autosave_uses_independent_deadlines_and_restarts_only_order_edits() {
+    use std::time::{Duration, Instant};
+    let (dir, mut editor) = fixture();
+    let ctx = egui::Context::default();
+    let a = ProjectId::Default;
+    let b = create(&editor, "B");
+    let c = create(&editor, "Settings");
+    switch(&mut editor, b);
+    editor
+        .board
+        .as_mut()
+        .unwrap()
+        .place(Source(Pending, 0), Gap(Ordered, 0))
+        .unwrap();
+    switch(&mut editor, c);
+    editor.board.as_mut().unwrap().remember_pattern("a1b3");
+    let start = Instant::now();
+    let sec = Duration::from_secs;
+    editor.autosave(&ctx, start + sec(60));
+    assert!(!dir.path().join(RECORD).exists());
+    editor.prefs.autosave = true;
+    editor.reset_autosave(start);
+    assert!(editor.board.as_ref().unwrap().deadline.is_none());
+    switch(&mut editor, b);
+    editor.board.as_mut().unwrap().schedule_save(start + sec(1));
+    switch(&mut editor, c);
+    editor.autosave(&ctx, start + sec(2));
+    assert!(editor.boards().all(Board::has_changes));
+    editor.autosave(&ctx, start + sec(3));
+    assert!(dir.path().join(RECORD).exists());
+    assert!(
+        !editor
+            .boards()
+            .find(|board| board.id() == a)
+            .unwrap()
+            .has_changes()
+    );
+    assert!(
+        editor
+            .boards()
+            .find(|board| board.id() == b)
+            .unwrap()
+            .order_dirty
+    );
+    editor.prefs.autosave = false;
+    editor.reset_autosave(start + sec(3));
+    assert!(editor.boards().all(|board| board.deadline.is_none()));
+    editor.autosave(&ctx, start + sec(10));
+    editor.prefs.autosave = true;
+    editor.reset_autosave(start + sec(10));
+    editor.autosave(&ctx, start + sec(12));
+    assert!(
+        NamedProject::open(dir.path(), b)
+            .unwrap()
+            .project
+            .ordered()
+            .is_empty()
+    );
+    editor.autosave(&ctx, start + sec(13));
+    assert_eq!(
+        NamedProject::open(dir.path(), b)
+            .unwrap()
+            .project
+            .ordered()
+            .len(),
+        1
+    );
+    assert_eq!(editor.active_project(), Some(c));
+    let report = editor.save_all();
+    assert_eq!(report.saved, ["Settings"]);
+    assert!(report.failed.is_empty());
+    assert_eq!(
+        NamedProject::open(dir.path(), c)
+            .unwrap()
+            .project
+            .export_pattern
+            .as_deref(),
+        Some("a1b3")
+    );
+}
+
+#[test]
+fn background_autosave_conflict_stays_paused_until_explicit_retry() {
+    use std::time::{Duration, Instant};
+    let (dir, mut editor) = fixture();
+    let root = dir.path();
+    let ctx = egui::Context::default();
+    let b = create(&editor, "B");
+    let record = b.record_path(root);
+    let original = fs::read(&record).unwrap();
+    switch(&mut editor, b);
+    editor
+        .board
+        .as_mut()
+        .unwrap()
+        .place(Source(Pending, 0), Gap(Ordered, 0))
+        .unwrap();
+    switch(&mut editor, ProjectId::Default);
+    fs::write(&record, b"external").unwrap();
+    editor.prefs.autosave = true;
+    let due = Instant::now() + Duration::from_secs(10);
+    editor.autosave(&ctx, due);
+    assert_eq!(fs::read(&record).unwrap(), b"external");
+    assert!(editor.message.contains("B"));
+    assert!(editor.background[0].save_error.is_some());
+    assert!(editor.background[0].can_step(false));
+    assert!(!editor.board.as_ref().unwrap().has_changes());
+    assert!(root.join(RECORD).exists());
+    switch(&mut editor, b);
+    let board = editor.board.as_mut().unwrap();
+    board.step(false);
+    board.step(true);
+    let edited = board.project.clone();
+    assert!(board.order_dirty && board.deadline.is_none());
+    fs::write(&record, &original).unwrap();
+    editor.prefs.autosave = false;
+    editor.reset_autosave(due);
+    editor.prefs.autosave = true;
+    editor.reset_autosave(due);
+    editor.autosave(&ctx, due + Duration::from_secs(10));
+    assert_eq!(fs::read(&record).unwrap(), original);
+    assert_eq!(editor.save_all().saved, ["B"]);
+    assert_eq!(NamedProject::open(root, b).unwrap().project, edited);
+    let board = editor.board.as_mut().unwrap();
+    assert!(board.save_error.is_none());
+    board.step(false);
+    assert!(board.deadline.is_some());
+    editor.autosave(&ctx, due);
+    assert!(!editor.board.as_ref().unwrap().has_changes());
+}
+
+#[test]
+fn autosave_waits_for_folder_confirmation_and_retry_skips_saved_tabs() {
+    let (dir, mut editor) = fixture();
+    let next = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let b = create(&editor, "B");
+    switch(&mut editor, b);
+    editor
+        .board
+        .as_mut()
+        .unwrap()
+        .place(Source(Pending, 0), Gap(Excluded, 0))
+        .unwrap();
+    let path = b.record_path(root);
+    let original = fs::read(&path).unwrap();
+    let edited = editor.board.as_ref().unwrap().project.clone();
+    editor.prefs.autosave = true;
+    let due = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    editor.request(Next::Open(next.path().into()));
+    editor.autosave(&egui::Context::default(), due);
+    assert!(!root.join(RECORD).exists());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::write(&path, b"external").unwrap();
+    assert!(!editor.resolve(Choice::Save));
+    let message = editor.confirm.as_ref().unwrap().error.as_deref().unwrap();
+    assert!(message.contains("Save failed: B") && message.contains("Saved: Default"));
+    assert!(root.join(RECORD).exists());
+    assert_eq!(editor.active_project(), Some(b));
+    assert_eq!(editor.board.as_ref().unwrap().project, edited);
+    fs::write(root.join(RECORD), b"changed after save").unwrap();
+    fs::write(&path, original).unwrap();
+    editor.resolve(Choice::Save);
+    wait_for_open(&mut editor);
+    assert_eq!(editor.board.as_ref().unwrap().dir, next.path());
+    assert_eq!(NamedProject::open(root, b).unwrap().project, edited);
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"changed after save");
+}

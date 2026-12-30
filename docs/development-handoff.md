@@ -1,25 +1,26 @@
-# 开发交接 · 18.3.2
+# 开发交接 · 18.3.3
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.3.3 保存全部与后台自动保存**。18.3.2 已开放多工程标签。当前 Auto-save 只处理前台，切回有未保存修改的工程后继续。
+在 **`feature/multi-project`** 继续 **18.4.1 相册成员与独立刷新**。18.3 已支持多标签、保存全部和后台自动保存。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.3.2 交付与验证
+## 18.3.3 交付与验证
 
-- [Projects 和标签](../src/editor/projects.rs)支持工程列表、新建根工程、复制、改名、切换和关闭。使用说明见[中文手册](user-guide.md#同一目录里的多份排列)和[英文手册](user-guide.en.md#multiple-projects-in-one-folder)。工程格式保持不变。
-- [工作区](../src/editor/board.rs)直接接收新建快照。复制包含未保存编辑，不触发源工程保存或再次扫描。改名通过[命名存储](../src/project/storage/named.rs)只更新已保存记录的名称。Default 保留旧路径及名称。
-- [打开与确认](../src/editor/confirmation.rs)接入按 ID 恢复、切换前确认和损坏时另选工程。[本机偏好](../src/editor/preferences.rs)最多记忆 32 个使用命名工程的目录。确认和扫描完成前保留当前窗口内容。
-- [交互测试](../src/editor/interaction_tests.rs)覆盖复制未保存排列、新建、关闭、改名、相册副本和恢复。新增标签栏后，关闭最后一份工程曾引起状态栏控件 ID 变化，调整绘制顺序后复测通过。[会话测试](../src/editor/confirmation/session_tests.rs)验证恢复前文件变化、目录记忆和错误隔离。
-- Linux 本地通过格式检查、严格 Clippy、调试构建、Xvfb 窗口保存和 Rust 文档生成。另在临时示例副本上检查了 800 × 540 的 Xvfb 窗口和工程列表。`cargo test --locked` 通过 239 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 220 项。
-- 上轮 18.3.1 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52680674428)中 Linux 和 Windows 通过，macOS 任务取消。本轮结果请按提交核对 Actions。
+- [标签和工程管理](../src/editor/projects.rs)在同时打开多个标签时提供 **Save all**。它和[退出及打开目录的确认](../src/editor/confirmation.rs)共用[逐份保存流程](../src/editor/saving.rs)，包括只改设置的工程。Ctrl+S 仍只保存当前工程。工程记录格式不变。
+- [工作区](../src/editor/board.rs)独立维护排序计时和失败原因。开启 Auto-save 后所有标签按自己的倒计时保存。保存失败的工程显示 **!**，可从 **Save failed** 查看详情。切换、编辑或重开自动保存开关不会绕过暂停，手动重试成功后恢复。
+- [会话测试](../src/editor/confirmation/session_tests.rs)和[交互测试](../src/editor/interaction_tests.rs)覆盖倒计时、冲突隔离、部分成功与重试、快捷键及后台标签关闭。Linux 本地 `cargo test --locked` 通过 245 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 226 项。格式检查、严格 Clippy、调试构建、X11 窗口保存和 Rust 文档生成均通过。
+- 在临时示例副本的 800 × 540 Xvfb 窗口中验证了前台保持不变时后台工程按时保存。另一次外部改写 Default 后执行 Save all，确认命名工程保存成功，Default 保留外部字节和内存编辑。恢复原文件后重试成功。
+- 上轮 18.3.2 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52688380134)三平台通过。用户反馈标签体验可用，外观调整记入[中等优先级事项](low-priority.md#中等优先级)。本轮远端结果请按提交核对 Actions。
 
-## 下一批验收范围
+## 多工程体验与下一步
 
-18.3.3 接入 Save all 和后台 Auto-save，逐份汇报成功与失败。检查某一工程冲突时的暂停与重试、单标签关闭、切换目录和退出确认。保留现有 Ctrl+S 只保存前台的行为，复核开启和关闭自动保存时的倒计时。完成后进行首次多工程人工体验。
+使用示例副本，新建或复制工程，分别修改两个标签。检查 Ctrl+S、Save all、后台倒计时、单标签关闭、切换目录和退出。保留对 18.3.3 的实机反馈，特别留意未保存标记和失败提示。
+
+下一步按[多工程设计](multi-project-design.md)推进 18.4。已有相册能打开和复制，刷新时只检查成员。先区分移出相册与排除，验证独立刷新，再推进归属、公共入口、重置排列和基础提交。
 
 ## 发布基线
 
