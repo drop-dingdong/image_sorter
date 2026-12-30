@@ -60,8 +60,8 @@ jobs:
             if [[ "$GITHUB_REF" == refs/heads/main ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null ||
                ! git diff --quiet "$BEFORE" HEAD -- Cargo.toml Cargo.lock build.rs .cargo 'rust-toolchain*' \
                  .github/workflows scripts tests/x11_smoke.py src/main.rs src/project/{source,export,storage}.rs \
-                 src/project/storage src/editor/{fonts,system_thumbnails,cache,preferences,address}.rs ||
-               ! git diff --quiet -G 'target_os|target_family|cfg.*(windows|unix)|windows_sys|rustix::' "$BEFORE" HEAD -- src; then
+                 src/project/storage src/editor/{fonts,system_thumbnails,preferences,address}.rs ||
+               ! git diff --quiet -G 'target_os|target_family|cfg.*(windows|unix)|windows_sys|rustix::|system_thumbnails' "$BEFORE" HEAD -- src; then
               build=true
             fi
           fi
