@@ -59,7 +59,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --release --lib -- --include-ignored --test-threads=1
 ```
 
-最后一条包括常规测试跳过的大数据用例。新分支推送会触发三平台 CI 和测试包构建。大数据测试由主分支推送或手动运行 CI 触发。测试包在 Actions 中保留 30 天。
+最后一条包括常规测试跳过的大数据用例。开发分支日常推送执行三平台测试，涉及构建依赖、平台适配和打包流程的改动自动打包。Windows 实机验收手动选 `windows`，阶段验收选 `all`。大数据测试由主分支推送或手动选择 `all` 触发。测试包在 Actions 中保留 30 天。
 
 快速回归可把 `test_dir` 连同隐藏文件复制到临时位置。打开副本应看到 Ordered 顶层 11 项、内部共 13 张有效图片，Pending 有 2 个 Invalid 空文件，Missing 为 0。修改一个嵌套组、保存、重开，验证撤销和刷新。试导出时用 **Find free name** 避开示例已有的 `export` 和 `export_1`。
 
