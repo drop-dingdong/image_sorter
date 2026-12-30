@@ -107,7 +107,7 @@ fn contents(ui: &mut Ui) {
             (Key("F5"), "Reload suggestions while editing the address."),
             (
                 Button("Refresh"),
-                "Scan the open folder and keep edits. Open reloads the saved order.",
+                "Scan the open folder and keep edits. Albums check only their members.",
             ),
         ],
     );
@@ -219,6 +219,14 @@ fn contents(ui: &mut Ui) {
             (
                 Button("Projects"),
                 "Open a project, scan a new root, duplicate the active tab or rename a named project.",
+            ),
+            (
+                Button("New album"),
+                "In Projects, create an album from the root’s selection. Clear the selection to start empty.",
+            ),
+            (
+                Mouse("Right-click in an album"),
+                "Remove from album drops membership. Excluded keeps the image in this album.",
             ),
             (
                 Menu("Import / View"),

@@ -18,7 +18,9 @@ struct Snapshot {
     order: Order,
     before: Location,
     after: Location,
+    // 清理缺失记录时，文件恢复会使重做失效。显式移出相册不受此限制。
     removed: HashSet<String>,
+    album_removal: bool,
 }
 
 struct Location {
@@ -262,8 +264,14 @@ impl Board {
         order: ImportSettings,
         progress: &ScanProgress,
     ) -> Result<Self, Error> {
-        let mut plan =
-            project.plan_for_kind(record.kind(), &dir, order, project.scan_options(), progress)?;
+        let mut plan = project.plan_for_kind(
+            record.kind(),
+            &dir,
+            order,
+            project.scan_options(),
+            progress,
+            |_, _| {},
+        )?;
         if record.exists() {
             plan.warn_on_upgrade(&project);
         }
@@ -323,6 +331,7 @@ impl Board {
             order,
             self.project.scan_options(),
             &ScanProgress::default(),
+            |_, _| {},
         )?;
         self.apply_scan(plan, true);
         Ok(())
@@ -341,7 +350,7 @@ impl Board {
         let conflict = self
             .redo
             .iter()
-            .rposition(|s| s.removed.iter().any(|f| !missing.contains(f)));
+            .rposition(|s| !s.album_removal && s.removed.iter().any(|f| !missing.contains(f)));
         if let Some(i) = conflict {
             self.redo.drain(..=i);
         }
@@ -571,6 +580,7 @@ impl Board {
                 before,
                 after: self.location(),
                 removed: HashSet::new(),
+                album_removal: false,
             });
             self.redo.clear();
             self.changed();
@@ -602,6 +612,19 @@ impl Board {
         self.status.invalidate();
         target.order.swap(&mut self.project, &mut self.paths);
         if redo {
+            if target.album_removal {
+                // 撤销后可能刷新过。下次撤销应恢复最近一次核对的缺失状态。
+                target.removed.clear();
+                if !self.missing.is_empty() {
+                    let members = self.project.files().expect("valid album history");
+                    target.removed.extend(
+                        self.missing
+                            .iter()
+                            .filter(|f| !members.contains(f.as_str()))
+                            .cloned(),
+                    );
+                }
+            }
             if !target.removed.is_empty() {
                 self.check_baseline = true;
                 self.missing.retain(|f| !target.removed.contains(f));

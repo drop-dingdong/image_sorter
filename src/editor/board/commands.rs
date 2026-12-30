@@ -193,3 +193,45 @@ impl Board {
         Ok(())
     }
 }
+
+impl Board {
+    // 右键选中项时使用整个选择，未选中时只使用指针下的卡片。
+    pub(in crate::editor) fn album_items(&self, source: Option<Source>) -> Vec<Item> {
+        let (lane, indices) = match source {
+            Some(src) => (src.0, self.selection.items_for(src)),
+            None => {
+                let Some(lane) = self.selection.lane() else {
+                    return Vec::new();
+                };
+                (lane, self.selection.indices().collect())
+            }
+        };
+        indices
+            .into_iter()
+            .map(|index| match self.tile(Source(lane, index)) {
+                super::Tile::File(path) => Item::Image {
+                    file: path.to_owned(),
+                },
+                super::Tile::Folder(group) => Item::Group(group.clone()),
+            })
+            .collect()
+    }
+
+    pub(in crate::editor) fn remove_members(
+        &mut self,
+        paths: HashSet<String>,
+    ) -> Result<(), Error> {
+        let next = self.project.without_members(self.kind(), &paths)?;
+        let missing = self.missing.intersection(&paths).cloned().collect();
+        self.edit(|b| {
+            b.remap_after_removal(&paths);
+            b.project = next;
+            b.missing.retain(|f| !paths.contains(f));
+            Ok(())
+        })?;
+        let snapshot = self.undo.back_mut().expect("nonempty member removal");
+        snapshot.album_removal = true;
+        snapshot.removed = missing;
+        Ok(())
+    }
+}

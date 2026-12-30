@@ -44,6 +44,18 @@ After opening a folder, click **Projects** below the toolbar. You can start with
 
 **Open** reads the last active project from disk. Local preferences keep up to 32 folder paths and named project IDs. Returning to Default clears the entry for that folder. If the project disappears, the app tries Default and shows a notice. A damaged record may offer recovery or another project.
 
+## Create an album and remove members
+
+1. In Default or another root project, select pictures or groups in Ordered, Pending or Excluded. Press Esc to clear the selection for an empty album.
+2. Choose **Projects → New album** and review the paths. Groups expand in display order by default. Select **Keep groups** to preserve their structure. Known missing pictures are marked and will remain members.
+3. Enter a name and click **Create**. The album opens in a new tab with the selection in Pending. The source keeps its own edits, selection and history. Creating an album does not save the source.
+
+**Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. This build cannot yet add pictures to an existing album, so an empty album stays empty.
+
+Moving an image to Excluded keeps it in the album and includes it in missing checks. To end membership, right-click a card in any panel, choose **Remove from album…**, review the list and click **Remove**. A selected card acts on the whole selection. An unselected card acts only on itself. Removing a group removes all its pictures. Empty groups disappear. Original files and other projects stay unchanged.
+
+Undo the entire removal with Ctrl+Z while the tab remains open. If files changed while absent from the album, refresh after undoing. Refresh alone never brings removed members back.
+
 ## Import and subfolders
 
 - **Import** controls how newly discovered pictures are ordered. Choose natural filename order, modification time, creation time, size or extension and a direction. Creation time may differ from the date a photo was taken.

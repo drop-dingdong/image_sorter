@@ -14,6 +14,7 @@
 //! assert!(changes.added.is_empty());
 //! # Ok::<(), image_sorter::project::Error>(())
 //! ```
+mod album;
 pub mod export;
 pub(crate) mod history;
 mod identity;

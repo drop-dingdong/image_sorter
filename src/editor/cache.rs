@@ -28,9 +28,22 @@ struct Key {
 
 // 仅记录在用的路径，缩略图与大图共享一次检查。缺失或无法验证时放弃复用。
 #[derive(Clone, Default)]
-pub(super) struct Validation(HashMap<String, Option<FileStamp>>);
+pub(super) struct Validation(HashMap<String, Check>);
+
+#[derive(Clone, Copy)]
+enum Check {
+    OutsideAlbum,
+    Checked(Option<FileStamp>),
+}
 
 impl Validation {
+    // 共用相册缺失核对已读取的元数据。未被访问的路径属于其他工程。
+    pub fn album_member(&mut self, file: &str, meta: Option<&std::fs::Metadata>) {
+        if let Some(slot) = self.0.get_mut(file) {
+            *slot = Check::Checked(meta.and_then(|m| FileStamp::new(m).reusable()));
+        }
+    }
+
     pub fn check(
         &mut self,
         root: &Path,
@@ -38,9 +51,11 @@ impl Validation {
     ) -> std::io::Result<()> {
         for (file, slot) in &mut self.0 {
             progress.check()?;
-            *slot = crate::project::regular_source(root, file)
-                .ok()
-                .and_then(|meta| FileStamp::new(&meta).reusable());
+            *slot = Check::Checked(
+                crate::project::regular_source(root, file)
+                    .ok()
+                    .and_then(|meta| FileStamp::new(&meta).reusable()),
+            );
         }
         Ok(())
     }
@@ -138,22 +153,27 @@ impl Cache {
                 .keys()
                 .chain(self.pending.keys())
                 .filter(|key| key.generation == self.generation)
-                .map(|key| (key.file.clone(), None))
+                .map(|key| (key.file.clone(), Check::OutsideAlbum))
                 .collect(),
         )
     }
 
     pub fn refresh(&mut self, validation: Validation) -> usize {
-        self.cancel_pending();
-        self.items.retain(|key, entry| {
-            let Some(stamp) = validation.0.get(&key.file).copied().flatten() else {
-                return false;
-            };
-            entry
-                .picture
-                .as_ref()
-                .is_ok_and(|picture| picture.stamp == Some(stamp))
-        });
+        self.focus = None;
+        for (key, job) in &self.pending {
+            if !matches!(validation.0.get(&key.file), Some(Check::OutsideAlbum)) {
+                job.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+        self.items
+            .retain(|key, entry| match validation.0.get(&key.file).copied() {
+                Some(Check::OutsideAlbum) => true,
+                Some(Check::Checked(Some(stamp))) => entry
+                    .picture
+                    .as_ref()
+                    .is_ok_and(|picture| picture.stamp == Some(stamp)),
+                _ => false,
+            });
         self.items.len()
     }
 
@@ -523,6 +543,70 @@ mod tests {
         ));
         drain(&mut cache);
     }
+    #[test]
+    fn album_refresh_checks_member_previews_and_leaves_other_tabs_alone() {
+        use crate::editor::{Board, subfolders::Dialog};
+        use crate::project::{AlbumSource, Item, NamedProject, Project, ProjectKind};
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let member = "missing.jpg";
+        let other = "unrelated.jpg";
+        let album = Project::album(
+            vec![Item::Image {
+                file: member.into(),
+            }],
+            false,
+        )
+        .unwrap();
+        let named = NamedProject::create(
+            dir.path(),
+            "A",
+            ProjectKind::Album(AlbumSource::Directory),
+            album,
+        )
+        .unwrap();
+        let mut board = Board::created(named, Default::default());
+        let mut cache = Cache::default();
+        for path in [member, other] {
+            cache
+                .tx
+                .send((cache.key(path, false), Some(Err(Failure::Invalid))))
+                .unwrap();
+            cache.pending.insert(
+                cache.key(path, true),
+                Job {
+                    foreground: false,
+                    cancelled: Arc::default(),
+                },
+            );
+        }
+        cache.receive(&ctx);
+        let mut dialog = Dialog::new(&board, Default::default(), true, &cache);
+        let start = Instant::now();
+        let mut done = false;
+        while !done {
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                done |= dialog.show(ui, &board, Default::default());
+            });
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        dialog.finish(&mut board, &mut cache).unwrap();
+        assert!(board.missing.contains(member));
+        assert!(!cache.items.contains_key(&cache.key(member, false)));
+        assert!(cache.items.contains_key(&cache.key(other, false)));
+        assert!(
+            cache.pending[&cache.key(member, true)]
+                .cancelled
+                .load(Ordering::Relaxed)
+        );
+        assert!(
+            !cache.pending[&cache.key(other, true)]
+                .cancelled
+                .load(Ordering::Relaxed)
+        );
+    }
+
     #[test]
     fn refresh_retains_unchanged_textures_and_retries_failed_reads() {
         use crate::editor::{Board, subfolders::Dialog};

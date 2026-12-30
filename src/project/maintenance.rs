@@ -60,14 +60,12 @@ impl Project {
                 Err(e) => return Err(io::Error::other(format!("Cannot verify {file}: {e}")).into()),
             }
         }
-        let mut donor = false;
-        let mut pending = false;
-        Self::visit(self.pending(), 0, &mut |file| {
-            donor |= Some(file) == replacement.as_deref();
-            pending |= missing.contains(file);
-            Ok(())
-        })?;
         if let Some(new) = &replacement {
+            let mut donor = false;
+            Self::visit(self.pending(), 0, &mut |file| {
+                donor |= file == new;
+                Ok(())
+            })?;
             if !donor || missing.contains(new) {
                 return Err(Error::File(new.clone()));
             }
@@ -77,45 +75,53 @@ impl Project {
         let extended = all
             .iter()
             .any(|&f| !missing.contains(f) && scan::extended(f));
-        let mut ordered = false;
-        Self::visit(self.ordered(), 0, &mut |file| {
-            ordered |= missing.contains(file);
-            Ok(())
-        })?;
-        if ordered {
-            rewrite(
-                Arc::make_mut(&mut self.ordered),
-                &missing,
-                replacement.as_deref(),
-            );
-        }
-        if pending || donor {
-            rewrite(
-                Arc::make_mut(&mut self.pending),
-                &missing,
-                replacement.as_deref(),
-            );
-        }
-        if self.excluded.iter().any(|f| missing.contains(f)) {
-            Arc::make_mut(&mut self.excluded).retain_mut(|file| {
-                if !missing.contains(file) {
-                    return true;
-                }
-                let Some(new) = &replacement else {
-                    return false;
-                };
-                file.clone_from(new);
-                true
-            });
-        }
-        self.version = self.record_version(extended);
-        self.files()?;
+        self.rewrite_records(&missing, replacement.as_deref(), extended)?;
         progress.check()?;
         Ok(Repair {
             project: self,
             missing,
             replacement,
         })
+    }
+
+    // 路径重写只修改工程。由调用方分别检查缺失修复和相册移出的前提。
+    pub(super) fn rewrite_records(
+        &mut self,
+        removed: &HashSet<String>,
+        replacement: Option<&str>,
+        extended: bool,
+    ) -> Result<()> {
+        let mut pending = false;
+        Self::visit(self.pending(), 0, &mut |file| {
+            pending |= removed.contains(file) || Some(file) == replacement;
+            Ok(())
+        })?;
+        let mut ordered = false;
+        Self::visit(self.ordered(), 0, &mut |file| {
+            ordered |= removed.contains(file);
+            Ok(())
+        })?;
+        if ordered {
+            rewrite(Arc::make_mut(&mut self.ordered), removed, replacement);
+        }
+        if pending {
+            rewrite(Arc::make_mut(&mut self.pending), removed, replacement);
+        }
+        if self.excluded.iter().any(|f| removed.contains(f)) {
+            Arc::make_mut(&mut self.excluded).retain_mut(|file| {
+                if !removed.contains(file) {
+                    return true;
+                }
+                let Some(new) = replacement else {
+                    return false;
+                };
+                *file = new.to_owned();
+                true
+            });
+        }
+        self.version = self.record_version(extended);
+        self.files()?;
+        Ok(())
     }
 }
 

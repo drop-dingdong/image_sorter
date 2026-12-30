@@ -181,7 +181,10 @@ impl Editor {
                 {
                     actions.clicked = None;
                 }
-                if let Some(command) = actions.group {
+                if let Some(source) = actions.remove_members {
+                    self.projects = Some(projects::Dialog::remove_members(b, source));
+                    ui.ctx().request_repaint();
+                } else if let Some(command) = actions.group {
                     self.rename = command.apply(b, &mut self.message);
                     ui.ctx().request_repaint();
                 } else if let Some(order) = actions.sort {

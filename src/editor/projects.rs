@@ -1,11 +1,14 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
 use super::{Board, Editor, saving::SaveReport, scan_job::ScanJob, sessions::SessionId};
-use crate::project::{NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList};
+use crate::project::{
+    AlbumSource, Item, NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList,
+};
 use egui::{Button, Color32, Key, ScrollArea, Ui};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
     New,
+    Album,
     Duplicate,
     Rename,
 }
@@ -13,6 +16,7 @@ enum Operation {
 impl Operation {
     fn title(self) -> &'static str {
         match self {
+            Self::Album => "New album",
             Self::New => "New root project",
             Self::Duplicate => "Duplicate project",
             Self::Rename => "Rename project",
@@ -25,6 +29,7 @@ enum Page {
     List(ProjectList),
     Name(Operation),
     Scanning(ScanJob<Project>),
+    RemoveMembers,
     Close(ProjectId),
     Saves(SaveReport),
 }
@@ -35,6 +40,8 @@ pub(super) struct Dialog {
     name: String,
     focus: bool,
     error: String,
+    members: Vec<String>,
+    keep_groups: Option<bool>,
 }
 
 enum Action {
@@ -42,6 +49,7 @@ enum Action {
     Name(Operation),
     Submit(Operation),
     Create(Project),
+    RemoveMembers,
     SaveClose(ProjectId),
     Discard(ProjectId),
     Cancel,
@@ -69,7 +77,35 @@ impl Dialog {
             name: String::new(),
             focus: false,
             error: String::new(),
+            members: Vec::new(),
+            keep_groups: None,
         }
+    }
+
+    pub(super) fn remove_members(board: &Board, source: super::Source) -> Self {
+        let mut dialog = Self::new(board.session, Page::RemoveMembers);
+        dialog.members =
+            Project::member_paths(&board.album_items(Some(source))).expect("valid album selection");
+        dialog
+    }
+
+    fn member_list(&self, ui: &mut Ui, board: &Board) {
+        let rows = self.members.len();
+        ui.strong(format!("Images · {rows}"));
+        let height = ui.text_style_height(&egui::TextStyle::Body);
+        ScrollArea::vertical()
+            .max_height(122.)
+            .show_rows(ui, height, rows, |ui, range| {
+                for path in &self.members[range] {
+                    let text = if board.missing.contains(path) {
+                        egui::RichText::new(format!("Missing · {path}")).color(Color32::DARK_RED)
+                    } else {
+                        egui::RichText::new(path)
+                    };
+                    ui.add(egui::Label::new(text).truncate())
+                        .on_hover_text(path);
+                }
+            });
     }
 
     pub(super) fn row(
@@ -111,7 +147,15 @@ impl Dialog {
         ui.add(egui::Label::new(board.dir.display().to_string()).truncate());
         let mut action = None;
         ui.horizontal(|ui| {
-            for op in [Operation::New, Operation::Duplicate, Operation::Rename] {
+            for op in [
+                Operation::New,
+                Operation::Duplicate,
+                Operation::Rename,
+                Operation::Album,
+            ] {
+                if op == Operation::Album && !board.kind().discovers_images() {
+                    continue;
+                }
                 let enabled = op != Operation::Rename || board.id() != ProjectId::Default;
                 if ui
                     .add_enabled(enabled, Button::new(op.title()))
@@ -168,10 +212,21 @@ impl Dialog {
                     let source = editor.board.as_ref().unwrap();
                     ui.add(egui::Label::new(format!("Current project · {}", source.name())).truncate());
                     ui.label(match op {
+                        Operation::Album if self.members.is_empty() => "Create an empty album linked to this root. Refresh checks members only.",
+                        Operation::Album => "Start with the selected images in Pending. Refresh checks members only.",
                         Operation::New => "Scan this folder using Import settings. All images start in Pending.",
                         Operation::Duplicate => "Copy the current arrangement, including unsaved edits. The original stays open.",
                         Operation::Rename => "Only the name will be saved. Edits to the arrangement stay in this tab.",
                     });
+                    if *op == Operation::Album && !self.members.is_empty() {
+                        self.member_list(ui, source);
+                        if let Some(keep) = &mut self.keep_groups {
+                            ui.checkbox(keep, "Keep groups");
+                        }
+                        if self.members.iter().any(|path| source.missing.contains(path)) {
+                            ui.colored_label(Color32::DARK_RED, "Missing images will be included as missing records.");
+                        }
+                    }
                     ui.add_space(6.);
                     let input = ui.add(egui::TextEdit::singleline(&mut self.name)
                         .desired_width(f32::INFINITY).hint_text("Project name"));
@@ -198,6 +253,17 @@ impl Dialog {
                     report.show(ui);
                     if ui.button("Done").clicked() { action = Some(Action::Cancel); }
                 }
+                Page::RemoveMembers => {
+                    let board = editor.board.as_ref().unwrap();
+                    ui.heading("Remove from album?");
+                    ui.add(egui::Label::new(board.name()).truncate()).on_hover_text(board.name());
+                    self.member_list(ui, board);
+                    ui.label("These images will leave this album. Refresh will not add them back. Originals and other projects stay unchanged.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove").clicked() { action = Some(Action::RemoveMembers); }
+                        if ui.button("Cancel").clicked() { action = Some(Action::Cancel); }
+                    });
+                }
                 Page::Close(id) => {
                     let board = editor.boards().find(|b| b.id() == *id).unwrap();
                     ui.heading("Save before closing this tab?");
@@ -213,7 +279,7 @@ impl Dialog {
             if !self.error.is_empty() {
                 ui.colored_label(Color32::DARK_RED, &self.error);
             }
-            if !matches!(self.page, Page::Name(_) | Page::Close(_) | Page::Saves(_)) && ui.button("Cancel").clicked() {
+            if !matches!(self.page, Page::Name(_) | Page::Close(_) | Page::Saves(_) | Page::RemoveMembers) && ui.button("Cancel").clicked() {
                 action = Some(Action::Cancel);
             }
             action
@@ -411,6 +477,17 @@ impl Editor {
                 if op == Operation::Rename {
                     dialog.name = board.name().to_owned();
                 }
+                if op == Operation::Album {
+                    if !board.kind().discovers_images() {
+                        return Err("Select a root project first.".into());
+                    }
+                    let items = board.album_items(None);
+                    dialog.members = Project::member_paths(&items).map_err(|e| e.to_string())?;
+                    dialog.keep_groups = items
+                        .iter()
+                        .any(|i| matches!(i, Item::Group(_)))
+                        .then_some(false);
+                }
                 dialog.page = Page::Name(op);
                 dialog.focus = true;
                 return Ok(false);
@@ -430,6 +507,32 @@ impl Editor {
                     .map_err(|e| e.to_string())?,
                 );
                 return Ok(false);
+            }
+            Action::Submit(Operation::Album) => {
+                let project =
+                    Project::album(board.album_items(None), dialog.keep_groups.unwrap_or(false))
+                        .map_err(|e| e.to_string())?;
+                let kind = ProjectKind::Album(AlbumSource::Root(board.id()));
+                let album = NamedProject::create(&board.dir, &dialog.name, kind, project)
+                    .map_err(|e| e.to_string())?;
+                let missing = dialog
+                    .members
+                    .iter()
+                    .filter(|path| board.missing.contains(*path))
+                    .cloned()
+                    .collect();
+                self.activate(Board::created(album, missing));
+            }
+            Action::RemoveMembers => {
+                self.board
+                    .as_mut()
+                    .unwrap()
+                    .remove_members(dialog.members.iter().cloned().collect())
+                    .map_err(|e| e.to_string())?;
+                self.message = format!(
+                    "Removed from album · {} images. Undo to restore.",
+                    dialog.members.len()
+                );
             }
             Action::Submit(Operation::Rename) => {
                 self.board

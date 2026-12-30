@@ -47,9 +47,13 @@ impl Dialog {
         let mut checked = self.paths.clone();
         match ScanJob::spawn(move |progress| {
             let plan = project
-                .plan_for_kind(kind, &root, order, options, progress)
+                .plan_for_kind(kind, &root, order, options, progress, |path, meta| {
+                    checked.album_member(path, meta)
+                })
                 .map_err(|e| e.to_string())?;
-            checked.check(&root, progress).map_err(|e| e.to_string())?;
+            if kind.discovers_images() {
+                checked.check(&root, progress).map_err(|e| e.to_string())?;
+            }
             Ok((plan, checked))
         }) {
             Ok(job) => self.job = Some(job),
@@ -109,13 +113,16 @@ impl Dialog {
         waiting: bool,
     ) -> bool {
         ui.set_width(600.);
-        ui.heading(if self.refresh {
+        let album = !board.kind().discovers_images();
+        ui.heading(if album {
+            "Checking album members…"
+        } else if self.refresh {
             "Refreshing folders…"
         } else {
             "Import subfolders"
         });
         ui.add(egui::Label::new(board.dir.display().to_string()).truncate());
-        if !self.refresh {
+        if !self.refresh && !album {
             let old = self.options;
             let idle = self.job.is_none();
             ui.horizontal(|ui| {
@@ -171,7 +178,14 @@ impl Dialog {
             if waiting {
                 ui.visuals_mut().disabled_alpha = 1.;
             }
-            if !self.refresh && ui.add_enabled(idle, egui::Button::new("Preview")).clicked() {
+            if !self.refresh
+                && ui
+                    .add_enabled(
+                        idle,
+                        egui::Button::new(if album { "Retry" } else { "Preview" }),
+                    )
+                    .clicked()
+            {
                 self.start(board, order);
                 ui.ctx().request_repaint();
             }
@@ -265,21 +279,28 @@ impl Dialog {
             return None;
         }
         let (plan, checked) = self.plan?;
-        let message = format!(
-            "{} · {} new · {} missing · Copies skipped {}",
-            if self.refresh {
-                "Refresh complete"
-            } else {
-                "Scan applied"
-            },
-            plan.changes.added.len(),
-            plan.changes.missing.len(),
-            if plan.options.skip_exports {
-                plan.copies
-            } else {
-                0
-            }
-        );
+        let message = if !board.kind().discovers_images() {
+            format!(
+                "Album members checked · {} missing",
+                plan.changes.missing.len()
+            )
+        } else {
+            format!(
+                "{} · {} new · {} missing · Copies skipped {}",
+                if self.refresh {
+                    "Refresh complete"
+                } else {
+                    "Scan applied"
+                },
+                plan.changes.added.len(),
+                plan.changes.missing.len(),
+                if plan.options.skip_exports {
+                    plan.copies
+                } else {
+                    0
+                }
+            )
+        };
         let message = if board.apply_scan(plan, self.from_refresh) {
             format!("{message} · Restored files invalidated conflicting redo steps")
         } else {

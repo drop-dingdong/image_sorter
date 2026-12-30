@@ -54,7 +54,11 @@ impl Editor {
             || enter;
         let refresh = ui.add_enabled_ui(self.board.is_some(), |ui| {
                 ui.add_sized([REFRESH, 24.], Button::new("Refresh"))
-                    .on_hover_text("Refresh the open project and keep unsaved edits, history and browsing position. F5 in the address only reloads suggestions.")
+                    .on_hover_text(if self.board.as_ref().is_some_and(|b| !b.kind().discovers_images()) {
+                        "Check album members only. New files in the folder are not added."
+                    } else {
+                        "Refresh the open project and keep unsaved edits, history and browsing position. F5 in the address only reloads suggestions."
+                    })
                     .clicked()
             }).inner;
         ui.allocate_ui(vec2(import_width, 24.), |ui| {

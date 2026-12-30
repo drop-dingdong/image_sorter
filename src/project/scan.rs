@@ -127,10 +127,13 @@ impl ScanPlan {
         dir: &Path,
         known: &BTreeSet<&str>,
         progress: &ScanProgress,
+        mut checked: impl FnMut(&str, Option<&fs::Metadata>),
     ) -> Result<()> {
         for file in known {
             progress.check()?;
-            if regular_source(dir, file).is_err() {
+            let metadata = regular_source(dir, file).ok();
+            checked(file, metadata.as_ref());
+            if metadata.is_none() {
                 self.changes.missing.push(file.to_string());
             }
         }
@@ -433,6 +436,7 @@ impl Project {
         order: ImportSettings,
         options: ScanOptions,
         progress: &ScanProgress,
+        mut album_member: impl FnMut(&str, Option<&fs::Metadata>),
     ) -> Result<ScanPlan> {
         if kind.discovers_images() {
             return self.plan_scan_with_progress(dir, order, options, progress);
@@ -442,7 +446,10 @@ impl Project {
             options: self.scan_options(),
             ..ScanPlan::default()
         };
-        plan.check_missing(dir, &self.files()?, progress)?;
+        plan.check_missing(dir, &self.files()?, progress, |file, metadata| {
+            progress.images.fetch_add(1, Ordering::Relaxed);
+            album_member(file, metadata);
+        })?;
         Ok(plan)
     }
 
@@ -476,7 +483,8 @@ impl Project {
         };
         scan.walk("", 0)?;
         scan.plan.exports.sort();
-        scan.plan.check_missing(dir, &scan.known, progress)?;
+        scan.plan
+            .check_missing(dir, &scan.known, progress, |_, _| {})?;
         let mut root = Folder::default();
         for file in &scan.remaining {
             progress.check()?;

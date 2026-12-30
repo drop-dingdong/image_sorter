@@ -1330,3 +1330,170 @@ fn closing_background_tab_guards_against_autosave_and_preserves_front_edits() {
     assert_eq!(std::fs::read(path).unwrap(), b"external");
     assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
 }
+
+#[test]
+fn album_from_root_selection_removes_a_group_and_refreshes_only_members() {
+    use crate::project::{AlbumSource, NamedProject, ProjectId, ProjectKind, RECORD};
+    let mut w = Window::new();
+    w.load();
+    let original = std::fs::read(w._dir.path().join(RECORD)).unwrap();
+    let source = w.editor.board.as_mut().unwrap();
+    source
+        .place(Source(Lane::Pending, 1), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    source.selection.replace(Lane::Ordered, [0, 2]);
+    let snapshot = source.project.clone();
+    w.idle();
+    w.project_form("New album");
+    w.rect("Images · 3");
+    w.frame(vec![Event::Paste("Picks".into())]);
+    w.press("Keep groups");
+    w.press("Create");
+    let id = w.board().id();
+    assert_eq!(
+        w.board().kind(),
+        ProjectKind::Album(AlbumSource::Root(ProjectId::Default))
+    );
+    assert_eq!(
+        w.board().project.pending(),
+        &[snapshot.ordered()[0].clone(), snapshot.ordered()[2].clone()]
+    );
+    assert!(w.board().project.ordered().is_empty() && w.board().project.excluded().is_empty());
+    assert!(!w.board().has_changes() && !w.board().can_step(false));
+    let before = w.board().project.clone();
+    for choice in ["Cancel", "Remove"] {
+        w.click(w.rect("same").center(), PointerButton::Secondary);
+        w.press("Remove from album…");
+        w.rect("Images · 2");
+        w.press(choice);
+        if choice == "Cancel" {
+            assert_eq!(w.board().project, before);
+            assert!(!w.board().can_step(false));
+        }
+    }
+    assert_eq!(w.board().project.pending().len(), 1);
+    std::fs::write(w._dir.path().join("late.jpg"), []).unwrap();
+    w.press("Refresh");
+    w.wait_for(|w| w.editor.scan.is_none());
+    assert!(w.editor.message.contains("Album members checked"));
+    assert_eq!(w.board().project.pending().len(), 1);
+    w.press("Undo");
+    assert_eq!(w.board().project, before);
+    w.press("Redo");
+    w.press("Save order");
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        w.board().project
+    );
+    w.press("Default •");
+    assert_eq!(w.board().project, snapshot);
+    assert_eq!(w.board().selection.indices().collect::<Vec<_>>(), [0, 2]);
+    assert!(w.board().can_step(false) && w.board().order_dirty);
+    assert_eq!(std::fs::read(w._dir.path().join(RECORD)).unwrap(), original);
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn album_creation_empty_or_from_excluded_never_discovers_unselected_images() {
+    use crate::project::{AlbumSource, ProjectKind, ProjectList};
+    let mut w = Window::new();
+    w.load();
+    w.project_form("New album");
+    w.press("Cancel");
+    assert_eq!(
+        ProjectList::discover(w._dir.path()).unwrap().projects.len(),
+        1
+    );
+    w.project_form("New album");
+    w.frame(vec![Event::Paste("Empty".into())]);
+    w.press("Create");
+    assert_eq!(w.board().name(), "Empty");
+    assert!(w.board().project.files().unwrap().is_empty());
+    w.press("Projects");
+    w.wait_for_label("Duplicate project");
+    assert!(!w.labels.iter().any(|(s, _)| s == "New album"));
+    w.press("Cancel");
+    w.press("Refresh");
+    w.wait_for(|w| w.editor.scan.is_none());
+    assert!(!w.board().has_changes() && w.board().project.files().unwrap().is_empty());
+    w.press("Default");
+    w.project_form("Duplicate project");
+    w.frame(vec![Event::Paste("Source".into())]);
+    w.press("Create");
+    let root = w.board().id();
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    b.selection.replace(Lane::Excluded, [0]);
+    let file = b.project.excluded()[0].clone();
+    std::fs::remove_file(w._dir.path().join(&file)).unwrap();
+    w.press("Refresh");
+    w.wait_for(|w| w.editor.scan.is_none());
+    w.project_form("New album");
+    w.rect("Missing images will be included as missing records.");
+    w.frame(vec![Event::Paste("One".into())]);
+    w.press("Create");
+    assert_eq!(
+        w.board().kind(),
+        ProjectKind::Album(AlbumSource::Root(root))
+    );
+    assert!(w.board().missing.contains(&file));
+    assert_eq!(
+        w.board().project.pending(),
+        [Item::Image { file: file.clone() }]
+    );
+    assert!(w.board().project.excluded().is_empty());
+    w.click(w.rect(&file).center(), PointerButton::Secondary);
+    w.press("Remove from album…");
+    w.press("Remove");
+    assert!(w.board().missing.is_empty() && w.board().project.files().unwrap().is_empty());
+    w.press("Undo");
+    assert!(w.board().missing.contains(&file));
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn album_excluded_is_a_member_and_context_menu_respects_the_selection() {
+    let mut w = Window::new();
+    w.load();
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .selection
+        .replace(Lane::Ordered, [0, 2]);
+    w.idle();
+    w.project_form("New album");
+    w.frame(vec![Event::Paste("Flat".into())]);
+    w.press("Create");
+    let b = w.editor.board.as_mut().unwrap();
+    assert_eq!(b.project.pending().len(), 3);
+    b.place(Source(Lane::Pending, 2), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    let excluded = b.project.excluded()[0].clone();
+    assert_eq!(b.project.files().unwrap().len(), 3);
+    b.selection.replace(Lane::Pending, [0, 1]);
+    w.editor.prefs.collapsed = false;
+    w.editor.prefs.pending = 0.5;
+    w.idle();
+    w.click(w.rect(&excluded).center(), PointerButton::Secondary);
+    w.press("Remove from album…");
+    w.rect("Images · 1");
+    w.press("Remove");
+    assert_eq!(w.board().selection.len(), 2);
+    assert!(w.board().project.excluded().is_empty());
+    assert_eq!(w.board().project.files().unwrap().len(), 2);
+    let Tile::File(first) = w.board().tile(Source(Lane::Pending, 0)) else {
+        panic!()
+    };
+    w.click(w.rect(first).center(), PointerButton::Secondary);
+    w.press("Remove from album…");
+    w.rect("Images · 2");
+    w.press("Remove");
+    assert!(w.board().project.files().unwrap().is_empty());
+    w.press("Undo");
+    w.press("Undo");
+    assert_eq!(w.board().project.excluded(), [excluded]);
+    assert_eq!(w.board().project.files().unwrap().len(), 3);
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}

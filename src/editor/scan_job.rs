@@ -53,9 +53,13 @@ impl<T: Send + 'static> ScanJob<T> {
         let (folders, images) = self.progress.counts();
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(format!(
-                "Folders scanned {folders}   ·   Images found {images}"
-            ));
+            if folders == 0 && images > 0 {
+                ui.label(format!("Album members checked {images}"));
+            } else {
+                ui.label(format!(
+                    "Folders scanned {folders}   ·   Images found {images}"
+                ));
+            }
         });
         ui.ctx().request_repaint_after(Duration::from_millis(70));
     }

@@ -498,3 +498,111 @@ fn autosave_waits_for_folder_confirmation_and_retry_skips_saved_tabs() {
     assert_eq!(NamedProject::open(root, b).unwrap().project, edited);
     assert_eq!(fs::read(root.join(RECORD)).unwrap(), b"changed after save");
 }
+
+#[test]
+fn album_removal_refresh_save_and_undo_stay_independent_of_source() {
+    let (dir, mut editor) = fixture();
+    let root = dir.path();
+    let source = editor.board.as_mut().unwrap();
+    source.save().unwrap();
+    let original = fs::read(root.join(RECORD)).unwrap();
+    let mut album = source.project.clone();
+    album
+        .move_item(
+            crate::project::Panel::Pending,
+            0,
+            crate::project::Panel::Excluded,
+            0,
+        )
+        .unwrap();
+    let id = NamedProject::create(
+        root,
+        "Keep",
+        ProjectKind::Album(AlbumSource::Root(ProjectId::Default)),
+        album.clone(),
+    )
+    .unwrap()
+    .info()
+    .id;
+    fs::remove_file(root.join("a.jpg")).unwrap();
+    fs::write(root.join("other.jpg"), []).unwrap();
+    switch(&mut editor, id);
+    let b = editor.board.as_mut().unwrap();
+    assert!(b.missing.contains("a.jpg") && b.project.excluded() == ["a.jpg"]);
+    b.remove_members(["a.jpg".into(), "b.jpg".into()].into())
+        .unwrap();
+    b.refresh(Default::default()).unwrap();
+    assert!(b.missing.is_empty() && b.new_files.is_empty());
+    assert_eq!(
+        b.project.files().unwrap().into_iter().collect::<Vec<_>>(),
+        ["c.jpg"]
+    );
+    assert!(b.can_step(false) && b.order_dirty);
+    b.step(false);
+    assert_eq!(b.project, album);
+    assert!(b.missing.contains("a.jpg") && !b.order_dirty);
+    // 显式移出是成员决定。文件恢复后仍能重做，与清理缺失记录不同。
+    fs::write(root.join("a.jpg"), []).unwrap();
+    fs::remove_file(root.join("b.jpg")).unwrap();
+    b.refresh(Default::default()).unwrap();
+    assert!(b.can_step(true) && b.missing.contains("b.jpg"));
+    b.step(true);
+    assert!(b.missing.is_empty());
+    b.save().unwrap();
+    b.step(false);
+    assert!(b.missing.contains("b.jpg") && !b.missing.contains("a.jpg"));
+    b.step(true);
+    assert!(!b.has_changes());
+    editor.close_project(id).unwrap();
+    switch(&mut editor, id);
+    let b = editor.board.as_ref().unwrap();
+    assert!(b.new_files.is_empty() && b.missing.is_empty() && !b.has_changes());
+    assert_eq!(
+        b.project.files().unwrap().into_iter().collect::<Vec<_>>(),
+        ["c.jpg"]
+    );
+    switch(&mut editor, ProjectId::Default);
+    let root_board = editor.board.as_mut().unwrap();
+    assert!(root_board.remove_members(["a.jpg".into()].into()).is_err());
+    assert!(!root_board.can_step(false) && !root_board.has_changes());
+    assert_eq!(fs::read(root.join(RECORD)).unwrap(), original);
+    root_board.refresh(Default::default()).unwrap();
+    assert!(root_board.new_files.contains("other.jpg"));
+    assert!(root_board.missing.contains("b.jpg"));
+}
+
+#[test]
+fn album_removal_restores_group_path_focus_and_selection_in_one_step() {
+    let (_dir, mut editor) = fixture();
+    let mut project = editor.board.as_ref().unwrap().project.clone();
+    use crate::project::Panel;
+    project
+        .move_items(Panel::Pending, &[0, 1, 2], Panel::Ordered(&[]), 0)
+        .unwrap();
+    project.group(&[], 0..2, "inner".into()).unwrap();
+    project.group(&[], 0..1, "outer".into()).unwrap();
+    let id = NamedProject::create(
+        &editor.board.as_ref().unwrap().dir,
+        "Album",
+        ProjectKind::Album(AlbumSource::Directory),
+        project.clone(),
+    )
+    .unwrap()
+    .info()
+    .id;
+    switch(&mut editor, id);
+    let b = editor.board.as_mut().unwrap();
+    b.path = vec![0, 0];
+    b.selection.replace(Ordered, [0, 1]);
+    b.focus = Some(Source(Ordered, 1));
+    let paths = Project::member_paths(&b.album_items(Some(Source(Ordered, 1)))).unwrap();
+    b.remove_members(paths.into_iter().collect()).unwrap();
+    assert!(b.path.is_empty() && b.focus.is_none() && b.selection.len() == 0);
+    assert_eq!(b.project.ordered().len(), 1);
+    b.step(false);
+    assert_eq!(b.project, project);
+    assert_eq!(b.path, [0, 0]);
+    assert!(b.focus == Some(Source(Ordered, 1)) && b.selection.len() == 2 && !b.can_step(false));
+    b.step(true);
+    assert!(b.path.is_empty() && b.project.files().unwrap().len() == 1);
+}

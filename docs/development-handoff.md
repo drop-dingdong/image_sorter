@@ -1,26 +1,27 @@
-# 开发交接 · 18.3.3
+# 开发交接 · 18.4.1
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.4.1 相册成员与独立刷新**。18.3 已支持多标签、保存全部和后台自动保存。
+在 **`feature/multi-project`** 继续 **18.4.2 相册归属、公共入口与重置排列**。18.4.1 已能从根工程新建相册、移出成员和独立刷新。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.3.3 交付与验证
+## 18.4.1 交付与验证
 
-- [标签和工程管理](../src/editor/projects.rs)在同时打开多个标签时提供 **Save all**。它和[退出及打开目录的确认](../src/editor/confirmation.rs)共用[逐份保存流程](../src/editor/saving.rs)，包括只改设置的工程。Ctrl+S 仍只保存当前工程。工程记录格式不变。
-- [工作区](../src/editor/board.rs)独立维护排序计时和失败原因。开启 Auto-save 后所有标签按自己的倒计时保存。保存失败的工程显示 **!**，可从 **Save failed** 查看详情。切换、编辑或重开自动保存开关不会绕过暂停，手动重试成功后恢复。
-- [会话测试](../src/editor/confirmation/session_tests.rs)和[交互测试](../src/editor/interaction_tests.rs)覆盖倒计时、冲突隔离、部分成功与重试、快捷键及后台标签关闭。Linux 本地 `cargo test --locked` 通过 245 项，默认忽略 3 项。优化构建库测试含这 3 项，共通过 226 项。格式检查、严格 Clippy、调试构建、X11 窗口保存和 Rust 文档生成均通过。
-- 在临时示例副本的 800 × 540 Xvfb 窗口中验证了前台保持不变时后台工程按时保存。另一次外部改写 Default 后执行 Save all，确认命名工程保存成功，Default 保留外部字节和内存编辑。恢复原文件后重试成功。
-- 上轮 18.3.2 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52688380134)三平台通过。用户反馈标签体验可用，外观调整记入[中等优先级事项](low-priority.md#中等优先级)。本轮远端结果请按提交核对 Actions。
+- [相册操作](user-guide.md#建立相册和移出成员)由[工程管理窗口](../src/editor/projects.rs)发起。根工程用当前选择建相册，默认展开分组，勾选 Keep groups 保留结构。未选择时可建立空相册。首次创建独立写入，不把源工程的未保存排列写回。
+- [成员模型](../src/project/album.rs)沿用现有记录格式。相册中的 Excluded 参与缺失检查。右键 Remove from album 移出成员，撤销可恢复组路径、选择和焦点。与清理缺失记录不同，撤销移出后即使文件恢复，仍允许重做移出。
+- 相册刷新只核对现有路径。[扫描](../src/project/scan.rs)将成员元数据交给[共享缓存](../src/editor/cache.rs)，保留其他标签的缓存和待处理请求。移出期间如有磁盘变化，撤销后刷新以更新缺失状态。
+- Linux 本地通过格式检查、严格 Clippy、调试构建、X11 窗口保存及 Rust 文档生成。常规测试 253 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 234 项通过。运行 `cargo test --locked --lib album` 可复核相册场景。
+- 800 × 540 的 Xvfb 窗口中，在临时示例副本选一张图和一个组，保留分组新建相册，移出该组，加入目录新图后刷新并保存。检查相册仅余原选单图，来源记录和原有文件字节不变。
+- [CI 策略](packages.md#ci-何时生成测试包)已改为日常推送保留三平台测试，按改动范围或手动请求打包。工作流提交已在 Linux、Windows 完成打包，macOS 受托管机排队影响。本轮远端最终状态请按提交查 Actions。
 
-## 多工程体验与下一步
+## 上轮验收与下一步
 
-使用示例副本，新建或复制工程，分别修改两个标签。检查 Ctrl+S、Save all、后台倒计时、单标签关闭、切换目录和退出。保留对 18.3.3 的实机反馈，特别留意未保存标记和失败提示。
+18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-下一步按[多工程设计](multi-project-design.md)推进 18.4。已有相册能打开和复制，刷新时只检查成员。先区分移出相册与排除，验证独立刷新，再推进归属、公共入口、重置排列和基础提交。
+下一步对照[多工程设计](multi-project-design.md)处理归属、公共入口和重置排列。向已有相册追加图片留到 18.4.3，完成后安排第二次完整人工体验。
 
 ## 发布基线
 
@@ -68,4 +69,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、相册成员提交和同工程多重引用尚未实现。
+- 低优先级事项仍需逐项评估。物理删除、向已有相册追加图片和同工程多重引用尚未实现。

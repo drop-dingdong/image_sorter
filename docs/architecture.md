@@ -17,6 +17,7 @@
 | 递归导入 | [扫描](../src/project/scan.rs)、[后台任务](../src/editor/scan_job.rs)、[子目录预览](../src/editor/subfolders.rs) | 预览只产生扫描计划，确认应用后才改变当前工程 |
 | 工程会话 | [切换与关闭](../src/editor/sessions.rs)、[打开与确认](../src/editor/confirmation.rs) | 按工程 ID 复用已打开的工作区，按会话 ID 隔离浏览位置和后台结果 |
 | 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
+| 相册成员 | [成员模型](../src/project/album.rs)、[成员操作](../src/editor/board/commands.rs)、[工程窗口](../src/editor/projects.rs) | 来源选择按显示顺序进入 Pending。移出和清理缺失记录共用路径重写，显式移出在文件恢复后仍可重做 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |
 
@@ -81,6 +82,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - `close_project(id)` 拒绝关闭含未保存修改的工程。关闭前台会回到最近使用的后台工程。退出或重新打开目录时列出所有未保存工程，选择保存时逐份复核。部分失败时保留窗口和编辑，重试只处理仍有修改的工程。
 - [工程管理](../src/editor/projects.rs)在后台发现列表和扫描新根工程。复制直接使用当前快照，创建成功后用 `Board::created` 建立干净会话，避免重新扫描。改名在存储写锁内复核重名与保存基线。标签关闭弹窗只处理目标 ID。[本机偏好](../src/editor/preferences.rs)按目录记忆最近成功激活的命名工程。
 - [多标签保存](../src/editor/saving.rs)汇总各会话的写入结果。Save all 和退出、打开目录时的批量确认共用 `save_all`。自动保存沿用各自的排序倒计时，界面按到期时间请求重绘，同一帧逐份写入。保存失败在对应 Board 留下错误信息，阻止下次自动写入，手动重试成功后清除。仅修改设置不启动倒计时。运行 `cargo test --locked --lib -- autosave save_all save_shortcut closing_background` 验证。
+- 相册刷新将已核对的文件元数据交给[缓存](../src/editor/cache.rs)，不再读取其他标签的图片。运行 `cargo test --locked --lib album` 检查创建、移出、刷新、缓存、版本往返及撤销重做。
 - 运行 `cargo test --locked --lib -- project_tabs project_picker` 检查标签、派生、新建、改名、关闭和恢复的 egui 交互。
 - 运行 `cargo test --locked --lib session_tests` 验证[会话切换与保存](../src/editor/confirmation/session_tests.rs)，`cargo test --locked --lib same_folder_projects` 验证 egui 滚动状态，`cargo test --locked --lib completed_preview` 验证迟到的扫描计划被丢弃。
 

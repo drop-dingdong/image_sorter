@@ -59,6 +59,7 @@ pub(super) struct Actions {
     pub target: Option<Target>,
     pub clicked: Option<Source>,
     pub preview_selection: bool,
+    pub remove_members: Option<Source>,
     pub group_at: Option<usize>,
     pub split_pending: Option<usize>,
     pub group: Option<Command>,
@@ -315,7 +316,8 @@ fn panel(
                     if lane == Lane::Ordered && folder && actions.rename_key == Some(GroupTarget::Card(i)) {
                         actions.group = Some(Command::Rename(GroupTarget::Card(i), caption.left_top()));
                     }
-                    if (lane == Lane::Ordered || selected || staged) && drag.is_none() {
+                    let album = matches!(b.kind(), crate::project::ProjectKind::Album(_));
+                    if (lane == Lane::Ordered || selected || staged || album) && drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
                             if lane == Lane::Ordered && folder && count == 1 {
@@ -341,6 +343,10 @@ fn panel(
                                 && ui.button("Preview selection    Space").clicked()
                             {
                                 actions.preview_selection = true;
+                                ui.close();
+                            }
+                            if album && ui.button("Remove from album…").clicked() {
+                                actions.remove_members = Some(source);
                                 ui.close();
                             }
                         });
