@@ -1,7 +1,7 @@
 //! 一次扫描先生成只读导入计划。确认后把同一批新增内容合并到当前工程和历史快照。
 use super::{
-    Error, Group, ImportSettings, Item, MAX_GROUP_DEPTH, Project, Result, export, regular_source,
-    storage,
+    Error, Group, ImportSettings, Item, MAX_GROUP_DEPTH, Project, ProjectKind, Result, export,
+    regular_source, storage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -122,6 +122,21 @@ pub(crate) struct ScanPlan {
 pub(crate) type Insertions = [(usize, usize); 2];
 
 impl ScanPlan {
+    fn check_missing(
+        &mut self,
+        dir: &Path,
+        known: &BTreeSet<&str>,
+        progress: &ScanProgress,
+    ) -> Result<()> {
+        for file in known {
+            progress.check()?;
+            if regular_source(dir, file).is_err() {
+                self.changes.missing.push(file.to_string());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn warn_on_upgrade(&mut self, project: &Project) {
         if self.extended && project.version < 4 {
             self.notices.insert(
@@ -410,6 +425,27 @@ impl Project {
         self.plan_scan_with_progress(dir, order, options, &ScanProgress::default())
     }
 
+    /// 编辑器按工程类型决定是否发现目录中的新图片。相册仅核对已有成员。
+    pub(crate) fn plan_for_kind(
+        &self,
+        kind: ProjectKind,
+        dir: &Path,
+        order: ImportSettings,
+        options: ScanOptions,
+        progress: &ScanProgress,
+    ) -> Result<ScanPlan> {
+        if kind.discovers_images() {
+            return self.plan_scan_with_progress(dir, order, options, progress);
+        }
+        progress.check()?;
+        let mut plan = ScanPlan {
+            options: self.scan_options(),
+            ..ScanPlan::default()
+        };
+        plan.check_missing(dir, &self.files()?, progress)?;
+        Ok(plan)
+    }
+
     pub(crate) fn plan_scan_with_progress(
         &self,
         dir: &Path,
@@ -440,12 +476,7 @@ impl Project {
         };
         scan.walk("", 0)?;
         scan.plan.exports.sort();
-        for file in &scan.known {
-            progress.check()?;
-            if regular_source(dir, file).is_err() {
-                scan.plan.changes.missing.push(file.to_string());
-            }
-        }
+        scan.plan.check_missing(dir, &scan.known, progress)?;
         let mut root = Folder::default();
         for file in &scan.remaining {
             progress.check()?;

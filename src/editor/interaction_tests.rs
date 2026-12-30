@@ -982,3 +982,44 @@ fn address_error_outlives_the_popup_and_clears_on_correction_or_cancel() {
     w.wait_for(|w| w.board().dir == std::path::Path::new(&invalid));
     assert_eq!(border(&mut w), egui::Color32::from_gray(154));
 }
+
+#[test]
+fn same_folder_projects_restore_independent_card_positions_until_closed() {
+    use crate::project::{NamedProject, ProjectId, ProjectKind};
+    let mut w = Window::new();
+    let root = w._dir.path();
+    for i in 0..60 {
+        std::fs::write(root.join(format!("p{i:02}.jpg")), []).unwrap();
+    }
+    let mut b = Board::open(root.into(), Default::default()).unwrap();
+    b.save().unwrap();
+    let id = NamedProject::create(root, "B", ProjectKind::Root, b.project.clone())
+        .unwrap()
+        .info()
+        .id;
+    b.focus = Some(Source(Lane::Pending, 59));
+    b.reveal = true;
+    w.editor.install(b);
+    w.idle();
+    let last = w.rect("p59.jpg");
+    w.editor.open_project(id).unwrap();
+    w.wait_for(|w| w.editor.active_project() == Some(id));
+    let first = w.rect("p00.jpg");
+    let b = w.editor.board.as_mut().unwrap();
+    b.focus = Some(Source(Lane::Pending, 25));
+    b.reveal = true;
+    w.idle();
+    let middle = w.rect("p25.jpg");
+    w.editor.open_project(ProjectId::Default).unwrap();
+    w.idle();
+    assert_eq!(w.rect("p59.jpg"), last);
+    w.editor.open_project(id).unwrap();
+    w.idle();
+    assert_eq!(w.rect("p25.jpg"), middle);
+    w.editor.close_project(id).unwrap();
+    w.idle();
+    w.editor.open_project(id).unwrap();
+    w.wait_for(|w| w.editor.active_project() == Some(id));
+    assert_eq!(w.rect("p00.jpg"), first);
+    assert!(w.debug_outlines.is_empty());
+}

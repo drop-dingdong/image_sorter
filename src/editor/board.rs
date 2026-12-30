@@ -3,11 +3,11 @@ mod commands;
 #[cfg(test)]
 mod tests;
 
-use super::selection::Selection;
+use super::{selection::Selection, sessions::SessionId};
 use crate::project::history::{Order, Paths};
 use crate::project::{
-    Error, Group, ImportSettings, Insertions, Item, Panel, Project, Repair, ScanOptions, ScanPlan,
-    ScanProgress, storage::RecordTarget,
+    Error, Group, ImportSettings, Insertions, Item, NamedProject, NamedRecord, Panel, Project,
+    ProjectId, ProjectKind, Repair, ScanOptions, ScanPlan, ScanProgress, storage::RecordTarget,
 };
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -107,10 +107,32 @@ pub(super) struct Unsaved {
 
 const DEFAULT_PATTERN: &str = "a2b3";
 
+enum Record {
+    Default {
+        target: RecordTarget,
+        saved: Option<Vec<u8>>,
+    },
+    Named(NamedRecord),
+}
+
+impl Record {
+    fn kind(&self) -> ProjectKind {
+        match self {
+            Self::Default { .. } => ProjectKind::Root,
+            Self::Named(record) => record.info().kind,
+        }
+    }
+
+    fn exists(&self) -> bool {
+        !matches!(self, Self::Default { saved: None, .. })
+    }
+}
+
 pub struct Board {
+    pub(super) session: SessionId,
     /// 图片根目录，供扫描、预览及导出解析相对路径。
     pub dir: PathBuf,
-    record: RecordTarget,
+    record: Record,
     pub project: Project,
     pub path: Vec<usize>,
     pub missing: HashSet<String>,
@@ -124,7 +146,6 @@ pub struct Board {
     paths: Paths,
     undo: VecDeque<Snapshot>,
     redo: Vec<Snapshot>,
-    saved: Option<Vec<u8>>,
     // 保存时的排列加上之后导入的图片，与历史快照使用相同的插入规则。
     baseline: Project,
     // 清理也可能恰好撤掉所有未保存的新增图片。用真实保存状态判断 Unsaved。
@@ -137,6 +158,35 @@ pub struct Board {
 }
 
 impl Board {
+    pub(super) fn id(&self) -> ProjectId {
+        match &self.record {
+            Record::Default { .. } => ProjectId::Default,
+            Record::Named(record) => record.info().id,
+        }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        match &self.record {
+            Record::Default { .. } => "Default",
+            Record::Named(record) => &record.info().name,
+        }
+    }
+
+    pub(super) fn kind(&self) -> ProjectKind {
+        self.record.kind()
+    }
+
+    pub(super) fn read_named(
+        dir: PathBuf,
+        id: ProjectId,
+        order: ImportSettings,
+        progress: &ScanProgress,
+    ) -> Result<Self, Error> {
+        progress.check()?;
+        let (record, project) = NamedProject::open(&dir, id)?.into_parts();
+        Self::from_loaded(dir, Record::Named(record), project, order, progress)
+    }
+
     #[cfg(test)]
     pub fn open(dir: PathBuf, order: ImportSettings) -> Result<Self, Error> {
         Self::read(dir, order, &ScanProgress::default())
@@ -160,14 +210,33 @@ impl Board {
         progress: &ScanProgress,
     ) -> Result<Self, Error> {
         progress.check()?;
-        let mut project = match &saved {
+        let project = match &saved {
             Some(data) => Project::from_json(data)?,
             None => Project::default(),
         };
+        Self::from_loaded(
+            dir,
+            Record::Default {
+                target: record,
+                saved,
+            },
+            project,
+            order,
+            progress,
+        )
+    }
+
+    fn from_loaded(
+        dir: PathBuf,
+        record: Record,
+        mut project: Project,
+        order: ImportSettings,
+        progress: &ScanProgress,
+    ) -> Result<Self, Error> {
         let saved_scan = project.scan_options();
         let saved_order = project.clone();
-        let mut plan = project.plan_scan_with_progress(&dir, order, saved_scan, progress)?;
-        if saved.is_some() {
+        let mut plan = project.plan_for_kind(record.kind(), &dir, order, saved_scan, progress)?;
+        if record.exists() {
             plan.warn_on_upgrade(&project);
         }
         let first = plan
@@ -177,8 +246,9 @@ impl Board {
             .map(|(i, _)| Source(Lane::Pending, i));
         let changes = plan.changes;
         let order_dirty = !changes.added.is_empty();
-        let reveal = saved.is_some() && first.is_some();
+        let reveal = record.exists() && first.is_some();
         Ok(Self {
+            session: SessionId::new(),
             dir,
             record,
             saved_scan,
@@ -200,16 +270,19 @@ impl Board {
             paths: Paths::default(),
             undo: VecDeque::new(),
             redo: vec![],
-            saved,
             deadline: order_dirty.then(|| Instant::now() + Duration::from_secs(3)),
         })
     }
 
     #[cfg(test)]
     pub fn refresh(&mut self, order: ImportSettings) -> Result<(), Error> {
-        let plan = self
-            .project
-            .plan_scan(&self.dir, order, self.project.scan_options())?;
+        let plan = self.project.plan_for_kind(
+            self.kind(),
+            &self.dir,
+            order,
+            self.project.scan_options(),
+            &ScanProgress::default(),
+        )?;
         self.apply_scan(plan, true);
         Ok(())
     }
@@ -325,10 +398,12 @@ impl Board {
 
     pub fn save(&mut self) -> Result<(), Error> {
         self.deadline = None;
-        self.saved = Some(
-            self.record
-                .write(&self.project, Some(self.saved.as_deref()))?,
-        );
+        match &mut self.record {
+            Record::Default { target, saved } => {
+                *saved = Some(target.write(&self.project, Some(saved.as_deref()))?);
+            }
+            Record::Named(record) => record.write(&self.project)?,
+        }
         self.baseline = self.project.clone();
         self.saved_scan = self.project.scan_options();
         self.saved_order = self.project.clone();
@@ -385,7 +460,7 @@ impl Board {
     }
 
     pub(super) fn has_record(&self) -> bool {
-        self.saved.is_some()
+        self.record.exists()
     }
 
     // 仅在打开确认框时检查历史。导出规则独立于排序撤销，不能直接比较整个工程。

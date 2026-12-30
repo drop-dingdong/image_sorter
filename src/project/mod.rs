@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 pub use storage::RECORD;
+pub(crate) use storage::named::NamedRecord;
 pub use storage::named::{NamedProject, NamedRecovery, ProjectInfo, ProjectList, RecordIssue};
 pub(crate) const MAX_VERSION: u64 = 4;
 pub const MAX_GROUP_DEPTH: usize = 32;

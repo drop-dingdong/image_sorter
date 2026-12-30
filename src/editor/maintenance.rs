@@ -238,8 +238,8 @@ impl List {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Dialog {
+    session: super::sessions::SessionId,
     missing: List,
     candidates: Option<List>,
     confirm: bool,
@@ -257,8 +257,12 @@ pub(super) enum Action {
 impl Dialog {
     pub fn new(b: &Board) -> Self {
         Self {
+            session: b.session,
             missing: List::new(entries(b, false)),
-            ..Default::default()
+            candidates: None,
+            confirm: false,
+            job: None,
+            error: String::new(),
         }
     }
 
@@ -305,6 +309,9 @@ impl Dialog {
     }
 
     pub fn show(&mut self, ui: &Ui, b: &Board, cache: &mut Cache) -> Option<Action> {
+        if self.session != b.session {
+            return Some(Action::Close);
+        }
         let modal = egui::Modal::new("missing-images".into()).show(ui.ctx(), |ui| {
             ui.set_width(680.);
             let height = (ui.ctx().input(|i| i.content_rect().height()) - 310.).clamp(120., 380.);

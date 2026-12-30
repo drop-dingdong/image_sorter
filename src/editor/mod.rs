@@ -17,6 +17,7 @@ mod scan_job;
 mod scroll;
 mod search;
 mod selection;
+mod sessions;
 mod status;
 mod subfolders;
 #[cfg(target_os = "linux")]
@@ -36,6 +37,7 @@ pub struct Editor {
     directory: String,
     address: address::Address,
     board: Option<Board>,
+    background: Vec<Board>,
     message: String,
     confirm: Option<confirmation::Dialog>,
     export: Option<export::Dialog>,
@@ -116,7 +118,7 @@ impl Editor {
         };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             if ui.ctx().input(|i| i.viewport().close_requested())
-                && (self.dialog_open() || self.board.as_ref().is_some_and(Board::has_changes))
+                && (self.dialog_open() || self.boards().any(Board::has_changes))
             {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);

@@ -117,18 +117,27 @@ fn primary_release(ui: &Ui) -> Option<(egui::Pos2, egui::Modifiers)> {
     })
 }
 
-fn marquee(ui: &Ui, background: &egui::Response, origin: egui::Pos2) -> Option<Rect> {
+fn marquee(
+    ui: &Ui,
+    background: &egui::Response,
+    origin: egui::Pos2,
+    session: super::sessions::SessionId,
+) -> Option<Rect> {
     use egui::PointerButton::Primary;
     let id = background.id.with("start");
     let ctx = &background.ctx;
     if background.drag_started_by(Primary) {
         let start = ctx.input(|i| i.pointer.press_origin())? - origin.to_vec2();
-        ctx.data_mut(|d| d.insert_temp(id, start));
+        ctx.data_mut(|d| d.insert_temp(id, (session, start)));
     }
     if !background.dragged_by(Primary) && !background.drag_stopped_by(Primary) {
         return None;
     }
-    let start = ctx.data_mut(|d| d.get_temp::<egui::Pos2>(id))?;
+    let (owner, start) =
+        ctx.data_mut(|d| d.get_temp::<(super::sessions::SessionId, egui::Pos2)>(id))?;
+    if owner != session {
+        return None;
+    }
     let pointer = primary_release(ui)
         .map(|p| p.0)
         .or_else(|| background.interact_pointer_pos())?;
@@ -207,7 +216,7 @@ fn panel(
     } else {
         &[]
     };
-    let id = child.make_persistent_id((&b.dir, path));
+    let id = child.make_persistent_id((b.session, path));
     let viewport = child.available_rect_before_wrap();
     let background = child.interact(
         viewport
@@ -238,7 +247,7 @@ fn panel(
     scroll::show_rows(&mut child, id, n, cols, reveal, inserted, |ui, rows| {
         let pitch = vec2(CARD_WIDTH + gap, CARD_HEIGHT + ui.spacing().item_spacing.y);
         let origin = ui.max_rect().min - vec2(0., rows.start as f32 * pitch.y);
-        let band = marquee(ui, &background, origin);
+        let band = marquee(ui, &background, origin, b.session);
         if let Some(rect) = band {
             b.selection
                 .replace(lane, enclosed_cards(rect, pitch, cols, n));
@@ -571,7 +580,7 @@ fn breadcrumbs(ui: &mut Ui, board: &Board, actions: &mut Actions) -> egui::Pos2 
     let anchor = current.rect.left_top();
     // egui 可能把刚进入组后的两次点击算作三击。只接受发生在同一路径末段的连续点击。
     let rename = current.clicked() && {
-        let id = current.id.with(("last-click", &board.dir, &board.path));
+        let id = current.id.with(("last-click", board.session, &board.path));
         let now = ui.input(|i| i.time);
         let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
         let previous = ui.data_mut(|d| {

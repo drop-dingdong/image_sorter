@@ -13,8 +13,9 @@
 | 移动、成组、解组 | [工作区命令](../src/editor/board/commands.rs)、[工程模型](../src/project/mod.rs) | 由工程模型验证位置和分组约束。一次批量操作只记一步历史 |
 | 撤销、重做、刷新 | [工作区状态](../src/editor/board.rs)、[排列快照](../src/project/history.rs) | 每步关联操作前后的选择、焦点和分组路径。刷新发现的新图在撤销后仍可用 |
 | 面板布局和拖放 | [工作区视图](../src/editor/view.rs)、[滚动定位](../src/editor/scroll.rs) | 视图计算命中位置和动作，编辑器负责提交命令 |
-| 图片卡片与预览 | [卡片](../src/editor/cards.rs)、[缓存](../src/editor/cache.rs)、[解码](../src/editor/decode.rs)、[大图](../src/editor/viewer.rs) | 主面板、查找和缺失管理共用卡片绘制。缓存按工程和相对路径区分图片 |
+| 图片卡片与预览 | [卡片](../src/editor/cards.rs)、[缓存](../src/editor/cache.rs)、[解码](../src/editor/decode.rs)、[大图](../src/editor/viewer.rs) | 主面板、查找和缺失管理共用卡片绘制。同一图片目录的会话共享预览缓存，换目录后旧结果失效 |
 | 递归导入 | [扫描](../src/project/scan.rs)、[后台任务](../src/editor/scan_job.rs)、[子目录预览](../src/editor/subfolders.rs) | 预览只产生扫描计划，确认应用后才改变当前工程 |
+| 工程会话 | [切换与关闭](../src/editor/sessions.rs)、[打开与确认](../src/editor/confirmation.rs) | 按工程 ID 复用已打开的工作区，按会话 ID 隔离浏览位置和后台结果 |
 | 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |
@@ -62,13 +63,21 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 ## 排序工程模型（开发接口）
 
-默认的 [工程窗口](../src/editor/mod.rs) 使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录，`RecordTarget` 保存本次打开的主记录位置，所有备份与恢复操作按该位置计算。桌面编辑器当前只接入默认记录。
+[工程窗口](../src/editor/mod.rs)使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录。默认工程持有 `RecordTarget` 与原始字节，命名工程持有 `NamedRecord`。两者各自维护保存基线。桌面界面目前仅提供默认工程入口。
 
 - `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找支持的图片文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
 - `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 和 4 通过 `recursion` 字段保存这些设置。
 - `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器在后台按本次导入偏好生成扫描结果，确认后再合并到当前工程和编辑历史。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
 - `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组可在 Ordered 与 Pending 之间移动。`pending()` 返回 `&[Item]`，`ungroup_pending(index)` 可解开暂存组。`group`、`ungroup` 和 `rename_group` 用于管理分组。
 - `save(dir)` 保存 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。没有暂存组时 `pending` 写成路径字符串数组，含暂存组时整列采用与 `ordered` 相同的项目结构。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。损坏记录会阻止常规保存，可通过编辑器的恢复提示处理。请避免多个实例同时写入同一工程。
+
+### 同目录会话开发接口
+
+- 在编辑器中打开目录后调用 [`Editor::open_project(id)`](../src/editor/sessions.rs)。已打开的工程立即激活，未打开的工程异步读取。`Ok(())` 表示请求已接受，等待后续界面帧完成扫描和确认。通过 `active_project()` 查询前台 ID，`open_projects()` 按最近使用顺序遍历，包括前台。标签显示顺序尚未定义。
+- 每次打开都分配新的 `SessionId`。切换只移动已有 [Board](../src/editor/board.rs)，保留选择、焦点、分组路径、历史、待保存状态和计时。卡片滚动按会话、面板和组路径定位。图片缓存按目录共享，查看、查找、拖放或对话框操作期间暂不切换。
+- [打开与确认](../src/editor/confirmation.rs)核对同目录打开请求的发起会话，成功后才加入新工作区。默认工程沿用原恢复提示。损坏命名工程保留原工作区并报告失败，恢复仍使用下文的库接口。[刷新计划](../src/editor/subfolders.rs)和[缺失管理](../src/editor/maintenance.rs)绑定发起会话。根工程发现新图，相册只检查现有成员。
+- `close_project(id)` 拒绝关闭含未保存修改的工程。关闭前台会回到最近使用的后台工程。退出或重新打开目录时列出所有未保存工程，选择保存时逐份复核。部分失败时保留窗口和编辑，重试只处理仍有修改的工程。
+- 运行 `cargo test --locked --lib session_tests` 验证[会话切换与保存](../src/editor/confirmation/session_tests.rs)，`cargo test --locked --lib same_folder_projects` 验证 egui 滚动状态，`cargo test --locked --lib completed_preview` 验证迟到的扫描计划被丢弃。
 
 ### 命名工程开发接口
 

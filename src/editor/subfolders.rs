@@ -6,6 +6,7 @@ use crate::project::{ImportSettings, Item, MAX_GROUP_DEPTH, ScanOptions, ScanPla
 use egui::{ScrollArea, Ui};
 
 pub(super) struct Dialog {
+    session: super::sessions::SessionId,
     options: ScanOptions,
     job: Option<ScanJob<(ScanPlan, Validation)>>,
     plan: Option<(ScanPlan, Validation)>,
@@ -23,6 +24,7 @@ impl Dialog {
             options.depth = 1;
         }
         let mut dialog = Self {
+            session: board.session,
             options,
             job: None,
             plan: None,
@@ -38,13 +40,14 @@ impl Dialog {
     fn start(&mut self, board: &Board, order: ImportSettings) {
         let project = board.project.clone();
         let root = board.dir.clone();
+        let kind = board.kind();
         let options = self.options;
         self.error.clear();
         // 同一组选项重新预览时保留上次结果，任务结束前不得应用。
         let mut checked = self.paths.clone();
         match ScanJob::spawn(move |progress| {
             let plan = project
-                .plan_scan_with_progress(&root, order, options, progress)
+                .plan_for_kind(kind, &root, order, options, progress)
                 .map_err(|e| e.to_string())?;
             checked.check(&root, progress).map_err(|e| e.to_string())?;
             Ok((plan, checked))
@@ -58,7 +61,7 @@ impl Dialog {
     }
 
     pub fn show(&mut self, ui: &Ui, board: &Board, order: ImportSettings) -> bool {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.session != board.session || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.plan = None;
             return true;
         }
@@ -258,7 +261,7 @@ impl Dialog {
     }
 
     pub fn finish(self, board: &mut Board, cache: &mut Cache) -> Option<String> {
-        if self.job.is_some() {
+        if self.session != board.session || self.job.is_some() {
             return None;
         }
         let (plan, checked) = self.plan?;
@@ -306,6 +309,7 @@ mod tests {
             .plan_scan(dir.path(), Default::default(), options)
             .unwrap();
         let dialog = Dialog {
+            session: board.session,
             options,
             plan: Some((plan, Validation::default())),
             paths: Validation::default(),
@@ -410,5 +414,21 @@ mod tests {
         assert!(dialog.plan.is_some());
         assert!(dialog.finish(&mut board, &mut Cache::default()).is_none());
         assert!(board.project.pending().is_empty() && !board.has_changes());
+    }
+
+    #[test]
+    fn completed_preview_cannot_modify_a_reopened_session_or_its_cache() {
+        let (dir, old, dialog) = fixture();
+        let mut reopened = Board::open(dir.path().into(), Default::default()).unwrap();
+        assert_eq!(old.id(), reopened.id());
+        assert_ne!(old.session, reopened.session);
+        assert!(dialog.plan.is_some());
+        assert!(
+            dialog
+                .finish(&mut reopened, &mut Cache::default())
+                .is_none()
+        );
+        assert!(reopened.project.pending().is_empty());
+        assert!(!reopened.has_changes());
     }
 }

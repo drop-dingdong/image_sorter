@@ -71,13 +71,18 @@ impl Editor {
             }
         }
         let subfolders = ui
-            .add_enabled_ui(self.board.is_some(), |ui| {
-                ui.add_sized([SUBFOLDERS, 24.], Button::new(label))
-                    .on_hover_text(
-                        "Preview subfolders and change the scan depth for the open project.",
-                    )
-                    .clicked()
-            })
+            .add_enabled_ui(
+                self.board
+                    .as_ref()
+                    .is_some_and(|b| b.kind().discovers_images()),
+                |ui| {
+                    ui.add_sized([SUBFOLDERS, 24.], Button::new(label))
+                        .on_hover_text(
+                            "Preview subfolders and change the scan depth for the open project.",
+                        )
+                        .clicked()
+                },
+            )
             .inner;
         if let Some(b) = &self.board {
             let refresh =

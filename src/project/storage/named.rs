@@ -43,10 +43,15 @@ pub struct ProjectList {
 
 /// 一个已打开的命名工程，保存基线和来源于文件的身份仅由存储层维护。
 pub struct NamedProject {
+    record: NamedRecord,
+    pub project: Project,
+}
+
+/// 编辑器接管排列后，记录身份与冲突检测基线仍由存储层持有。
+pub(crate) struct NamedRecord {
     root: PathBuf,
     info: ProjectInfo,
     saved: Vec<u8>,
-    pub project: Project,
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> Error {
@@ -344,11 +349,15 @@ use super::lock_directory as write_lock;
 
 impl NamedProject {
     pub fn info(&self) -> &ProjectInfo {
-        &self.info
+        self.record.info()
     }
 
     pub fn image_root(&self) -> &Path {
-        &self.root
+        &self.record.root
+    }
+
+    pub(crate) fn into_parts(self) -> (NamedRecord, Project) {
+        (self.record, self.project)
     }
 
     /// 创建时复制传入的排列，不扫描图片，也不保存来源工程。
@@ -396,10 +405,12 @@ impl NamedProject {
         let stage = super::staged_record(&dir, &saved)?;
         super::publish(&id.record_path(root), stage, None)?;
         Ok(Self {
-            root: root.into(),
-            info,
+            record: NamedRecord {
+                root: root.into(),
+                info,
+                saved,
+            },
             project,
-            saved,
         })
     }
 
@@ -411,17 +422,29 @@ impl NamedProject {
         directory(root, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let (info, project, saved) = read(id, &id.record_path(root))?;
         Ok(Self {
-            root: root.into(),
-            info,
+            record: NamedRecord {
+                root: root.into(),
+                info,
+                saved,
+            },
             project,
-            saved,
         })
     }
 
     /// 写回原 ID，拒绝覆盖打开后被外部替换或删除的记录。
     pub fn save(&mut self) -> Result<()> {
-        self.project.files()?;
-        let data = encode(&self.info, &self.project)?;
+        self.record.write(&self.project)
+    }
+}
+
+impl NamedRecord {
+    pub(crate) fn info(&self) -> &ProjectInfo {
+        &self.info
+    }
+
+    pub(crate) fn write(&mut self, project: &Project) -> Result<()> {
+        project.files()?;
+        let data = encode(&self.info, project)?;
         let dir = directory(&self.root, false)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

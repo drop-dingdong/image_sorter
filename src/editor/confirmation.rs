@@ -1,9 +1,12 @@
 //! 切换工程和关闭窗口共用保存流程。替代工程准备好后才释放当前工程。
-use super::{Board, Editor, board::OrderChange, scan_job::ScanJob};
-use crate::project::{Error, ImportSettings, MAX_VERSION, ScanProgress, storage::Recovery};
+use super::{Board, Editor, board::OrderChange, scan_job::ScanJob, sessions::SessionId};
+use crate::project::{
+    Error, ImportSettings, MAX_VERSION, ProjectId, ScanProgress, storage::Recovery,
+};
 use egui::{Color32, Ui};
 use std::{path::PathBuf, sync::Arc};
 
+#[derive(Clone)]
 pub(super) enum Next {
     Open(PathBuf),
     Close,
@@ -38,6 +41,7 @@ enum OpenResult {
 
 enum Mode {
     Open,
+    Named(ProjectId),
     StartFresh,
     Restore(Arc<Recovery>),
 }
@@ -63,6 +67,7 @@ fn prepare(
             recovery = Some(r);
             board
         }
+        Mode::Named(id) => Board::read_named(dir, id, order, progress),
         Mode::StartFresh => Board::read(dir, order, progress),
         Mode::Open => {
             let result = Board::read(dir.clone(), order, progress);
@@ -94,6 +99,8 @@ fn prepare(
 }
 
 pub(super) struct Dialog {
+    // 同目录追加工程时绑定发起会话，贯穿扫描、备份提示和确认。
+    parent: Option<SessionId>,
     prompt: Prompt,
     error: Option<String>,
 }
@@ -191,9 +198,13 @@ impl Dialog {
                 } else {
                     "Save before closing?"
                 });
-                for line in details {
-                    ui.label(line);
-                }
+                egui::ScrollArea::vertical()
+                    .max_height(240.)
+                    .show(ui, |ui| {
+                        for line in details {
+                            ui.label(line);
+                        }
+                    });
                 if *settings_only {
                     ui.label("The order is unchanged. Discard leaves image files untouched.");
                 } else {
@@ -276,13 +287,27 @@ impl Dialog {
 
 impl Editor {
     pub(super) fn request(&mut self, next: Next) {
-        if let Some(board) = self.board.as_ref().filter(|b| b.has_changes()) {
+        let changed: Vec<_> = self.boards().filter(|b| b.has_changes()).collect();
+        if !changed.is_empty() {
+            let mut lines = Vec::new();
+            for board in &changed {
+                let mut summary = details(board);
+                if !self.background.is_empty() || board.id() != ProjectId::Default {
+                    summary[0] = format!(
+                        "{} · {}",
+                        board.name(),
+                        board.id().record_path(&board.dir).display()
+                    );
+                }
+                lines.extend(summary);
+            }
             self.confirm = Some(Dialog {
+                parent: None,
                 prompt: Prompt::Save {
                     next,
-                    settings_only: !board.order_dirty,
-                    scan_changed: board.scan_changed(),
-                    details: details(board),
+                    settings_only: changed.iter().all(|b| !b.order_dirty),
+                    scan_changed: changed.iter().any(|b| b.scan_changed()),
+                    details: lines,
                 },
                 error: None,
             });
@@ -291,40 +316,52 @@ impl Editor {
         }
     }
 
-    fn install(&mut self, b: Board) {
-        self.message = format!("{} new", b.new_files.len());
-        self.board = Some(b);
-        self.restore_directory();
-        self.drag = None;
-        self.viewer = None;
-        self.cache.clear();
-    }
-
     fn open(&mut self, dir: PathBuf) {
-        self.start_open(dir, Mode::Open);
+        if let Err(message) = self.start_open(dir, Mode::Open, None) {
+            self.message = message;
+        }
     }
 
-    fn start_open(&mut self, dir: PathBuf, mode: Mode) {
+    pub(super) fn start_project_open(&mut self, id: ProjectId) -> Result<(), String> {
+        let active = self.board.as_ref().ok_or("Open a folder first.")?;
+        let mode = match id {
+            ProjectId::Default => Mode::Open,
+            _ => Mode::Named(id),
+        };
+        self.start_open(active.dir.clone(), mode, Some(active.session))
+    }
+
+    fn start_open(
+        &mut self,
+        dir: PathBuf,
+        mode: Mode,
+        parent: Option<SessionId>,
+    ) -> Result<(), String> {
         let recovery = match &mode {
             Mode::Restore(r) => Some(r.clone()),
             _ => None,
         };
         let order = self.prefs.initial;
         let root = dir.clone();
-        match ScanJob::spawn(move |progress| prepare(root, order, mode, progress)) {
-            Ok(job) => {
-                self.confirm = Some(Dialog {
-                    prompt: Prompt::Opening { dir, job, recovery },
-                    error: None,
-                })
-            }
-            Err(e) => self.open_failed(recovery, e.to_string()),
-        }
+        let job = ScanJob::spawn(move |progress| prepare(root, order, mode, progress))
+            .map_err(|e| e.to_string())?;
+        self.confirm = Some(Dialog {
+            parent,
+            prompt: Prompt::Opening { dir, job, recovery },
+            error: None,
+        });
+        Ok(())
     }
 
-    fn open_failed(&mut self, recovery: Option<Arc<Recovery>>, message: String) {
+    fn open_failed(
+        &mut self,
+        parent: Option<SessionId>,
+        recovery: Option<Arc<Recovery>>,
+        message: String,
+    ) {
         if let Some(r) = recovery {
             self.confirm = Some(Dialog {
+                parent,
                 prompt: Prompt::Recover(r),
                 error: Some(format!("Restore failed. {message}")),
             });
@@ -335,37 +372,49 @@ impl Editor {
 
     fn poll_open(&mut self) -> bool {
         let Some(Dialog {
+            parent,
             prompt: Prompt::Opening { job, recovery, .. },
             ..
         }) = &self.confirm
         else {
             return false;
         };
+        let parent = *parent;
+        if !self.still_current(parent) {
+            self.confirm = None;
+            return true;
+        }
         let Some(result) = job.poll() else {
             return false;
         };
         let recovery = recovery.clone();
         self.confirm = None;
         match result {
-            Err(message) => self.open_failed(recovery, message),
+            Err(message) => self.open_failed(parent, recovery, message),
             Ok(OpenResult::Backup(r)) => {
                 self.confirm = Some(Dialog {
+                    parent,
                     prompt: Prompt::Recover(Arc::new(r)),
                     error: None,
                 })
             }
             Ok(OpenResult::Ready(ready)) if !ready.board.notices.is_empty() => {
                 self.confirm = Some(Dialog {
+                    parent,
                     prompt: Prompt::Review(ready),
                     error: None,
                 });
             }
-            Ok(OpenResult::Ready(ready)) => self.accept_open(*ready),
+            Ok(OpenResult::Ready(ready)) => self.accept_open(parent, *ready),
         }
         true
     }
 
-    fn accept_open(&mut self, ready: Prepared) {
+    fn still_current(&self, parent: Option<SessionId>) -> bool {
+        parent.is_none_or(|id| self.board.as_ref().is_some_and(|b| b.session == id))
+    }
+
+    fn accept_open(&mut self, parent: Option<SessionId>, ready: Prepared) {
         let Prepared {
             mut board,
             recovery,
@@ -382,7 +431,7 @@ impl Editor {
                 }
                 Ok(None) => warning = Some("Backup restored".into()),
                 Err(e) => {
-                    self.open_failed(Some(r), e.to_string());
+                    self.open_failed(parent, Some(r), e.to_string());
                     return;
                 }
             }
@@ -390,7 +439,11 @@ impl Editor {
         if board.order_dirty {
             board.changed();
         }
-        self.install(board);
+        if parent.is_some() {
+            self.activate(board);
+        } else {
+            self.install(board);
+        }
         if let Some(message) = warning {
             self.message = message;
         }
@@ -398,9 +451,13 @@ impl Editor {
 
     // 只有成功保存或明确放弃修改才允许退出。
     fn resolve(&mut self, choice: Choice) -> bool {
-        let Some(mut dialog) = self.confirm.take() else {
+        let Some(dialog) = self.confirm.take() else {
             return false;
         };
+        let parent = dialog.parent;
+        if !self.still_current(parent) {
+            return false;
+        }
         match (&dialog.prompt, choice) {
             (Prompt::Opening { .. }, Choice::Cancel) => {
                 self.restore_directory();
@@ -409,17 +466,29 @@ impl Editor {
             (_, Choice::Cancel) => self.restore_directory(),
             (Prompt::Review(_), Choice::Accept) => {
                 if let Prompt::Review(ready) = dialog.prompt {
-                    self.accept_open(*ready);
+                    self.accept_open(parent, *ready);
                 }
             }
             (Prompt::Save { next, .. }, action @ (Choice::Save | Choice::Discard)) => {
                 if matches!(action, Choice::Save) {
-                    let Some(b) = self.board.as_mut() else {
-                        return false;
-                    };
-                    if let Err(e) = b.save() {
-                        dialog.error = Some(format!("Save failed. {e}"));
-                        self.confirm = Some(dialog);
+                    let mut failures = Vec::new();
+                    for b in self
+                        .board
+                        .iter_mut()
+                        .chain(self.background.iter_mut().rev())
+                    {
+                        if b.has_changes()
+                            && let Err(e) = b.save()
+                        {
+                            failures.push(format!("{} · {e}", b.name()));
+                        }
+                    }
+                    if !failures.is_empty() {
+                        // 已成功的工程不再显示为待保存，重试只处理仍有修改的工程。
+                        self.request(next.clone());
+                        if let Some(retry) = &mut self.confirm {
+                            retry.error = Some(format!("Save failed. {}", failures.join("\n")));
+                        }
                         return false;
                     }
                 }
@@ -427,15 +496,20 @@ impl Editor {
                     Next::Open(dir) => self.open(dir.clone()),
                     Next::Close => {
                         self.board = None;
+                        self.background.clear();
                         return true;
                     }
                 }
             }
             (Prompt::Recover(r), Choice::Restore) => {
-                self.start_open(r.dir.clone(), Mode::Restore(r.clone()));
+                if let Err(e) = self.start_open(r.dir.clone(), Mode::Restore(r.clone()), parent) {
+                    self.open_failed(parent, Some(r.clone()), e);
+                }
             }
             (Prompt::Recover(r), Choice::StartFresh) if r.missing() => {
-                self.start_open(r.dir.clone(), Mode::StartFresh);
+                if let Err(e) = self.start_open(r.dir.clone(), Mode::StartFresh, parent) {
+                    self.open_failed(parent, Some(r.clone()), e);
+                }
             }
             _ => self.confirm = Some(dialog),
         }
@@ -474,7 +548,7 @@ mod tests {
     use std::fs;
     use tempfile::{TempDir, tempdir};
 
-    fn wait_for_open(editor: &mut Editor) {
+    pub(super) fn wait_for_open(editor: &mut Editor) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while matches!(
             editor.confirm.as_ref().map(|d| &d.prompt),
@@ -488,7 +562,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> (TempDir, Editor) {
+    pub(super) fn fixture() -> (TempDir, Editor) {
         let dir = tempdir().unwrap();
         for file in ["a.jpg", "b.jpg", "c.jpg"] {
             fs::write(dir.path().join(file), []).unwrap();
@@ -952,3 +1026,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod session_tests;
