@@ -1,12 +1,22 @@
-# 开发交接 · 18.4.3
+# 开发交接 · 18.4.6
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.4.3 向已有相册提交图片**。第二次完整人工体验已通过。路线图下一阶段为 18.5.1 资源与多重引用。
+在 **`feature/multi-project`** 已完成 **18.4.4–6 工程管理与相册归属调整**，待用户试用。18.4.3 第二次完整人工体验已通过。下一阶段为 18.5.1 资源与多重引用。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
+
+## 18.4.4–6 交付与验证
+
+- 18.4.4 的 [Projects](../src/editor/projects/tree.rs) 展示两层来源树，展开与当前工程独立。顶部放目录操作，行内打开或切换，下方标出当前工程并保留复制、改名、变更来源和移除。用户已说明复制与改名属于同一项布局反馈。
+- 18.4.5 将根工程的新建与追加放在 **Album** 菜单，**Reset order** 独立放在工程栏。公共入口继续使用 **Projects → Directory images**。[标签](../src/editor/projects/tabs.rs)按打开顺序显示，当前项加蓝框。刷新启动帧沿用工作区的输入锁定和透明度。
+- 18.4.6 在逐个改来源之外提供 **Unassign all…** 和二次确认。[批量操作](../src/editor/projects/removal.rs)只保存各相册来源，部分成功后取消保留已完成的变更。重试只处理剩余项，最终迁出前在写锁内复查。记录格式不变。
+- 运行 `cargo test --locked --lib project_management` 验证折叠树、菜单 Esc、单标签及多标签用按钮和 F5 刷新、预览后新增关联、需恢复的备份、部分失败重试与后台标签历史。初测发现卡片切换后偏移 1 像素，关闭按钮改为 20 × 20 后原位置断言通过。
+- Linux 本地常规测试 272 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 252 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。因涉及命名存储，推送按 [CI 策略](packages.md#ci-何时生成测试包)自动验证三平台打包。
+- 800 × 540 的 Xvfb 窗口使用示例副本，检查多个根工程、长相册名、目录操作和当前工程分区。实际移除命名根工程后，两份关联相册归入 Unassigned，核对根记录迁出、相册排列保留、无关相册记录和原图字节未变。
+- 待实机体验工程树与各操作的归属、根工程 Album 菜单与独立重置、刷新时的标签外观，以及在临时目录批量转为未分配并保留未保存编辑。单标签关闭摘要、关闭最后一个工程后的目录保留继续留在[候选清单](low-priority.md)。
 
 ## 18.4.3 交付与验证
 
@@ -20,9 +30,9 @@
 
 ## 上轮验收与下一步
 
-用户已确认 18.4.3 验收通过，结果基本符合预期。Projects 的归属分组、操作区布局、Add to album 外部入口，以及复制与改名的操作对象已记入[中等优先级清单](low-priority.md#中等优先级)。其中复制与改名的具体入口尚未确定。是否在 18.5.1 前安排一次界面整理仍待讨论。
+用户已确认 18.4.3 验收通过，结果基本符合预期。同意在进入 18.5.1 前完成上述三步调整。
 
-用户已确认 18.4.2 的五项体验全部通过，包括公共入口、变更归属、保留未保存编辑、重置和移除根工程。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52885288704)三平台测试和打包通过。重置入口、批量解除归属和刷新闪烁记为[中等优先级](low-priority.md#中等优先级)，后续处理。
+用户已确认 18.4.2 的五项体验全部通过，包括公共入口、变更归属、保留未保存编辑、重置和移除根工程。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52885288704)三平台测试和打包通过。重置入口、批量解除归属和刷新闪烁已在 18.4.5–6 处理。
 
 用户已确认 18.4.1 全部体验项目通过，包括[从根工程创建相册、移出成员与独立刷新](user-guide.md#建立相册和移出成员)。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52773896807)的 Linux、Windows 任务通过，macOS 任务取消。
 

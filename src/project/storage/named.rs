@@ -513,12 +513,14 @@ impl NamedRecord {
             if info == &self.info {
                 return Ok(());
             }
-            let list = ProjectList::discover(&self.root)?;
-            if info.kind != self.info.kind {
-                list.check_source(info.kind)?;
-            }
+            // 转为未分配不依赖其他记录。批量解除关联时避免逐项重读整个目录。
             if info.name != self.info.name {
-                list.check_name(&info.name, Some(self.info.id))?;
+                ProjectList::discover(&self.root)?.check_name(&info.name, Some(self.info.id))?;
+            }
+            if info.kind != self.info.kind
+                && matches!(info.kind, ProjectKind::Album(AlbumSource::Root(_)))
+            {
+                ProjectList::discover(&self.root)?.check_source(info.kind)?;
             }
         }
         if self.saved != data {

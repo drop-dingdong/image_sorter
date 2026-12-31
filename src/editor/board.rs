@@ -224,14 +224,14 @@ impl Board {
         record.change_source(source)
     }
 
-    pub(super) fn remove_project(&self) -> Result<PathBuf, Error> {
+    pub(super) fn removal_record(&self) -> Result<&NamedRecord, Error> {
         let Record::Named(record) = &self.record else {
             return Err(Error::Position);
         };
         if self.has_changes() {
             return Err(std::io::Error::other("Save changes before removing this project.").into());
         }
-        record.remove()
+        Ok(record)
     }
 
     pub(super) fn apply_reset(&mut self, project: Project) -> Result<bool, Error> {

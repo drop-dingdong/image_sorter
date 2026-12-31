@@ -1,7 +1,7 @@
-//! 移除只迁出当前记录。用户先在各相册中确认并保存来源，无需跨记录提交。
+//! 批量转为未分配前检查预览。实际迁出根记录时在写锁内复核已无关联。
 use super::{
-    AlbumSource, NamedRecord, ProjectKind, ProjectList, RecordTarget, Result, decode, directory,
-    invalid, read_record,
+    AlbumSource, NamedRecord, ProjectInfo, ProjectKind, ProjectList, RecordTarget, Result, decode,
+    directory, invalid, read_record,
 };
 use crate::project::storage::verify;
 use std::{
@@ -17,25 +17,32 @@ pub(super) fn destination(main: &Path) -> PathBuf {
 }
 
 impl NamedRecord {
-    pub(crate) fn remove(&self) -> Result<PathBuf> {
-        let dir = directory(&self.root, false)?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        let _lock = super::write_lock(&dir)?;
+    pub(crate) fn check_removal(&self, expected: &[ProjectInfo]) -> Result<bool> {
         let target = RecordTarget {
             main: self.info.id.record_path(&self.root),
         };
-        debug_assert_eq!(target.directory(), dir);
+        if super::occupied(&destination(&target.main))? {
+            return Err(invalid(
+                "The destination for removed records is already occupied.",
+            ));
+        }
         if self.info.kind == ProjectKind::Root {
-            // 对话框打开后可能有新相册，必须重新发现。能确定归属的失效来源不阻止无关操作。
             let list = ProjectList::discover(&self.root)?;
-            let known = list.projects.iter().chain(&list.recoverable);
-            if known
-                .clone()
-                .any(|p| p.kind == ProjectKind::Album(AlbumSource::Root(self.info.id)))
-            {
-                return Err(invalid("Change the source of all linked albums first."));
+            let linked = ProjectKind::Album(AlbumSource::Root(self.info.id));
+            if list.recoverable.iter().any(|p| p.kind == linked) {
+                return Err(invalid("Restore linked album backups first."));
             }
+            if list
+                .projects
+                .iter()
+                .filter(|p| p.kind == linked)
+                .ne(expected)
+            {
+                return Err(invalid(
+                    "Linked albums changed. Reopen Projects and review the list.",
+                ));
+            }
+            let known = list.projects.iter().chain(&list.recoverable);
             let paths: std::collections::HashSet<_> =
                 known.map(|p| p.id.record_path(&self.root)).collect();
             if list.issues.iter().any(|issue| !paths.contains(&issue.path)) {
@@ -52,12 +59,26 @@ impl NamedRecord {
         }
         verify(&target.main, Some(&self.saved))?;
         verify(&backup, prior.as_deref())?;
+        Ok(prior.is_some())
+    }
+
+    pub(crate) fn remove(&self) -> Result<PathBuf> {
+        let dir = directory(&self.root, false)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        let _lock = super::write_lock(&dir)?;
+        let target = RecordTarget {
+            main: self.info.id.record_path(&self.root),
+        };
+        debug_assert_eq!(target.directory(), dir);
+        let has_backup = self.check_removal(&[])?;
+        let backup = target.backup();
         // 新目录排斥同名文件或链接。先移备份，最后移主记录，中断后仍可手动找回。
         let dest = destination(&target.main);
         fs::create_dir(&dest)?;
         let relocate = |path: &Path| fs::rename(path, dest.join(path.file_name().unwrap()));
         let move_records = || -> Result<()> {
-            if prior.is_some() {
+            if has_backup {
                 relocate(&backup)?;
             }
             verify(&target.main, Some(&self.saved))?;

@@ -28,20 +28,22 @@ impl Picker {
         }
     }
 
-    pub(super) fn from_root(board: &Board, list: &ProjectList) -> Manage {
+    pub(super) fn from_root(board: &Board) -> Manage {
         match Project::member_paths(&board.album_items(None)) {
-            Ok(paths) => Manage::Albums(Self::new(AlbumSource::Root(board.id()), paths, list)),
+            Ok(paths) => Self::discover(board.dir.clone(), AlbumSource::Root(board.id()), paths),
             Err(e) => Manage::Failed(e.to_string()),
         }
     }
 
     pub(super) fn from_directory(dir: PathBuf, paths: Vec<String>) -> Manage {
+        Self::discover(dir, AlbumSource::Directory, paths)
+    }
+
+    fn discover(dir: PathBuf, source: AlbumSource, paths: Vec<String>) -> Manage {
         Manage::work(move |_| {
             let list = ProjectList::discover(&dir).map_err(|e| e.to_string())?;
             Ok(Action::Manage(Manage::Albums(Self::new(
-                AlbumSource::Directory,
-                paths,
-                &list,
+                source, paths, &list,
             ))))
         })
     }

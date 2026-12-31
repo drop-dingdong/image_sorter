@@ -83,6 +83,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - [打开与确认](../src/editor/confirmation.rs)核对同目录打开请求的发起会话，成功后才加入新工作区。默认或命名记录需要恢复时先按备份准备工作区，扫描及提示通过后再复核原文并恢复。打开目录时若一份记录不可用，可改选同目录其他工程。[刷新计划](../src/editor/subfolders.rs)和[缺失管理](../src/editor/maintenance.rs)绑定发起会话。根工程发现新图，相册只检查现有成员。
 - `close_project(id)` 拒绝关闭含未保存修改的工程。关闭前台会回到最近使用的后台工程。退出或重新打开目录时列出所有未保存工程，选择保存时逐份复核。部分失败时保留窗口和编辑，重试只处理仍有修改的工程。
 - [工程管理](../src/editor/projects.rs)在后台发现列表和扫描新根工程。复制直接使用当前快照，创建成功后用 `Board::created` 建立干净会话，避免重新扫描。改名在存储写锁内复核重名与保存基线。标签关闭弹窗只处理目标 ID。[本机偏好](../src/editor/preferences.rs)按目录记忆最近成功激活的命名工程。
+- [工程树](../src/editor/projects/tree.rs)按来源 ID 将发现结果分组，保留名称顺序。展开状态只影响显示。工程栏的 Album 菜单以当前根工程为来源，提交目标仍在后台发现。[标签](../src/editor/projects/tabs.rs)按打开顺序显示，切换和关闭使用目标工程 ID。Reset order 使用前台会话。
 - [多标签保存](../src/editor/saving.rs)汇总各会话的写入结果。Save all 和退出、打开目录时的批量确认共用 `save_all`。自动保存沿用各自的排序倒计时，界面按到期时间请求重绘，同一帧逐份写入。保存失败在对应 Board 留下错误信息，阻止下次自动写入，手动重试成功后清除。仅修改设置不启动倒计时。运行 `cargo test --locked --lib -- autosave save_all save_shortcut closing_background` 验证。
 - 相册刷新将已核对的文件元数据交给[缓存](../src/editor/cache.rs)，不再读取其他标签的图片。运行 `cargo test --locked --lib album` 检查创建、移出、刷新、缓存、版本往返及撤销重做。
 - 运行 `cargo test --locked --lib -- project_tabs project_picker` 检查标签、派生、新建、改名、关闭和恢复的 egui 交互。
@@ -96,6 +97,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - `NamedProject::create(root, name, kind, project)` 直接保存传入的排列快照。使用 `info().id` 获取稳定 ID。公共入口和 Default 在相册来源中分别表示为 `AlbumSource::Directory` 和 `AlbumSource::Root(ProjectId::Default)`。
 - `NamedProject::open(root, id)` 加载指定记录，不隐式扫描。修改 `project` 后用命名工程自身的 `save()` 写回。不要用默认工程的全目录刷新为相册引入新成员。
 - `NamedProject::change_source(source)` 与改名共用元数据写入流程，保留未保存排列。[移除](../src/project/storage/named/removal.rs)重查有效、可恢复及异常记录，将命名工程迁至独立目录。工作区只在成功后关闭标签。
+- [批量解除归属](../src/editor/projects/removal.rs)只处理已确认的清单。打开的相册通过原会话写入，关闭的相册通过临时 NamedProject 写入。成功一项才推进一项，重试按剩余清单复查。最终迁出前在写锁内要求关联清单为空。运行 `cargo test --locked --lib project_management` 验证工程树、入口、刷新和移除。
 - [追加到相册](../src/editor/projects/transfer.rs)使用打开标签的快照或后台读取的临时工作区。确认时通过 `NamedRecord::verify_current` 核对目标记录。相册撤销和重做恢复成员及子目录路径标记，根工程扫描设置仍独立。运行 `cargo test --locked --lib -- album_transfer album_addition` 检查追加和冲突处理。
 - [命名恢复](../src/project/storage/named/recovery.rs)使用 `NamedRecovery::find(root, id)` 获取确认用快照。`info()` 提供备份中的工程信息，`missing()` 区分主记录缺失和损坏。取消时放弃快照。确认后调用 `restore()`，返回另存的损坏原文路径或 `None`。成功后用 `NamedProject::open` 重新建立保存基线。
 - [身份和版本检查](../src/project/storage/header.rs)逐字段识别错误配对和不支持的版本，已识别的冲突在 JSON 截断时仍有效。两类工程在各自写锁内复用[字节核对与恢复](../src/project/storage.rs)。

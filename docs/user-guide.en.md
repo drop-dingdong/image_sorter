@@ -36,10 +36,12 @@ A green outline marks an edited address. A red outline indicates no match or a f
 
 After opening a folder, click **Projects** below the toolbar. You can start with **Default**. To try a second arrangement of the same pictures, choose **Duplicate project**, enter a name and click **Create**. Each tab now has its own arrangement.
 
+**New root project** and **Directory images** at the top of **Projects** apply to the whole folder. Click the triangle to expand or collapse a root. Click a name or the button on its right to open or switch projects. The bottom section names the current project. Its commands apply to that project even when its branch is collapsed.
+
 - **New root project** scans the current folder using the Import settings and starts with pictures in Pending. Use **Subfolders** to include nested folders later.
 - **Duplicate project** copies the active arrangement, including unsaved edits, groups, exclusions, missing entries, scan settings and the applied export pattern. The source stays open without saving or rescanning. The copy starts with fresh history. An existing album keeps its source and checks only its members.
 - **Rename project** immediately updates the active project's name. Unsaved arrangement edits remain in the tab. Default has a fixed name. Choose a unique name within this folder.
-- Click a project name or a tab to switch. Tabs stay in opening order. A **•** marks unsaved changes. Switching keeps selection, scroll position and history. Dragging between tabs is unavailable. The list shows an ID prefix. Hover to check the full ID.
+- Click a project name or a tab to switch. Tabs stay in opening order. A blue outline marks the active tab. A **•** marks unsaved changes. Switching keeps selection, scroll position and history. Dragging between tabs is unavailable. The list shows an ID prefix. Hover to check the full ID.
 - Click **×** to close a tab. Choose **Save and close**, **Discard** or **Cancel** if prompted. Closing a tab keeps its record on disk.
 
 **Open** reads the last active project from disk. Local preferences keep up to 32 folder paths and named project IDs. Returning to Default clears the entry for that folder. If the project disappears, the app tries Default and shows a notice. A damaged record may offer recovery or another project.
@@ -47,7 +49,7 @@ After opening a folder, click **Projects** below the toolbar. You can start with
 ## Create an album and remove members
 
 1. In Default or another root project, select pictures or groups in Ordered, Pending or Excluded. Press Esc to clear the selection for an empty album.
-2. Choose **Projects → New album** and review the paths. Groups expand in display order by default. Select **Keep groups** to preserve their structure. Known missing pictures are marked and will remain members.
+2. Choose **Album → New album** and review the paths. Groups expand in display order by default. Select **Keep groups** to preserve their structure. Known missing pictures are marked and will remain members.
 3. Enter a name and click **Create**. The album opens in a new tab with the selection in Pending. The source keeps its own edits, selection and history. Creating an album does not save the source.
 
 **Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. Use **Add to album** from the linked source to bring in new members.
@@ -58,7 +60,7 @@ Undo the entire removal with Ctrl+Z while the tab remains open. If files changed
 
 ## Browse directory images and change an album source
 
-**Projects** lists each album’s source. **Default** keeps its own arrangement and scan settings. **Directory images** scans on demand without creating a tab or storing an arrangement. Albums using this shared source are marked **Unassigned**. They still open, refresh and save independently.
+**Projects** lists each album under its root. Look under **Unavailable sources** for albums without a valid root and **Available backups** for recoverable records. **Default** keeps its own arrangement and scan settings. **Directory images** scans on demand without creating a tab or storing an arrangement. Albums using this shared source are marked **Unassigned**. They still open, refresh and save independently.
 
 1. Choose **Projects → Directory images** from any tab. Click thumbnails or check paths. The scan includes up to 32 levels of subfolders, ignores saved arrangements and skips copies identified by export manifests. Hover over scan notices for details.
 2. **Filter paths** matches relative paths regardless of case. **Select filtered** adds all matches to the selection. Changing the filter keeps existing selections. **Clear all** clears the entire selection.
@@ -72,7 +74,7 @@ In an album, choose **Projects → Change source** to select Default, another av
 
 Check the album’s source in **Projects**.
 
-- For Default or another root, switch to that root, select pictures or groups in Ordered, Pending or Excluded and choose **Projects → Add to album**. Groups expand in display order.
+- For Default or another root, switch to that root, select pictures or groups in Ordered, Pending or Excluded and choose **Album → Add to album**. Groups expand in display order.
 - For an unassigned album, choose **Projects → Directory images** from any tab, check paths and click **Add to album**. The batch follows list order and includes selections hidden by a filter.
 
 1. Choose one album linked to this source. Open albums use their current edits, including unsaved removals and exclusions. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
@@ -82,9 +84,11 @@ Check the album’s source in **Projects**.
 
 ## Reset an arrangement or remove a project
 
-- **Projects → Reset order** dissolves all groups in Ordered and Pending and sends their images to Pending in Import order. Check **Include Excluded** to bring excluded images back too. Click **Reset** and use Ctrl+Z to undo in one step. The project keeps its identity, album links, scan settings and export pattern.
-- **Projects → Remove project** applies to named roots and albums. Save any edits first. If the root still has albums, open each listed album and use **Change source** to assign another root or leave it unassigned. Return to the root when done. Confirmed source changes persist even if you cancel removal.
-- **Confirm removal** closes the tab and moves the record and backup to `.image_sorter/projects/removed-<id>/`. Originals and exports stay intact. Ctrl+Z cannot reverse this operation. To restore, close the app, back up the folder and move the files back into `projects/` under their original names only if both destinations are free. Remove the empty recovery folder afterward. To close a tab without removing a project, click **×**.
+- **Reset order** on the project bar dissolves all groups in Ordered and Pending and sends their images to Pending in Import order. Check **Include Excluded** to bring excluded images back too. Click **Reset** and use Ctrl+Z to undo in one step. The project keeps its identity, album links, scan settings and export pattern.
+- **Projects → Remove project** applies to named roots and albums. Save any edits first. If the root still has albums, open each listed album and use **Change source** to assign another root or leave it unassigned. Return to the root when done. When no albums are linked, click **Confirm removal**.
+- To move all linked albums to **Directory images (Unassigned)**, click **Unassign all…**, review the list and click **Unassign all and remove**. Restore any linked albums that need recovery first. Each album saves only its source. Its members, unsaved edits and undo history stay intact.
+- If a step fails, the root stays. **Saved** marks completed changes and **Pending** marks the remaining albums. Fix the issue and click **Retry removal** to continue. If the list of linked albums has changed, reopen Projects to review it. Cancel keeps any source changes already saved.
+- Successful removal closes the tab and moves the record and backup to `.image_sorter/projects/removed-<id>/`. Originals and exports stay intact. Ctrl+Z cannot reverse this operation. To restore, close the app, back up the folder and move the files back into `projects/` under their original names only if both destinations are free. Remove the empty recovery folder afterward. To close a tab without removing a project, click **×**.
 
 ## Import and subfolders
 
@@ -125,7 +129,7 @@ Select pictures and groups within one panel and level. Drag a selected card to m
 
 Ctrl+S saves the active tab. Default uses `.image_sorter.json`. Named records use `.image_sorter/projects/<id>.json`. Back up both the default record and the entire hidden `.image_sorter/` folder with your pictures and subfolders. Do not edit the same project in two instances. If the record changed outside the app, saving stops to protect the other version.
 
-- With multiple tabs open, click **Save all** next to **Projects** to save every changed tab, including settings-only changes. **Save results** lists successes and failures. A retry skips tabs with no remaining changes.
+- With multiple tabs open, click **Save all** on the project bar to save every changed tab, including settings-only changes. **Save results** lists successes and failures. A retry skips tabs with no remaining changes.
 - **Auto-save** is off by default. Each tab saves independently about three seconds after its last order edit or import. Switching tabs keeps the timer running. Dialogs defer writes until dismissed. Turning Auto-save off stops pending saves. Turning it back on starts a fresh timer for each tab with unsaved order edits.
 - A **!** marks a failed save. Click **Save failed** to see which tabs are affected and why. Auto-save pauses for those tabs only. After resolving the issue, retry with **Save order** or **Save all**. A successful save clears the pause. To keep both your edits and the version on disk, use **Projects → Duplicate project** before reopening the original.
 - Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.

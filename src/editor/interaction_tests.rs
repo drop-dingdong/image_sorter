@@ -1,5 +1,6 @@
 //! 以最小窗口运行真实工作区，检查弹窗、跨帧输入和布局切换，不写入用户偏好。
 mod album_transfer;
+mod project_management;
 use super::*;
 use crate::project::{Item, Panel};
 use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, Shape, vec2};
@@ -1027,9 +1028,7 @@ fn same_folder_projects_restore_independent_card_positions_until_closed() {
 
 impl Window {
     fn project_form(&mut self, command: &str) {
-        self.press("Projects");
-        self.wait_for_label(command);
-        self.press(command);
+        self.manage(command);
         self.wait_for_label(if command == "Rename project" {
             "Rename"
         } else {
@@ -1501,9 +1500,16 @@ fn album_excluded_is_a_member_and_context_menu_respects_the_selection() {
 
 impl Window {
     fn manage(&mut self, label: &str) {
-        self.press("Projects");
+        match label {
+            "New album" | "Add to album" => self.press("Album ▼"),
+            "Reset order" => (),
+            _ => self.press("Projects"),
+        }
         self.wait_for_label(label);
         self.press(label);
+        if label == "Add to album" {
+            self.wait_for_label("Choose an album");
+        }
     }
 }
 

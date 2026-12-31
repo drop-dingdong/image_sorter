@@ -1,7 +1,10 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
 mod directory;
 mod ownership;
+mod removal;
+mod tabs;
 mod transfer;
+mod tree;
 use super::{Board, Editor, saving::SaveReport, scan_job::ScanJob, sessions::SessionId};
 use crate::project::{
     AlbumSource, Item, NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList,
@@ -93,6 +96,23 @@ impl Dialog {
         }
     }
 
+    fn new_album(board: &Board) -> Self {
+        let items = board.album_items(None);
+        let mut dialog = Self::new(board.session, Page::Name(Operation::Album));
+        match Project::member_paths(&items) {
+            Ok(paths) => {
+                dialog.members = paths;
+                dialog.keep_groups = items
+                    .iter()
+                    .any(|i| matches!(i, Item::Group(_)))
+                    .then_some(false);
+                dialog.focus = true;
+            }
+            Err(error) => dialog.page = Page::Manage(Manage::Failed(error.to_string())),
+        }
+        dialog
+    }
+
     pub(super) fn remove_members(board: &Board, source: super::Source) -> Self {
         let mut dialog = Self::new(board.session, Page::RemoveMembers);
         dialog.members =
@@ -138,10 +158,24 @@ impl Dialog {
         };
         ui.horizontal(|ui| {
             let width = ui.available_width() - 208.;
+            let name = egui::RichText::new(&info.name);
+            let name = if info.kind == ProjectKind::Root {
+                name.strong()
+            } else {
+                name
+            };
             let clicked = ui
-                .add_sized([width, 25.], Button::new(&info.name).truncate())
-                .on_hover_text(format!("{}\n{id}", info.name))
-                .clicked();
+                .allocate_ui_with_layout(
+                    egui::vec2(width.max(40.), 25.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(width.max(40.));
+                        ui.add(Button::selectable(status == "Active", name).truncate())
+                            .on_hover_text(format!("{}\n{id}", info.name))
+                            .clicked()
+                    },
+                )
+                .inner;
             ui.add_sized(
                 [128., 25.],
                 egui::Label::new(format!("{} · {:.8}", kind(info.kind), id)),
@@ -153,20 +187,36 @@ impl Dialog {
     }
 
     fn list(ui: &mut Ui, editor: &Editor, list: &ProjectList) -> Option<Action> {
-        ui.heading("Projects");
         let board = editor.board.as_ref()?;
-        ui.add(egui::Label::new(board.dir.display().to_string()).truncate());
         let mut action = None;
         ui.horizontal(|ui| {
-            for op in [
-                Operation::New,
-                Operation::Duplicate,
-                Operation::Rename,
-                Operation::Album,
-            ] {
-                if op == Operation::Album && !board.kind().discovers_images() {
-                    continue;
+            ui.heading("Projects");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Directory images").clicked() {
+                    action = Some(Action::Manage(Manage::directory(editor)));
                 }
+                if ui.button(Operation::New.title()).clicked() {
+                    action = Some(Action::Name(Operation::New));
+                }
+            });
+        });
+        let path = board.dir.display().to_string();
+        ui.add(egui::Label::new(&path).truncate())
+            .on_hover_text(path);
+        ui.separator();
+        if let Some(id) = tree::show(ui, editor, list) {
+            action = Some(Action::Open(id));
+        }
+        ui.separator();
+        let label = format!(
+            "Current {} · {}",
+            kind(board.kind()).to_lowercase(),
+            board.name()
+        );
+        ui.add(egui::Label::new(egui::RichText::new(label).strong()).truncate())
+            .on_hover_text(format!("{}\n{}", board.name(), identity(board.id())));
+        ui.horizontal(|ui| {
+            for op in [Operation::Duplicate, Operation::Rename] {
                 let enabled = op != Operation::Rename || board.id() != ProjectId::Default;
                 if ui
                     .add_enabled(enabled, Button::new(op.title()))
@@ -176,45 +226,8 @@ impl Dialog {
                     action = Some(Action::Name(op));
                 }
             }
-        });
-        let sources = ownership::Sources::new(list);
-        if let Some(next) = Manage::buttons(ui, editor, list, &sources) {
-            action = Some(Action::Manage(next));
-        }
-        ui.separator();
-        let height = (ui.ctx().input(|i| i.content_rect().height()) - 260.).clamp(110., 360.);
-        ScrollArea::vertical().max_height(height).show(ui, |ui| {
-            for info in &list.projects {
-                if Self::row(ui, Some(editor), info, false) {
-                    action = Some(Action::Open(info.id));
-                }
-                if let ProjectKind::Album(source) = info.kind {
-                    let label = format!("Source · {}", sources.label(source));
-                    ui.add(egui::Label::new(egui::RichText::new(&label).small()).truncate())
-                        .on_hover_text(label);
-                }
-            }
-            if !list.recoverable.is_empty() {
-                ui.strong("Available backups");
-                for info in &list.recoverable {
-                    if Self::row(ui, Some(editor), info, true) {
-                        action = Some(Action::Open(info.id));
-                    }
-                }
-            }
-            for issue in &list.issues {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "{} · {}",
-                            issue.path.file_name().unwrap_or_default().to_string_lossy(),
-                            issue.error
-                        ))
-                        .color(Color32::DARK_RED),
-                    )
-                    .wrap(),
-                )
-                .on_hover_text(issue.path.display().to_string());
+            if let Some(page) = Manage::buttons(ui, board, list) {
+                action = Some(Action::Manage(page));
             }
         });
         action
@@ -222,7 +235,7 @@ impl Dialog {
 
     fn show(&mut self, ui: &Ui, editor: &mut Editor) -> Option<Action> {
         let modal = egui::Modal::new("projects".into()).show(ui.ctx(), |ui| {
-            ui.set_width(490.);
+            ui.set_width(if matches!(self.page, Page::List(_)) { 540. } else { 490. });
             let mut action = None;
             match &mut self.page {
                 Page::Manage(page) => action = page.show(ui, editor, &mut self.name),
@@ -352,27 +365,64 @@ impl Editor {
     pub(super) fn project_bar(&mut self, ui: &mut Ui) {
         let Some(active) = &self.board else { return };
         let session = active.session;
-        let mut switch = None;
-        let mut close = None;
+        let mut tab_action = None;
         let mut browse = false;
         let mut save_all = false;
         let mut show_errors = false;
-        ui.add_enabled_ui(self.drag.is_none() && !self.dialog_open(), |ui| {
+        let mut dialog = None;
+        let popup = egui::Popup::is_any_open(ui.ctx());
+        ui.add_enabled_ui(self.drag.is_none(), |ui| {
+            // Refresh 可在本帧的工具栏中刚刚启动。沿用工作区锁，避免再次禁用导致亮度变化。
+            if ui.is_enabled() && self.dialog_open() {
+                super::lock_workspace(ui);
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 browse = ui
                     .button("Projects")
                     .on_hover_text("Manage projects, album sources and directory images.")
                     .clicked();
+                ui.add_enabled_ui(active.kind() == ProjectKind::Root, |ui| {
+                    ui.menu_button("Album ▼", |ui| {
+                        if ui.button("New album").clicked() {
+                            dialog = Some(Dialog::new_album(active));
+                            ui.close();
+                        }
+                        if ui
+                            .add_enabled(active.selection.len() > 0, Button::new("Add to album"))
+                            .on_disabled_hover_text("Select images or groups in this root first.")
+                            .clicked()
+                        {
+                            dialog = Some(Dialog::new(
+                                session,
+                                Page::Manage(transfer::Picker::from_root(active)),
+                            ));
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(
+                        "Use the linked root or Directory images to add pictures.",
+                    );
+                });
+                if ui
+                    .button("Reset order")
+                    .on_hover_text("Review a reset of this project's arrangement.")
+                    .clicked()
+                {
+                    dialog = Some(Dialog::new(
+                        session,
+                        Page::Manage(Manage::Reset {
+                            include_excluded: false,
+                        }),
+                    ));
+                }
                 if !self.background.is_empty() {
-                    save_all = ui
-                        .add_enabled(
-                            self.boards().any(Board::has_changes),
-                            Button::new("Save all"),
-                        )
-                        .on_hover_text("Save the order and settings of every changed tab.")
-                        .on_disabled_hover_text("No unsaved changes.")
-                        .clicked();
+                    save_all =
+                        super::header_button(ui, self.boards().any(Board::has_changes), "Save all")
+                            .on_hover_text("Save the order and settings of every changed tab.")
+                            .on_disabled_hover_text("No unsaved changes.")
+                            .clicked();
                 }
                 let failures = self.boards().filter(|b| b.save_error.is_some()).count();
                 if failures > 0 {
@@ -385,57 +435,15 @@ impl Editor {
                         .clicked();
                 }
                 ui.separator();
-                let mut tabs: Vec<_> = self.boards().collect();
-                tabs.sort_by_key(|b| b.session);
-                let key = ui.make_persistent_id("front-session");
-                let reveal = ui.data_mut(|d| {
-                    let changed = d.get_temp::<SessionId>(key) != Some(session);
-                    d.insert_temp(key, session);
-                    changed
-                });
-                ScrollArea::horizontal()
-                    .id_salt("project-tabs")
-                    .max_height(30.)
-                    .show(ui, |ui| {
-                        for b in tabs {
-                            let current = b.session == session;
-                            let suffix = if b.save_error.is_some() {
-                                " !"
-                            } else if b.has_changes() {
-                                " •"
-                            } else {
-                                ""
-                            };
-                            let name = super::cards::short_name(ui, b.name(), 162.);
-                            let tab = ui
-                                .add(Button::selectable(current, format!("{name}{suffix}")))
-                                .on_hover_text(format!(
-                                    "{} · {}\n{}",
-                                    b.name(),
-                                    kind(b.kind()),
-                                    identity(b.id())
-                                ));
-                            if tab.clicked() {
-                                switch = Some(b.id());
-                            }
-                            let x = ui
-                                .small_button("×")
-                                .on_hover_text(format!("Close {}", b.name()));
-                            if x.clicked() {
-                                close = Some((b.id(), b.has_changes()));
-                            }
-                            if current && reveal {
-                                ui.scroll_to_rect(
-                                    tab.rect.union(x.rect),
-                                    Some(egui::Align::Center),
-                                );
-                            }
-                            ui.separator();
-                        }
-                    });
+                tab_action = tabs::show(ui, self, session);
             });
         });
-        if save_all || show_errors {
+        if popup && !egui::Popup::is_any_open(ui.ctx()) {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        }
+        if dialog.is_some() {
+            self.projects = dialog;
+        } else if save_all || show_errors {
             let report = if save_all {
                 let report = self.save_all();
                 self.message = report.summary();
@@ -450,13 +458,13 @@ impl Editor {
                 Ok(job) => self.projects = Some(Dialog::new(session, Page::Loading(job))),
                 Err(e) => self.message = e.to_string(),
             }
-        } else if let Some((id, dirty)) = close {
+        } else if let Some(tabs::TabAction::Close(id, dirty)) = tab_action {
             if dirty {
                 self.projects = Some(Dialog::new(session, Page::Close(id)));
             } else if let Err(e) = self.close_project(id) {
                 self.message = e;
             }
-        } else if let Some(id) = switch
+        } else if let Some(tabs::TabAction::Switch(id)) = tab_action
             && let Err(e) = self.open_project(id)
         {
             self.message = e;
@@ -535,16 +543,12 @@ impl Editor {
                 .into();
             }
             Action::RemoveProject => {
+                let Page::Manage(Manage::Remove(removal)) = &mut dialog.page else {
+                    return Err("Review the project first.".into());
+                };
                 let id = board.id();
-                if self
-                    .boards()
-                    .any(|b| b.kind() == ProjectKind::Album(AlbumSource::Root(id)))
-                {
-                    return Err(
-                        "An open album still uses this root. Check its source first.".into(),
-                    );
-                }
-                let dest = board.remove_project().map_err(|e| e.to_string())?;
+                let dest = removal.apply(self)?;
+                let board = self.board.as_ref().unwrap();
                 self.prefs.remember_project(&board.dir, ProjectId::Default);
                 self.remove_session(id);
                 self.message = format!("Project removed. Records kept in {}", dest.display());
@@ -564,17 +568,6 @@ impl Editor {
             Action::Name(op) => {
                 if op == Operation::Rename {
                     dialog.name = board.name().to_owned();
-                }
-                if op == Operation::Album {
-                    if !board.kind().discovers_images() {
-                        return Err("Select a root project first.".into());
-                    }
-                    let items = board.album_items(None);
-                    dialog.members = Project::member_paths(&items).map_err(|e| e.to_string())?;
-                    dialog.keep_groups = items
-                        .iter()
-                        .any(|i| matches!(i, Item::Group(_)))
-                        .then_some(false);
                 }
                 dialog.page = Page::Name(op);
                 dialog.focus = true;
