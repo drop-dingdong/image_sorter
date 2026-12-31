@@ -4,6 +4,7 @@ mod tests;
 
 use super::{
     Board, Lane, Source, Target, Tile,
+    board::ReferenceEdit,
     cache::Cache,
     cards::{
         ACCENT, badge, caption_text, file_hover, group_cover, group_hover, picture, shorten, title,
@@ -60,6 +61,7 @@ pub(super) struct Actions {
     pub clicked: Option<Source>,
     pub preview_selection: bool,
     pub remove_members: Option<Source>,
+    pub reference: Option<(Source, ReferenceEdit)>,
     pub group_at: Option<usize>,
     pub split_pending: Option<usize>,
     pub group: Option<Command>,
@@ -317,7 +319,7 @@ fn panel(
                         actions.group = Some(Command::Rename(GroupTarget::Card(i), caption.left_top()));
                     }
                     let album = matches!(b.kind(), crate::project::ProjectKind::Album(_));
-                    if (lane == Lane::Ordered || selected || staged || album) && drag.is_none() {
+                    if (lane != Lane::Excluded || selected || album) && drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
                             if lane == Lane::Ordered && folder && count == 1 {
@@ -344,6 +346,26 @@ fn panel(
                             {
                                 actions.preview_selection = true;
                                 ui.close();
+                            }
+                            if lane != Lane::Excluded {
+                                ui.separator();
+                                if ui.button("Duplicate").on_hover_text("Add references after the selection. Original files stay unchanged.").clicked() {
+                                    actions.reference = Some((source, ReferenceEdit::Duplicate));
+                                    ui.close();
+                                }
+                                if b.project.has_repeated_references() {
+                                    if b.same_image_selection(source) && ui.button("Keep this one in selection").clicked() {
+                                        actions.reference = Some((source, ReferenceEdit::KeepClicked));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(b.can_remove_references(source), egui::Button::new("Remove reference"))
+                                        .on_disabled_hover_text("Each image must keep at least one position in this project.")
+                                        .on_hover_text("Remove these positions only. Other references stay in place.")
+                                        .clicked() {
+                                        actions.reference = Some((source, ReferenceEdit::Remove));
+                                        ui.close();
+                                    }
+                                }
                             }
                             if album && ui.button("Remove from album…").clicked() {
                                 actions.remove_members = Some(source);

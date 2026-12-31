@@ -49,8 +49,17 @@ impl Project {
         }
         Arc::make_mut(&mut next.pending)
             .extend(paths.iter().cloned().map(|file| Item::Image { file }));
-        next.version =
-            next.record_version(self.version == 4 || paths.iter().any(|f| scan::extended(f)));
+        if self.has_repeated_references() {
+            let mut seen = self.files()?;
+            for path in paths {
+                if !seen.insert(path) {
+                    return Err(Error::Duplicate(path.clone()));
+                }
+            }
+        } else {
+            next.version =
+                next.record_version(self.version == 4 || paths.iter().any(|f| scan::extended(f)));
+        }
         next.files()?;
         let upgrade = (next.version > self.version).then_some(next.version);
         Ok((next, upgrade))

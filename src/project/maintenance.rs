@@ -62,10 +62,19 @@ impl Project {
         }
         if let Some(new) = &replacement {
             let mut donor = false;
-            Self::visit(self.pending(), 0, &mut |file| {
-                donor |= file == new;
+            let mut occurrences = 0;
+            self.visit_images(None, |file, position, _| {
+                if file == new {
+                    occurrences += 1;
+                    donor |= position.lane == super::Lane::Pending;
+                }
                 Ok(())
             })?;
+            if occurrences > 1 {
+                return Err(
+                    io::Error::other("Choose a Pending image with only one reference.").into(),
+                );
+            }
             if !donor || missing.contains(new) {
                 return Err(Error::File(new.clone()));
             }
@@ -119,8 +128,12 @@ impl Project {
                 true
             });
         }
-        self.version = self.record_version(extended);
-        self.files()?;
+        if self.has_repeated_references() {
+            self.version = self.inspect_paths(true)?.1;
+        } else {
+            self.version = self.record_version(extended);
+            self.files()?;
+        }
         Ok(())
     }
 }

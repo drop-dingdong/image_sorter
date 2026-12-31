@@ -38,6 +38,7 @@ enum Page {
     Name(Operation),
     Scanning(ScanJob<Project>),
     RemoveMembers,
+    Duplicate(super::Source),
     Close(ProjectId),
     Saves(SaveReport),
 }
@@ -49,6 +50,7 @@ pub(super) struct Dialog {
     focus: bool,
     error: String,
     members: Vec<String>,
+    extra_positions: usize,
     keep_groups: Option<bool>,
 }
 
@@ -64,6 +66,7 @@ enum Action {
     Submit(Operation),
     Create(Project),
     RemoveMembers,
+    Duplicate(super::Source),
     SaveClose(ProjectId),
     Discard(ProjectId),
     Cancel,
@@ -92,6 +95,7 @@ impl Dialog {
             focus: false,
             error: String::new(),
             members: Vec::new(),
+            extra_positions: 0,
             keep_groups: None,
         }
     }
@@ -101,11 +105,17 @@ impl Dialog {
         let mut dialog = Self::new(board.session, Page::Name(Operation::Album));
         match Project::member_paths(&items) {
             Ok(paths) => {
-                dialog.members = paths;
-                dialog.keep_groups = items
-                    .iter()
-                    .any(|i| matches!(i, Item::Group(_)))
-                    .then_some(false);
+                let count = paths.len();
+                dialog.members = paths
+                    .into_iter()
+                    .collect::<indexmap::IndexSet<_>>()
+                    .into_iter()
+                    .collect();
+                dialog.extra_positions = count - dialog.members.len();
+                if dialog.extra_positions == 0 && items.iter().any(|i| matches!(i, Item::Group(_)))
+                {
+                    dialog.keep_groups = Some(false);
+                }
                 dialog.focus = true;
             }
             Err(error) => dialog.page = Page::Manage(Manage::Failed(error.to_string())),
@@ -113,10 +123,23 @@ impl Dialog {
         dialog
     }
 
+    pub(super) fn duplicate(board: &Board, source: super::Source) -> Self {
+        Self::new(board.session, Page::Duplicate(source))
+    }
+
     pub(super) fn remove_members(board: &Board, source: super::Source) -> Self {
         let mut dialog = Self::new(board.session, Page::RemoveMembers);
-        dialog.members =
-            Project::member_paths(&board.album_items(Some(source))).expect("valid album selection");
+        dialog.members = Project::member_paths(&board.album_items(Some(source)))
+            .expect("valid album selection")
+            .into_iter()
+            .collect::<indexmap::IndexSet<_>>()
+            .into_iter()
+            .collect();
+        dialog.extra_positions = dialog
+            .members
+            .iter()
+            .map(|path| board.reference_count(path) - 1)
+            .sum();
         dialog
     }
 
@@ -254,6 +277,9 @@ impl Dialog {
                     });
                     if *op == Operation::Album && !self.members.is_empty() {
                         Self::member_list(ui, source, &self.members);
+                        if self.extra_positions > 0 {
+                            ui.strong(format!("Repeated positions · {}. Create a flat album with each image once.", self.extra_positions));
+                        }
                         if let Some(keep) = &mut self.keep_groups {
                             ui.checkbox(keep, "Keep groups");
                         }
@@ -287,11 +313,24 @@ impl Dialog {
                     report.show(ui);
                     if ui.button("Done").clicked() { action = Some(Action::Cancel); }
                 }
+                Page::Duplicate(source) => {
+                    let board = editor.board.as_ref().unwrap();
+                    ui.heading("Duplicate references?");
+                    let n = board.selection.items_for(*source).len();
+                    ui.add(egui::Label::new(format!("{} · Cards to duplicate · {n}", board.name())).truncate());
+                    ui.label("Insert a copy of each card after the last selected card. Groups keep their structure. No image files are copied.");
+                    ui.strong("Saving or auto-saving this arrangement will use order format v5.");
+                    ui.label("Older versions cannot open v5. The previous saved record becomes the rotating backup. Keep a separate copy if you need it later.");
+                    if ui.button("Duplicate references").clicked() { action = Some(Action::Duplicate(*source)); }
+                }
                 Page::RemoveMembers => {
                     let board = editor.board.as_ref().unwrap();
                     ui.heading("Remove from album?");
                     ui.add(egui::Label::new(board.name()).truncate()).on_hover_text(board.name());
                     Self::member_list(ui, board, &self.members);
+                    if self.extra_positions > 0 {
+                        ui.strong(format!("All {} positions of these images will be removed, including any outside the selection.", self.members.len() + self.extra_positions));
+                    }
                     ui.label("These images will leave this album. Refresh will not add them back. Originals and other projects stay unchanged.");
                     ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() { action = Some(Action::RemoveMembers); }
@@ -590,9 +629,18 @@ impl Editor {
                 return Ok(false);
             }
             Action::Submit(Operation::Album) => {
-                let project =
-                    Project::album(board.album_items(None), dialog.keep_groups.unwrap_or(false))
-                        .map_err(|e| e.to_string())?;
+                let keep_groups = dialog.keep_groups.unwrap_or(false);
+                let items = if keep_groups {
+                    board.album_items(None)
+                } else {
+                    dialog
+                        .members
+                        .iter()
+                        .cloned()
+                        .map(|file| Item::Image { file })
+                        .collect()
+                };
+                let project = Project::album(items, keep_groups).map_err(|e| e.to_string())?;
                 let kind = ProjectKind::Album(AlbumSource::Root(board.id()));
                 let album = NamedProject::create(&board.dir, &dialog.name, kind, project)
                     .map_err(|e| e.to_string())?;
@@ -603,6 +651,14 @@ impl Editor {
                     .cloned()
                     .collect();
                 self.activate(Board::created(album, missing));
+            }
+            Action::Duplicate(source) => {
+                self.board
+                    .as_mut()
+                    .unwrap()
+                    .edit_references(source, super::ReferenceEdit::Duplicate)
+                    .map_err(|e| e.to_string())?;
+                self.message = "References duplicated. Undo to restore.".into();
             }
             Action::RemoveMembers => {
                 self.board

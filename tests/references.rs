@@ -219,3 +219,130 @@ fn references_scale_with_many_occurrences_and_unique_resources() {
         assert_eq!((positions[1].lane, positions[1].index), (Lane::Pending, i));
     }
 }
+
+#[test]
+fn batch_edits_preserve_card_order_and_never_partially_remove_resources() {
+    let mut p=Project::from_json(br#"{"version":1,"ordered":[],"pending":["a.jpg","b.jpg","c.jpg","d.jpg"],"excluded":["e.jpg"]}"#).unwrap();
+    let before = p.clone();
+    for (panel, indices) in [
+        (Panel::Pending, &[][..]),
+        (Panel::Pending, &[1, 1]),
+        (Panel::Pending, &[2, 1]),
+        (Panel::Pending, &[0, 4]),
+        (Panel::Ordered(&[0]), &[0]),
+        (Panel::Excluded, &[0]),
+    ] {
+        assert!(p.duplicate_references(panel, indices).is_err());
+        assert!(p.remove_references(panel, indices).is_err());
+        assert_eq!(p, before);
+    }
+    assert_eq!(
+        p.duplicate_references(Panel::Pending, &[0, 2]).unwrap(),
+        3..5
+    );
+    assert_eq!(
+        p.pending(),
+        ["a", "b", "c", "a", "c", "d"].map(|f| image(&format!("{f}.jpg")))
+    );
+    let after = p.clone();
+    for indices in [[0, 1], [0, 3]] {
+        assert!(matches!(
+            p.remove_references(Panel::Pending, &indices),
+            Err(Error::LastReference)
+        ));
+        assert_eq!(p, after);
+        assert!(matches!(
+            p.move_items(Panel::Pending, &indices, Panel::Excluded, 0),
+            Err(Error::SharedExclusion)
+        ));
+        assert_eq!(p, after);
+    }
+    p.move_items(Panel::Pending, &[3, 4], Panel::Ordered(&[]), 0)
+        .unwrap();
+    p.group(&[], 0..2, "inner".into()).unwrap();
+    p.group(&[], 0..1, "outer".into()).unwrap();
+    p.duplicate_references(Panel::Ordered(&[0]), &[0]).unwrap();
+    p.remove_references(Panel::Ordered(&[0, 1]), &[0, 1])
+        .unwrap();
+    p.remove_references(Panel::Ordered(&[0, 0]), &[0, 1])
+        .unwrap();
+    assert_eq!(p, before);
+}
+
+#[test]
+fn album_backup_recovers_repeated_positions_independently() {
+    use image_sorter::project::NamedRecovery;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut album = NamedProject::create(
+        root,
+        "A",
+        ProjectKind::Album(AlbumSource::Directory),
+        Project::from_json(include_bytes!("../docs/examples/project-v1.json")).unwrap(),
+    )
+    .unwrap();
+    let id = album.info().id;
+    let main = id.record_path(root);
+    let backup = main.with_added_extension("bak");
+    let bytes = fs::read(&main).unwrap();
+    album
+        .project
+        .duplicate_references(Panel::Pending, &[1])
+        .unwrap();
+    album.save().unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), bytes);
+    let repeated = NamedProject::open(root, id).unwrap();
+    assert_eq!(repeated.project, album.project);
+    album
+        .project
+        .remove_references(Panel::Pending, &[2])
+        .unwrap();
+    album.save().unwrap();
+    fs::write(&main, b"{broken").unwrap();
+    NamedRecovery::find(root, id)
+        .unwrap()
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(
+        NamedProject::open(root, id).unwrap().project,
+        repeated.project
+    );
+    assert!(!root.join(RECORD).exists());
+}
+
+#[test]
+fn export_copies_ordered_positions_and_writes_an_independent_order() {
+    use image_sorter::project::export::{Layout, Options, Plan};
+    for layout in [Layout::Flat, Layout::Folders] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("cover.jpg"), b"original").unwrap();
+        let p = Project::from_json(include_bytes!("../docs/examples/project-v5.json")).unwrap();
+        let target = root.join("copies");
+        let plan = Plan::with_options(
+            &p,
+            root,
+            &target,
+            "a2b3",
+            Options {
+                layout,
+                keep_name: true,
+                write_record: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.entries().len(), 2);
+        assert_ne!(plan.entries()[0].output, plan.entries()[1].output);
+        plan.execute(|_| {}).unwrap();
+        for entry in plan.entries() {
+            assert_eq!(fs::read(target.join(&entry.output)).unwrap(), b"original");
+        }
+        let (imported, changes) = Project::open(&target).unwrap();
+        assert!(!imported.has_repeated_references());
+        assert!(changes.missing.is_empty() && changes.added.is_empty());
+        assert_eq!(imported.references(&target).unwrap().resource_count(), 2);
+        assert!(!root.join(RECORD).exists());
+    }
+}

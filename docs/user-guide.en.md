@@ -30,7 +30,7 @@ Press Ctrl+L to select the path. Enter an absolute path or a path relative to th
 
 A green outline marks an edited address. A red outline indicates no match or a folder read error. The status bar shows the active folder. Editing the arrangement, undoing or redoing restores that address.
 
-**Open** reads the saved record. **Refresh** discovers changes while preserving current edits and history. Cancel a scan to keep the current project. Supported extensions include JPEG, PNG, WebP, BMP, GIF and TIFF. The viewer shows the first frame of an animated GIF. Back up your record before accepting a format upgrade. Projects containing the additional WebP, BMP, GIF or TIFF extensions require record version 4.
+**Open** reads the saved record. **Refresh** discovers changes while preserving current edits and history. Cancel a scan to keep the current project. Supported extensions include JPEG, PNG, WebP, BMP, GIF and TIFF. The viewer shows the first frame of an animated GIF. Back up your record before accepting a format upgrade. Projects containing the additional WebP, BMP, GIF or TIFF extensions require record version 4 or later.
 
 ## Multiple projects in one folder
 
@@ -58,6 +58,18 @@ Moving an image to Excluded keeps it in the album and includes it in missing che
 
 Undo the entire removal with Ctrl+Z while the tab remains open. If files changed while absent from the album, refresh after undoing. Refresh alone never brings removed members back.
 
+## Use the same picture more than once
+
+Right-click an image or group in Ordered or Pending and choose **Duplicate**. A selected card copies the whole selection in display order. An unselected card copies only itself. The copies appear selected after the last selected card. Groups retain their structure and can be edited independently. Both positions use the same original file.
+
+- **Remove reference** removes only those positions and prunes empty groups. It is disabled if any picture would lose its last position. When only copies of the same picture are selected, right-click the one to keep and choose **Keep this one in selection**. Other positions outside the selection stay intact. Undo or redo the batch in one step.
+- **Remove from album…** removes all positions for the affected pictures in that album. Review the total before confirming. For now, keep a single position before moving a picture to Excluded.
+- **Images** and **New** count distinct pictures. Panel headers and **Selected** count cards. Export creates one file per Ordered image position. When a picture occurs more than once, the preview shows both the source and copy counts.
+
+**Compatibility**   The first duplicate prompts for confirmation. Cancel leaves the arrangement unchanged. Saving or auto-saving repeated references uses order format v5. Older builds cannot open it. Keep a separate copy of the old record before confirming if needed. The backup rotates on subsequent changes. Removing the last repeat allows the next save to use versions 1–4 again. The backup may still contain v5.
+
+If a **New album** selection contains repeated paths, review the warning. Only a flat album with each picture once is available for that selection. When importing a child folder’s order, only the first position of each new picture is inherited.
+
 ## Browse directory images and change an album source
 
 **Projects** lists each album under its root. Look under **Unavailable sources** for albums without a valid root and **Available backups** for recoverable records. **Default** keeps its own arrangement and scan settings. **Directory images** scans on demand without creating a tab or storing an arrangement. Albums using this shared source are marked **Unassigned**. They still open, refresh and save independently.
@@ -79,7 +91,7 @@ Check the album’s source in **Projects**.
 
 1. Choose one album linked to this source. Open albums use their current edits, including unsaved removals and exclusions. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
 2. Review the paths. **Existing** shows the panel and position of each current member. For example, `Pending #1.2` means the second item inside the first group. Excluded images still count. **Add missing** keeps a missing path as a member. Refresh after the file returns. Check any order format upgrade warning before confirming.
-3. Click **Add to Pending** for an entirely new selection. If some paths already belong to the album, explicitly choose **Add new only**, choose another album or cancel. Existing paths keep their positions. Adding is disabled when every path is already present.
+3. Click **Add to Pending** for an entirely new selection. If some paths already belong to the album or appear as **Repeated** in your selection, explicitly choose **Add new only**, choose another album or cancel. Each new path is added once. Existing paths keep all their positions. Adding is disabled when every path is already present.
 4. The album becomes active with new pictures selected at the end of Pending. Press Ctrl+Z to undo the batch or Ctrl+Shift+Z to redo it. Save with Ctrl+S or use your usual Auto-save setting. The source keeps its order, selection and history.
 
 ## Reset an arrangement or remove a project
@@ -135,7 +147,7 @@ Ctrl+S saves the active tab. Default uses `.image_sorter.json`. Named records us
 - Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.
 - When opening a folder or quitting, review all unsaved tabs. A failed save keeps edits open. Successful saves remain in effect. A changed export pattern alone does not start auto-save.
 - Each project keeps the previous valid version alongside its record with a `.bak` suffix. Look under **Projects → Available backups** and click **Restore and open** for a named project. Recovery preserves the backup and keeps a separate copy of the damaged record. Cancel to leave the files unchanged. If the main record is missing or damaged, the app may offer to restore a valid backup. Unsupported newer versions are protected. Keep a separate backup of your images.
-- For a missing picture, restore the original path and refresh, or find the replacement in Pending after refreshing. Click **Missing**, select the old record and use **Relink** to put the replacement in its place. Save the updated path. Removing missing records affects the project only. Batch removal is one undo step.
+- For a missing picture, restore the original path and refresh, or find the replacement in Pending after refreshing. Click **Missing**, select the old record and use **Relink** to put the replacement in its place. Relink replaces all positions of that missing picture in this project. Only Pending pictures with one position can be used as replacements. Save the updated path. The removal review lists all positions of the selected paths. Removing missing records affects the project only. Batch removal is one undo step.
 
 ## Export numbered copies
 

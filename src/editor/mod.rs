@@ -28,7 +28,7 @@ mod toolbar;
 mod view;
 mod viewer;
 
-use board::{Board, Lane, Source, Target, Tile};
+use board::{Board, Lane, ReferenceEdit, Source, Target, Tile};
 use confirmation::Next;
 use egui::{Key, Modifiers, Ui};
 use preferences::Preferences;
@@ -181,7 +181,20 @@ impl Editor {
                 {
                     actions.clicked = None;
                 }
-                if let Some(source) = actions.remove_members {
+                if let Some((source, edit)) = actions.reference {
+                    if edit == ReferenceEdit::Duplicate && !b.project.has_repeated_references() {
+                        self.projects = Some(projects::Dialog::duplicate(b, source));
+                    } else {
+                        self.message = match b.edit_references(source, edit) {
+                            Ok(()) if edit == ReferenceEdit::Duplicate => {
+                                "References duplicated. Undo to restore.".into()
+                            }
+                            Ok(()) => "References removed. Undo to restore.".into(),
+                            Err(e) => e.to_string(),
+                        };
+                    }
+                    ui.ctx().request_repaint();
+                } else if let Some(source) = actions.remove_members {
                     self.projects = Some(projects::Dialog::remove_members(b, source));
                     ui.ctx().request_repaint();
                 } else if let Some(command) = actions.group {

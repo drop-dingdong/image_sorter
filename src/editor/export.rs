@@ -29,6 +29,7 @@ pub(super) struct Dialog {
     options: Options,
     preview: Option<Arc<Plan>>,
     missing: usize,
+    sources: usize,
     job: Option<Job>,
     message: String,
 }
@@ -41,6 +42,7 @@ impl Dialog {
             options: Options::default(),
             preview: None,
             missing: 0,
+            sources: 0,
             job: None,
             message: String::new(),
         }
@@ -146,6 +148,12 @@ impl Dialog {
                     self.options,
                 ) {
                     Ok(plan) => {
+                        self.sources = plan
+                            .entries()
+                            .iter()
+                            .map(|entry| entry.source.as_str())
+                            .collect::<std::collections::HashSet<_>>()
+                            .len();
                         self.missing = plan
                             .entries()
                             .iter()
@@ -177,7 +185,15 @@ impl Dialog {
         if let Some(plan) = &self.preview {
             let summary = format!(
                 "{} + export manifest{}",
-                image_count(plan.entries().len()),
+                if self.sources < plan.entries().len() {
+                    format!(
+                        "Sources · {}    Copies · {}",
+                        self.sources,
+                        plan.entries().len()
+                    )
+                } else {
+                    image_count(plan.entries().len())
+                },
                 if self.options.write_record {
                     " + order record"
                 } else {

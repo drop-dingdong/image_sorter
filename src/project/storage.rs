@@ -14,7 +14,7 @@ pub const RECORD: &str = ".image_sorter.json";
 #[cfg(test)]
 pub(super) const BACKUP: &str = ".image_sorter.json.bak";
 
-/// 一次打开、保存和恢复使用同一份记录。只有默认工程可直接读写版本 1–4。
+/// 一次打开、保存和恢复使用同一份记录。只有默认工程可直接读写版本 1–5。
 #[derive(Clone)]
 pub(crate) struct RecordTarget {
     main: PathBuf,

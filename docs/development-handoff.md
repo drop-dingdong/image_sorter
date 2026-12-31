@@ -1,12 +1,20 @@
-# 开发交接 · 18.5.1
+# 开发交接 · 18.5.2
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.5.1 资源身份与多重引用基础**。用户已通过 18.4.4–6 验收。下一阶段为 18.5.2 显式复制和移除引用。
+在 **`feature/multi-project`** 已完成 **18.5.2 显式复制和移除引用**。用户已通过 18.4.4–6 验收。下一阶段为 18.5.3 排除确认、历史与统计。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
+
+## 18.5.2 交付与验证
+
+- [用户操作](user-guide.md#在同一工程中重复使用图片)覆盖 Ordered 和 Pending 的单图、组和多选。[工作区](../src/editor/board/references.rs)更新焦点、选择和空组回退。[模型](../src/project/reference_edits.rs)整批编辑，移除后每个资源至少保留一个位置。
+- 首次复制前提示保存与自动保存的兼容性。[排列版本 5](project-format.md#版本选择与示例)仅用于实际重复，旧格式继续拒绝重复路径。默认和命名记录、轮换备份、显式恢复、撤销重做、追加新图、两种导出布局及副本重开均有测试。没有修改命名封装或导出清单版本。
+- 相册移出与缺失清理按资源确认全部位置。现阶段 Relink 只接受单一引用的 Pending 候选。新建相册遇到重复选择时提示并平铺去重。向已有相册追加会列出选择内重复和目标已有位置。继承子目录默认记录时提示并只取每张新增图的第一次出现。
+- 目前拖入 Excluded 若会造成引用冲突，整批保留原位。18.5.3 补上移除本次位置、排除全部和取消的选择，复核一步撤销、同资源跨组与跨面板还原和 Missing 的资源数与影响位置数。Images 和 New 已按资源计数。
+- Linux 本地常规测试 292 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 264 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。另在 800 × 540 的 Xvfb 窗口使用示例副本，右键复制、确认、撤销、重做、保存后验证版本 5、旧记录的原始备份及原图字节。用户实机体验待反馈。
 
 ## 18.5.1 交付与验证
 
@@ -46,7 +54,7 @@
 
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-18.5.2–3 继续推进[资源和多重引用](multi-project-design.md#资源和多重引用)的编辑与统计，保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
+18.5.3 继续推进[资源和多重引用](multi-project-design.md#资源和多重引用)的编辑与统计，保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
 
 ## 发布基线
 
@@ -57,7 +65,7 @@
 | 发布验证 | [主分支 CI](https://github.com/drop-dingdong/image_sorter/actions/runs/52305415772) 三平台通过，[预发行附件](https://github.com/drop-dingdong/image_sorter/actions/runs/52309675889) 已核对。公开下载的三个包均通过 SHA-256 检查 |
 | 历史版本 | [v0.1.0](https://github.com/drop-dingdong/image_sorter/releases/tag/release) 仍保留。新版已移除旧实现，旧参数 `--legacy` 仅给出迁移提示并退出 |
 
-程序版本、工程记录版本（1–4）和导出清单版本（1–2）分别管理。核对测试包时还要看 `BUILD.txt` 中的提交。开发分支的程序版本可能暂时与公开版相同。
+程序版本、工程排列版本（公开版 1–4，开发分支 1–5）和导出清单版本（1–2）分别管理。核对测试包时还要看 `BUILD.txt` 中的提交。开发分支的程序版本可能暂时与公开版相同。
 
 ## 已交付的行为与代码入口
 
@@ -94,4 +102,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、同工程重复引用的编辑与保存、完整排列复制尚未开放。
+- 低优先级事项仍需逐项评估。物理删除和跨工程完整排列提交尚未开放。

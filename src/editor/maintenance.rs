@@ -249,6 +249,7 @@ impl Dialog {
         let source = self.missing.single().unwrap();
         let name = source.file.rsplit('/').next();
         let mut files = entries(b, true);
+        files.retain(|e| b.reference_count(&e.file) == 1);
         files.sort_by_key(|e| {
             (
                 e.file.rsplit('/').next() != name,
@@ -302,12 +303,19 @@ impl Dialog {
                     ui.heading("Relink from Pending");
                     let old = &self.missing.single().unwrap().file;
                     ui.add(egui::Label::new(format!("Replace   {old}")).truncate()).on_hover_text(old);
-                    ui.label("The chosen image moves to the old position. Matching file names appear first.");
+                    if b.project.has_repeated_references() {
+                        ui.label(format!("Replace all {} positions. Only Pending images with one reference are listed.", b.reference_count(old)));
+                    } else {
+                        ui.label("The chosen image moves to the old position. Matching file names appear first.");
+                    }
                     list.show(ui, b, Some(cache), height, false);
                     let new = list.single().map(|e| e.file.as_str()).unwrap_or("Select one image");
                     ui.add(egui::Label::new(format!("With   {new}")).truncate()).on_hover_text(new);
                 } else if self.confirm {
-                    ui.heading(format!("Remove {n} missing records?"));
+                    ui.heading(format!("Remove {} missing records?", self.missing.visible.len()));
+                    if self.missing.visible.len() > n {
+                        ui.strong("This includes other positions of the selected images.");
+                    }
                     ui.label("Only the records listed below and any groups left empty will be removed.");
                     self.missing.show(ui, b, None, height, true);
                 } else {
@@ -345,7 +353,10 @@ impl Dialog {
                         if ui.add_enabled(n == 1, Button::new("Relink…")).clicked() { self.choose(b); }
                         if ui.add_enabled(n > 0, Button::new("Remove selected…")).clicked() {
                             self.confirm = true;
-                            self.missing.visible = self.missing.selected.iter().copied().collect();
+                            let selected: std::collections::HashSet<_> = self.missing.selected.iter()
+                                .map(|&i| self.missing.entries[i].file.as_str()).collect();
+                            self.missing.visible = self.missing.entries.iter().enumerate()
+                                .filter_map(|(i,e)| selected.contains(e.file.as_str()).then_some(i)).collect();
                             self.missing.reset_scroll = true;
                         }
                     }
@@ -439,10 +450,9 @@ mod tests {
         use crate::editor::viewer::Page;
         let dir = tempfile::tempdir().unwrap();
         let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
-        // 构造只读候选快照，避免把重复路径写入旧格式。
-        b.project = serde_json::from_str(
-            r#"{
-            "version":2,
+        b.project = crate::project::Project::from_json(
+            br#"{
+            "version":5,
             "ordered":[{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]},
                        {"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
             "pending":[{"type":"image","file":"b.jpg"},

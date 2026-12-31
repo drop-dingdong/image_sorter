@@ -1,5 +1,7 @@
 //! 工作区状态、扫描合并、保存基线和编辑历史。
 mod commands;
+mod references;
+pub(super) use references::ReferenceEdit;
 #[cfg(test)]
 mod tests;
 

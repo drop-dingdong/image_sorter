@@ -157,6 +157,7 @@ impl<T, N> List<T, N> {
 pub(crate) struct Order {
     recursion: Option<ScanOptions>,
     extended: bool,
+    repeated: bool,
     ordered: List<Item, Node>,
     pending: List<Item, Node>,
     excluded: List<String, usize>,
@@ -167,6 +168,7 @@ impl Order {
         Self {
             recursion: p.recursion,
             extended: p.version == 4,
+            repeated: p.has_repeated_references(),
             ordered: List::capture(&p.ordered, previous.map(|s| &s.ordered), || {
                 paths.items(p.ordered())
             }),
@@ -202,7 +204,11 @@ impl Order {
         if matches!(kind, ProjectKind::Album(_)) {
             p.recursion = self.recursion;
         }
-        p.version = p.record_version(self.extended);
+        p.version = if self.repeated {
+            5
+        } else {
+            p.record_version(self.extended)
+        };
         *self = current;
     }
 

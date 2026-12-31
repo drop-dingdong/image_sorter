@@ -176,7 +176,9 @@ impl ScanPlan {
         if self.options.depth > 0 || project.recursion.is_some() {
             project.recursion = Some(self.options);
         }
-        project.version = project.record_version(self.extended || project.version == 4);
+        if !project.has_repeated_references() {
+            project.version = project.record_version(self.extended || project.version == 4);
+        }
         positions
     }
 }
@@ -317,6 +319,9 @@ impl Scan<'_> {
                 .and_then(|data| data.map(|d| Project::from_json(&d)).transpose())
             {
                 Ok(Some(child)) => {
+                    if child.has_repeated_references() {
+                        self.plan.notices.push(format!("{prefix} · This child uses repeated references. Only the first position of each new image will be imported."));
+                    }
                     self.plan.inherited += 1;
                     let mut ordered = Arc::unwrap_or_clone(child.ordered);
                     ordered.extend(Arc::unwrap_or_clone(child.pending));

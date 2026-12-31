@@ -133,6 +133,7 @@ impl Picker {
 struct Batch {
     additions: Vec<String>,
     existing: Vec<String>,
+    repeated: Vec<String>,
     missing: HashSet<String>,
     next: Option<Project>,
     upgrade: Option<u32>,
@@ -150,8 +151,14 @@ impl Batch {
         let references = before.references(dir).map_err(|e| e.to_string())?;
         let mut additions = Vec::new();
         let mut existing = Vec::new();
+        let mut repeated = Vec::new();
+        let mut seen = HashSet::new();
         for path in paths {
             progress.check().map_err(|e| e.to_string())?;
+            if !seen.insert(path) {
+                repeated.push(path.clone());
+                continue;
+            }
             let positions = references.positions(ResourceId {
                 image_root: dir,
                 relative_path: path,
@@ -191,6 +198,7 @@ impl Batch {
         Ok(Self {
             additions,
             existing,
+            repeated,
             missing,
             next,
             upgrade,
@@ -219,8 +227,14 @@ impl Review {
             "New · {new}    Already in album · {existing}    Missing among new · {}",
             batch.missing.len()
         ));
+        let repeated = batch.repeated.len();
+        if repeated > 0 {
+            ui.strong(format!(
+                "Repeated in selection · {repeated}. Add each new image once."
+            ));
+        }
         if existing > 0 {
-            ui.label("Existing members keep their positions. Each path can appear only once in this format.");
+            ui.label("Existing members keep all their positions.");
         }
         ScrollArea::vertical()
             .id_salt("album-review")
@@ -228,7 +242,7 @@ impl Review {
             .show_rows(
                 ui,
                 ui.text_style_height(&egui::TextStyle::Body),
-                existing + new,
+                existing + repeated + new,
                 |ui, rows| {
                     for i in rows {
                         let (text, color) = if i < existing {
@@ -236,8 +250,13 @@ impl Review {
                                 format!("Existing · {}", batch.existing[i]),
                                 ui.visuals().strong_text_color(),
                             )
+                        } else if i < existing + repeated {
+                            (
+                                format!("Repeated · {}", batch.repeated[i - existing]),
+                                ui.visuals().strong_text_color(),
+                            )
                         } else {
-                            let path = &batch.additions[i - existing];
+                            let path = &batch.additions[i - existing - repeated];
                             if batch.missing.contains(path) {
                                 (format!("Add missing · {path}"), Color32::DARK_RED)
                             } else {
@@ -260,7 +279,7 @@ impl Review {
             ui.label("Append to Pending without groups. The album will become active. Undo there to restore the previous order.");
         }
         ui.horizontal(|ui| {
-            let label = if existing == 0 {
+            let label = if existing == 0 && repeated == 0 {
                 "Add to Pending"
             } else {
                 "Add new only"
@@ -328,9 +347,8 @@ mod tests {
     #[test]
     fn album_review_reports_each_existing_reference_including_staged_groups() {
         let temp = tempfile::tempdir().unwrap();
-        // 候选快照仅用于只读预览，格式 1–4 仍拒绝打开或保存这样的排列。
-        let project: Project = serde_json::from_str(r#"{
-            "version":2,
+        let project: Project = crate::project::Project::from_json(br#"{
+            "version":5,
             "ordered":[{"type":"image","file":"a.jpg"},{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
             "pending":[{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
             "excluded":["x.png"]
@@ -339,7 +357,7 @@ mod tests {
             temp.path(),
             &project,
             ProjectKind::Album(AlbumSource::Directory),
-            &["a.jpg".into(), "x.png".into()],
+            &["a.jpg".into(), "x.png".into(), "a.jpg".into()],
             &Default::default(),
         )
         .unwrap();
@@ -350,6 +368,7 @@ mod tests {
                 "Excluded #1 · x.png"
             ]
         );
+        assert_eq!(batch.repeated, ["a.jpg"]);
         assert!(batch.next.is_none() && batch.additions.is_empty());
     }
 }

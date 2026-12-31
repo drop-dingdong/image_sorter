@@ -88,7 +88,7 @@ impl Board {
     }
 
     // 转出最后一项前先找有其他子项的最近祖先。删除后，同一索引可能已是相邻组。
-    fn surviving_parent_depth(&self) -> usize {
+    pub(super) fn surviving_parent_depth(&self) -> usize {
         let mut items = self.project.ordered();
         let mut depth = 0;
         for (level, &i) in self.path.iter().enumerate() {

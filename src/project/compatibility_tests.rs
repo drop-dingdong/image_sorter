@@ -6,6 +6,7 @@ use super::{
 use serde_json::{Value, json};
 use std::fs;
 
+const V5: &[u8] = include_bytes!("../../docs/examples/project-v5.json");
 const EXAMPLES: [&[u8]; 4] = [
     include_bytes!("../../docs/examples/project-v1.json"),
     include_bytes!("../../docs/examples/project-v2.json"),
@@ -15,7 +16,7 @@ const EXAMPLES: [&[u8]; 4] = [
 
 #[test]
 fn documented_records_round_trip_in_all_versions() {
-    for (index, bytes) in EXAMPLES.into_iter().enumerate() {
+    for (index, bytes) in EXAMPLES.into_iter().chain([V5]).enumerate() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let expected = Project::from_json(bytes).unwrap();
@@ -132,7 +133,7 @@ fn future_versions_are_protected_in_either_record_slot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let future = br#"{"future":true,"version":4294967296}"#;
-    let truncated = br#"{"version":5,"ordered":["#;
+    let truncated = br#"{"version":6,"ordered":["#;
     for (main, backup) in [
         (future.as_slice(), EXAMPLES[0]),
         (EXAMPLES[0], future.as_slice()),
@@ -330,4 +331,134 @@ fn candidate_references_do_not_relax_legacy_read_write_or_export_checks() {
             Err(Error::Duplicate(_))
         ));
     }
+}
+
+#[test]
+fn duplicate_and_remove_across_every_legacy_format() {
+    for bytes in EXAMPLES {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let original = Project::from_json(bytes).unwrap();
+        fs::write(root.join(RECORD), bytes).unwrap();
+        let mut p = original.clone();
+        let panel = if p.ordered().is_empty() {
+            Panel::Pending
+        } else {
+            Panel::Ordered(&[])
+        };
+        assert_eq!(p.duplicate_references(panel, &[0]).unwrap(), 1..2);
+        assert!(p.has_repeated_references());
+        p.save(root).unwrap();
+        assert_eq!(fs::read(root.join(BACKUP)).unwrap(), bytes);
+        let repeated = Project::open(root).unwrap().0;
+        assert_eq!(repeated, p);
+        p.remove_references(panel, &[1]).unwrap();
+        assert_eq!(p, original);
+        p.save(root).unwrap();
+        assert_eq!(Project::open(root).unwrap().0, original);
+        fs::write(root.join(RECORD), b"{broken").unwrap();
+        Recovery::find(root.into())
+            .unwrap()
+            .unwrap()
+            .restore()
+            .unwrap();
+        assert_eq!(Project::open(root).unwrap().0, repeated);
+    }
+}
+
+#[test]
+fn repeated_format_requires_real_repeats_and_disjoint_exclusion() {
+    let v5: Value = serde_json::from_slice(V5).unwrap();
+    for excluded in [json!(["skip.jpg", "skip.jpg"]), json!(["cover.jpg"])] {
+        let mut invalid = v5.clone();
+        invalid["excluded"] = excluded;
+        assert!(matches!(
+            Project::from_json(&serde_json::to_vec(&invalid).unwrap()),
+            Err(Error::Duplicate(_))
+        ));
+    }
+    for bytes in EXAMPLES {
+        let mut invalid: Value = serde_json::from_slice(bytes).unwrap();
+        invalid["version"] = json!(5);
+        assert!(Project::from_json(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn relink_replaces_all_missing_occurrences_without_consuming_another_shared_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("new.webp"), []).unwrap();
+    let p = Project::from_json(V5).unwrap();
+    let missing = std::collections::HashSet::from(["cover.jpg".to_owned()]);
+    let mut twice = p.clone();
+    twice.duplicate_references(Panel::Pending, &[1]).unwrap();
+    assert!(
+        twice
+            .repair(
+                root,
+                missing.clone(),
+                Some("new.webp".into()),
+                &Default::default()
+            )
+            .is_err()
+    );
+    let repaired = p
+        .clone()
+        .repair(
+            root,
+            missing.clone(),
+            Some("new.webp".into()),
+            &Default::default(),
+        )
+        .unwrap()
+        .project;
+    assert_eq!(repaired.pending().len(), 1);
+    assert_eq!(
+        repaired
+            .references(root)
+            .unwrap()
+            .positions(super::ResourceId {
+                image_root: root,
+                relative_path: "new.webp"
+            })
+            .len(),
+        3
+    );
+    let cleaned = p
+        .repair(root, missing, None, &Default::default())
+        .unwrap()
+        .project;
+    assert!(cleaned.ordered().is_empty());
+    assert_eq!(cleaned.version, 4);
+}
+
+#[test]
+fn child_order_import_only_uses_the_first_position_without_upgrading_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join(RECORD), V5).unwrap();
+    fs::write(child.join("cover.jpg"), []).unwrap();
+    fs::write(child.join("skip.jpg"), []).unwrap();
+    let mut parent = Project::default();
+    let plan = parent
+        .plan_scan(
+            root,
+            Default::default(),
+            super::ScanOptions {
+                depth: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(plan.notices.iter().any(|s| s.contains("first position")));
+    plan.apply(&mut parent);
+    assert_eq!(parent.version, 3);
+    assert_eq!(parent.excluded(), ["child/skip.jpg"]);
+    assert_eq!(parent.references(root).unwrap().occurrence_count(), 2);
+    parent.save(root).unwrap();
+    assert_eq!(Project::open(root).unwrap().0, parent);
+    assert_eq!(fs::read(child.join(RECORD)).unwrap(), V5);
 }

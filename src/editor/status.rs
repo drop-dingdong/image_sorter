@@ -53,6 +53,8 @@ impl Count {
 
 #[derive(Default)]
 pub(super) struct Statistics {
+    extra_images: usize,
+    repeated: std::collections::HashMap<String, usize>,
     ordered: Count,
     pending: Count,
     excluded: Count,
@@ -62,11 +64,14 @@ pub(super) struct Statistics {
 
 impl Statistics {
     fn images(&self) -> usize {
-        self.ordered.images + self.pending.images + self.excluded.images
+        self.ordered.images + self.pending.images + self.excluded.images - self.extra_images
     }
 
     fn tooltip(&self, ui: &mut Ui, b: &Board) {
         ui.strong("Project statistics");
+        if !self.repeated.is_empty() {
+            ui.label("Panel rows count positions. Totals count unique images.");
+        }
         egui::Grid::new("project-statistics").show(ui, |ui| {
             ui.label("Panel");
             ui.label("Images");
@@ -82,7 +87,11 @@ impl Statistics {
                 ui.label(count.missing.to_string());
                 ui.end_row();
             }
-            ui.strong("Total");
+            ui.strong(if self.repeated.is_empty() {
+                "Total"
+            } else {
+                "Unique"
+            });
             ui.strong(self.images().to_string());
             ui.strong(b.missing.len().to_string());
             ui.end_row();
@@ -119,6 +128,10 @@ impl Statistics {
 }
 
 impl Board {
+    pub(super) fn reference_count(&self, file: &str) -> usize {
+        self.statistics().repeated.get(file).copied().unwrap_or(1)
+    }
+
     pub(super) fn statistics(&self) -> &Statistics {
         self.status.cached.get_or_init(|| {
             let mut stats = Statistics::default();
@@ -134,6 +147,32 @@ impl Board {
             }
             for file in self.project.excluded() {
                 stats.excluded.file(self, file, false);
+            }
+            if self.project.has_repeated_references() {
+                let mut counts = std::collections::HashMap::new();
+                let mut new = std::collections::HashSet::new();
+                self.project
+                    .visit_images(None, |file, pos, _| {
+                        let count = counts.entry(file).or_insert(0);
+                        *count += 1;
+                        if *count > 1 && !self.missing.contains(file) {
+                            stats.extra_images += 1;
+                        }
+                        if pos.lane == Lane::Pending
+                            && self.new_files.contains(file)
+                            && !self.missing.contains(file)
+                        {
+                            new.insert(file);
+                        }
+                        Ok(())
+                    })
+                    .expect("validated project");
+                stats.pending.new = new.len();
+                stats.repeated = counts
+                    .into_iter()
+                    .filter(|(_, count)| *count > 1)
+                    .map(|(file, count)| (file.to_owned(), count))
+                    .collect();
             }
             stats
         })
@@ -395,5 +434,36 @@ mod tests {
         assert_eq!(b.save_label(), "Settings changed");
         b.group_at(0).unwrap();
         assert_eq!(b.save_label(), "Unsaved · Settings changed");
+    }
+
+    #[test]
+    fn refresh_extends_history_but_counts_shared_new_and_missing_images_once() {
+        use crate::editor::ReferenceEdit;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut b = Board::open(root.into(), Default::default()).unwrap();
+        fs::write(root.join("a.jpg"), []).unwrap();
+        b.refresh(Default::default()).unwrap();
+        b.edit_references(Source(Lane::Pending, 0), ReferenceEdit::Duplicate)
+            .unwrap();
+        assert_eq!(b.statistics().images(), 1);
+        assert_eq!(b.statistics().pending.new, 1);
+        assert_eq!(b.statistics().new_cards, [0, 1]);
+        fs::write(root.join("b.webp"), []).unwrap();
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        b.refresh(Default::default()).unwrap();
+        assert_eq!(b.missing.len(), 1);
+        assert_eq!(b.statistics().pending.missing, 2);
+        assert_eq!(b.statistics().images(), 1);
+        assert_eq!(b.statistics().pending.new, 1);
+        b.step(false);
+        assert_eq!(b.statistics().pending.missing, 1);
+        assert_eq!(serde_json::to_value(&b.project).unwrap()["version"], 4);
+        b.save().unwrap();
+        b.step(true);
+        assert!(b.project.has_repeated_references());
+        assert_eq!(b.project.pending().len(), 3);
+        b.save().unwrap();
+        assert_eq!(crate::project::Project::open(root).unwrap().0, b.project);
     }
 }

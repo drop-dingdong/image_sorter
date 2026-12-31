@@ -72,7 +72,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 [工程窗口](../src/editor/mod.rs)使用独立的 [project 模块](../src/project/mod.rs) 管理排序。`Board.dir` 提供图片根目录。默认工程持有 `RecordTarget` 与原始字节，命名工程持有 `NamedRecord`。两者各自维护保存基线。桌面界面通过 [Projects 和标签](../src/editor/projects.rs) 选择工程。
 
 - `Project::open(dir)` 读取当前目录中的 `.image_sorter.json` 并按已保存的扫描深度查找支持的图片文件。默认只扫描同层，不写磁盘。匹配依据是区分大小写的 UTF-8 相对路径，不读取图片内容。
-- `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3 和 4 通过 `recursion` 字段保存这些设置。
+- `refresh_with_options(dir, order, ScanOptions { depth: 2, ..Default::default() })` 可以指定递归深度、子工程继承和导出副本过滤策略。版本 3–5 可通过 `recursion` 字段保存这些设置。
 - `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器在后台按本次导入偏好生成扫描结果，确认后再合并到当前工程和编辑历史。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
 - `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组可在 Ordered 与 Pending 之间移动。`pending()` 返回 `&[Item]`，`ungroup_pending(index)` 可解开暂存组。`group`、`ungroup` 和 `rename_group` 用于管理分组。
 - `save(dir)` 保存 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。没有暂存组时 `pending` 写成路径字符串数组，含暂存组时整列采用与 `ordered` 相同的项目结构。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。损坏记录会阻止常规保存，可通过编辑器的恢复提示处理。请避免多个实例同时写入同一工程。
@@ -81,7 +81,9 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 
 - [资源索引](../src/project/references.rs)由 `project.references(image_root)` 按需构建，借用当前快照。用 `resources()` 获取按首次出现排序的 `ResourceId`，用 `positions(id)` 获取该资源的所有 `ImagePosition`。另一个图片根目录的同名文件不会命中。根目录来自当前工作区，调用方需保持一致，查询不解析别名或读取图片。
 - `resource_count()` 统计独立资源，`occurrence_count()` 统计图片出现次数，两者都包括缺失和排除项。`project.file_at(position)` 在当前排列解析相对路径，遇到越界或组容器返回 `None`。已复制的位置不能跨编辑或工程复用。
-- `ReferenceIndex::from_panels` 可检查尚未写盘的候选排列。路径、分组和排除关系的检查独立于磁盘版本约束。对 1–4 版记录仍须使用 `Project::from_json` 或正式打开入口。仅做顺序遍历的查找和缺失管理共用 `visit_images`，不构建反向索引。
+- `ReferenceIndex::from_panels` 可检查尚未写盘的候选排列。路径、分组和排除关系的检查独立于磁盘版本约束。对所有版本的磁盘记录须使用 `Project::from_json` 或正式打开入口。仅做顺序遍历的查找和缺失管理共用 `visit_images`，不构建反向索引。
+- [引用编辑](../src/project/reference_edits.rs)按面板和严格递增的同层下标处理。`duplicate_references` 返回新卡片范围，`remove_references` 先验证全部成员仍有位置。两者成功后一次替换排列。[工作区](../src/editor/board/references.rs)更新焦点、选区和组路径，沿用一步历史。`has_repeated_references()` 可在已验证的快照上判断是否采用版本 5。
+- 运行 `cargo test --locked --lib reference_edits` 验证[最小窗口的编辑和确认流程](../src/editor/interaction_tests/reference_edits.rs)。
 - 运行 `cargo test --locked --test references` 验证[目录身份、嵌套位置、排除互斥与大批量查询](../tests/references.rs)。运行 `cargo test --locked --lib -- candidate_references equal_references album_review missing_and_search` 验证读写保护、历史和各入口定位。
 
 ### 同目录会话开发接口

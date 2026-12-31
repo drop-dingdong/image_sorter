@@ -21,6 +21,7 @@ mod identity;
 pub use identity::{AlbumSource, ProjectId, ProjectKind};
 mod maintenance;
 pub(crate) use maintenance::Repair;
+mod reference_edits;
 mod references;
 pub use references::{ImagePosition, Lane, ReferenceIndex, ResourceId};
 mod scan;
@@ -38,7 +39,7 @@ use std::sync::Arc;
 pub use storage::RECORD;
 pub(crate) use storage::named::NamedRecord;
 pub use storage::named::{NamedProject, NamedRecovery, ProjectInfo, ProjectList, RecordIssue};
-pub(crate) const MAX_VERSION: u64 = 4;
+pub(crate) const MAX_VERSION: u64 = 5;
 pub const MAX_GROUP_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -53,6 +54,12 @@ pub enum Error {
     NamedVersion(u64),
     #[error("重复的图片记录: {0}")]
     Duplicate(String),
+    #[error(
+        "Keep at least one reference to each image. Use Excluded or Remove from album to change membership."
+    )]
+    LastReference,
+    #[error("Remove other references before moving this image to Excluded.")]
+    SharedExclusion,
     #[error("无效的图片文件名: {0}")]
     File(String),
     #[error("无效的面板位置或分组操作")]
@@ -88,7 +95,7 @@ impl Group {
     }
 }
 
-/// 排列和工程设置。工程身份及存储位置独立于这份版本 1–4 的数据。
+/// 排列和工程设置。工程身份及存储位置独立于这份排列数据。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
@@ -198,14 +205,30 @@ impl Project {
         Ok(())
     }
 
+    /// 仅在活动面板确有重复路径时使用排列格式 5。
+    pub fn has_repeated_references(&self) -> bool {
+        self.version == 5
+    }
+
     pub(crate) fn files(&self) -> Result<BTreeSet<&str>> {
-        if self.version != self.record_version(self.version == 4) {
+        let repeated = self.has_repeated_references();
+        if !repeated && self.version != self.record_version(self.version == 4) {
             return Err(Error::Version(self.version.into()));
         }
+        let (files, version) = self.inspect_paths(repeated)?;
+        if version != self.version {
+            return Err(Error::Version(self.version.into()));
+        }
+        Ok(files)
+    }
+
+    // 读旧记录时在第一次重复处报错。只有显式编辑才允许根据实际内容重新选版本。
+    fn inspect_paths(&self, allow_repeated: bool) -> Result<(BTreeSet<&str>, u32)> {
         self.scan_options().validate()?;
         let mut unique = BTreeSet::new();
         let mut extended = false;
-        let mut check = |file| {
+        let mut repeated = false;
+        let mut check = |file, active| {
             if (self.recursion.is_none() && str::contains(file, '/'))
                 || !scan::valid_image_path(file)
             {
@@ -213,19 +236,26 @@ impl Project {
             }
             extended |= scan::extended(file);
             if !unique.insert(file) {
-                return Err(Error::Duplicate(file.into()));
+                if !active || !allow_repeated {
+                    return Err(Error::Duplicate(file.into()));
+                }
+                repeated = true;
             }
             Ok(())
         };
-        Self::visit(&self.ordered, 0, &mut check)?;
-        Self::visit(&self.pending, 0, &mut check)?;
+        Self::visit(&self.ordered, 0, &mut |file| check(file, true))?;
+        Self::visit(&self.pending, 0, &mut |file| check(file, true))?;
         for file in self.excluded() {
-            check(file)?;
+            check(file, false)?;
         }
-        if extended != (self.version == 4) {
-            return Err(Error::Version(self.version.into()));
-        }
-        Ok(unique)
+        Ok((
+            unique,
+            if repeated {
+                5
+            } else {
+                self.record_version(extended)
+            },
+        ))
     }
 
     // 在副本上完成整次编辑，路径越界、循环嵌套等错误不影响原工程。
@@ -241,7 +271,15 @@ impl Project {
         if !Arc::ptr_eq(&next.pending, &self.pending) {
             Self::visit(&next.pending, 0, &mut |_| Ok(()))?;
         }
-        next.version = next.record_version(self.version == 4);
+        if !self.has_repeated_references() {
+            next.version = next.record_version(self.version == 4);
+        } else if !Arc::ptr_eq(&next.excluded, &self.excluded) {
+            // 移动不能暗中把一个位置变成全资源排除。整个操作失败时保留原排列。
+            next.files().map_err(|error| match error {
+                Error::Duplicate(_) => Error::SharedExclusion,
+                other => other,
+            })?;
+        }
         *self = next;
         Ok(())
     }

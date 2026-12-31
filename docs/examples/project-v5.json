@@ -1,0 +1,12 @@
+{
+  "version": 5,
+  "ordered": [
+    {"type": "image", "file": "cover.jpg"},
+    {"type": "group", "name": "旅行", "children": [
+      {"type": "image", "file": "cover.jpg"}
+    ]}
+  ],
+  "pending": ["cover.jpg", "new.webp"],
+  "excluded": ["skip.jpg"],
+  "export_pattern": null
+}
