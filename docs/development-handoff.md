@@ -2,7 +2,7 @@
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.4.3 向已有相册提交图片**。本次是第二次完整人工体验节点，核对反馈后进入 18.5.1 资源与多重引用。
+在 **`feature/multi-project`** 已完成 **18.4.3 向已有相册提交图片**。第二次完整人工体验已通过。路线图下一阶段为 18.5.1 资源与多重引用。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
@@ -16,9 +16,11 @@
 - 800 × 540 的 Xvfb 窗口使用临时示例副本，向关闭的相册提交一张已有图和一张新图。预览显示已有图在 Pending 的位置，确认只追加新图。撤销、重做、保存后检查主记录和备份，来源和原有图片字节不变。
 - Linux 本地常规测试 266 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 246 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。
 - 首次全量测试时 `settings_alone_prompt_on_exit_and_switch_without_rescheduling_autosave` 有一次未读到预期导出规则。未修改实现，单独复测 50 次、全套重跑和另三轮并行库测试均通过，原因尚未确认。若复现，检查切换请求保存后确认窗口中的错误信息。
-- 本轮增加了命名存储的只读复核方法，按 [CI 策略](packages.md#ci-何时生成测试包)自动触发三平台测试及打包。远端结果请按提交查 Actions。
+- 本轮增加了命名存储的只读复核方法，按 [CI 策略](packages.md#ci-何时生成测试包)自动触发三平台测试及打包。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52895281506)的 Linux、Windows 和 macOS 测试、打包和解包验证均通过。
 
 ## 上轮验收与下一步
+
+用户已确认 18.4.3 验收通过，结果基本符合预期。Projects 的归属分组、操作区布局、Add to album 外部入口，以及复制与改名的操作对象已记入[中等优先级清单](low-priority.md#中等优先级)。其中复制与改名的具体入口尚未确定。是否在 18.5.1 前安排一次界面整理仍待讨论。
 
 用户已确认 18.4.2 的五项体验全部通过，包括公共入口、变更归属、保留未保存编辑、重置和移除根工程。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52885288704)三平台测试和打包通过。重置入口、批量解除归属和刷新闪烁记为[中等优先级](low-priority.md#中等优先级)，后续处理。
 
@@ -26,7 +28,7 @@
 
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-本轮体验重点是已有相册的未保存修改、混合重复项、关闭目标的取消与提交、公共入口归属过滤，以及一次撤销。下一步按[资源和多重引用](multi-project-design.md#资源和多重引用)区分资源与出现位置，继续保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
+18.5 按[资源和多重引用](multi-project-design.md#资源和多重引用)区分资源与出现位置，继续保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
 
 ## 发布基线
 
