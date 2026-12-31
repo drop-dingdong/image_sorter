@@ -6,8 +6,9 @@ mod tests;
 use super::{selection::Selection, sessions::SessionId};
 use crate::project::history::{Order, Paths};
 use crate::project::{
-    Error, Group, ImportSettings, Insertions, Item, NamedProject, NamedRecord, Panel, Project,
-    ProjectId, ProjectKind, Repair, ScanOptions, ScanPlan, ScanProgress, storage::RecordTarget,
+    AlbumSource, Error, Group, ImportSettings, Insertions, Item, NamedProject, NamedRecord, Panel,
+    Project, ProjectId, ProjectKind, Repair, ScanOptions, ScanPlan, ScanProgress,
+    storage::RecordTarget,
 };
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
@@ -207,6 +208,39 @@ impl Board {
                 Err(std::io::Error::other("Default cannot be renamed.").into())
             }
         }
+    }
+
+    pub(super) fn change_source(&mut self, source: AlbumSource) -> Result<(), Error> {
+        let Record::Named(record) = &mut self.record else {
+            return Err(Error::Position);
+        };
+        record.change_source(source)
+    }
+
+    pub(super) fn remove_project(&self) -> Result<PathBuf, Error> {
+        let Record::Named(record) = &self.record else {
+            return Err(Error::Position);
+        };
+        if self.has_changes() {
+            return Err(std::io::Error::other("Save changes before removing this project.").into());
+        }
+        record.remove()
+    }
+
+    pub(super) fn apply_reset(&mut self, project: Project) -> Result<bool, Error> {
+        if self.project.same_order(&project) {
+            return Ok(false);
+        }
+        self.edit(|b| {
+            b.project = project;
+            b.path.clear();
+            b.selection.clear();
+            b.focus = None;
+            b.reveal = false;
+            b.pending_insertions = None;
+            Ok(())
+        })?;
+        Ok(true)
     }
 
     /// 创建和派生使用刚写入的精确快照，不在首次激活时再次扫描。

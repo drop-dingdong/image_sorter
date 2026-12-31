@@ -1,9 +1,12 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
+mod directory;
+mod ownership;
 use super::{Board, Editor, saving::SaveReport, scan_job::ScanJob, sessions::SessionId};
 use crate::project::{
     AlbumSource, Item, NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList,
 };
 use egui::{Button, Color32, Key, ScrollArea, Ui};
+use ownership::Manage;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operation {
@@ -27,6 +30,7 @@ impl Operation {
 enum Page {
     Loading(ScanJob<ProjectList>),
     List(ProjectList),
+    Manage(Manage),
     Name(Operation),
     Scanning(ScanJob<Project>),
     RemoveMembers,
@@ -46,6 +50,11 @@ pub(super) struct Dialog {
 
 enum Action {
     Open(ProjectId),
+    Manage(Manage),
+    DirectoryAlbum(Vec<String>),
+    ChangeSource(AlbumSource),
+    Reset(Project),
+    RemoveProject,
     Name(Operation),
     Submit(Operation),
     Create(Project),
@@ -89,14 +98,14 @@ impl Dialog {
         dialog
     }
 
-    fn member_list(&self, ui: &mut Ui, board: &Board) {
-        let rows = self.members.len();
+    fn member_list(ui: &mut Ui, board: &Board, members: &[String]) {
+        let rows = members.len();
         ui.strong(format!("Images · {rows}"));
         let height = ui.text_style_height(&egui::TextStyle::Body);
         ScrollArea::vertical()
             .max_height(122.)
             .show_rows(ui, height, rows, |ui, range| {
-                for path in &self.members[range] {
+                for path in &members[range] {
                     let text = if board.missing.contains(path) {
                         egui::RichText::new(format!("Missing · {path}")).color(Color32::DARK_RED)
                     } else {
@@ -166,12 +175,21 @@ impl Dialog {
                 }
             }
         });
+        let sources = ownership::Sources::new(list);
+        if let Some(next) = Manage::buttons(ui, editor, list, &sources) {
+            action = Some(Action::Manage(next));
+        }
         ui.separator();
         let height = (ui.ctx().input(|i| i.content_rect().height()) - 260.).clamp(110., 360.);
         ScrollArea::vertical().max_height(height).show(ui, |ui| {
             for info in &list.projects {
                 if Self::row(ui, Some(editor), info, false) {
                     action = Some(Action::Open(info.id));
+                }
+                if let ProjectKind::Album(source) = info.kind {
+                    let label = format!("Source · {}", sources.label(source));
+                    ui.add(egui::Label::new(egui::RichText::new(&label).small()).truncate())
+                        .on_hover_text(label);
                 }
             }
             if !list.recoverable.is_empty() {
@@ -200,11 +218,12 @@ impl Dialog {
         action
     }
 
-    fn show(&mut self, ui: &Ui, editor: &Editor) -> Option<Action> {
+    fn show(&mut self, ui: &Ui, editor: &mut Editor) -> Option<Action> {
         let modal = egui::Modal::new("projects".into()).show(ui.ctx(), |ui| {
             ui.set_width(490.);
             let mut action = None;
-            match &self.page {
+            match &mut self.page {
+                Page::Manage(page) => action = page.show(ui, editor, &mut self.name),
                 Page::Loading(_) => { ui.heading("Loading projects…"); ui.spinner(); }
                 Page::List(list) => action = Self::list(ui, editor, list),
                 Page::Name(op) => {
@@ -219,7 +238,7 @@ impl Dialog {
                         Operation::Rename => "Only the name will be saved. Edits to the arrangement stay in this tab.",
                     });
                     if *op == Operation::Album && !self.members.is_empty() {
-                        self.member_list(ui, source);
+                        Self::member_list(ui, source, &self.members);
                         if let Some(keep) = &mut self.keep_groups {
                             ui.checkbox(keep, "Keep groups");
                         }
@@ -257,7 +276,7 @@ impl Dialog {
                     let board = editor.board.as_ref().unwrap();
                     ui.heading("Remove from album?");
                     ui.add(egui::Label::new(board.name()).truncate()).on_hover_text(board.name());
-                    self.member_list(ui, board);
+                    Self::member_list(ui, board, &self.members);
                     ui.label("These images will leave this album. Refresh will not add them back. Originals and other projects stay unchanged.");
                     ui.horizontal(|ui| {
                         if ui.button("Remove").clicked() { action = Some(Action::RemoveMembers); }
@@ -292,6 +311,13 @@ impl Dialog {
         }
         // 同一帧内取消优先于扫描完成。写入只发生在接收扫描结果之后。
         match &self.page {
+            Page::Manage(Manage::Working(job)) => match job.poll() {
+                Some(Ok(action)) => return Some(action),
+                Some(Err(e)) => {
+                    self.page = Page::Manage(Manage::Failed(e));
+                }
+                None => (),
+            },
             Page::Loading(job) => match job.poll() {
                 Some(Ok(list)) => self.page = Page::List(list),
                 Some(Err(e)) => {
@@ -334,7 +360,7 @@ impl Editor {
                 ui.spacing_mut().item_spacing.x = 4.;
                 browse = ui
                     .button("Projects")
-                    .on_hover_text("Open, create, duplicate or rename a project in this folder.")
+                    .on_hover_text("Manage projects, album sources and directory images.")
                     .clicked();
                 if !self.background.is_empty() {
                     save_all = ui
@@ -462,10 +488,11 @@ impl Editor {
     // true 表示操作完成，可以关闭弹窗。失败时保留输入和原会话。
     fn project_action(&mut self, dialog: &mut Dialog, action: Action) -> Result<bool, String> {
         let board = self.board.as_ref().unwrap();
-        if let Action::Submit(op) = &action {
+        if matches!(action, Action::Submit(_) | Action::DirectoryAlbum(_)) {
             let key = dialog.name.trim().to_lowercase();
             if self.boards().any(|b| {
-                (*op != Operation::Rename || b.id() != board.id()) && b.name().to_lowercase() == key
+                (!matches!(action, Action::Submit(Operation::Rename)) || b.id() != board.id())
+                    && b.name().to_lowercase() == key
             }) {
                 return Err("Project name already exists".into());
             }
@@ -473,6 +500,59 @@ impl Editor {
         match action {
             Action::Cancel => (),
             Action::Open(id) => self.open_project(id)?,
+            Action::Manage(page) => {
+                dialog.page = Page::Manage(page);
+                return Ok(false);
+            }
+            Action::ChangeSource(source) => {
+                self.board
+                    .as_mut()
+                    .unwrap()
+                    .change_source(source)
+                    .map_err(|e| e.to_string())?;
+                self.message = "Album source saved. Members unchanged.".into();
+            }
+            Action::Reset(project) => {
+                let changed = self
+                    .board
+                    .as_mut()
+                    .unwrap()
+                    .apply_reset(project)
+                    .map_err(|e| e.to_string())?;
+                self.message = if changed {
+                    "Order reset. Undo to restore."
+                } else {
+                    "Order unchanged."
+                }
+                .into();
+            }
+            Action::RemoveProject => {
+                let id = board.id();
+                if self
+                    .boards()
+                    .any(|b| b.kind() == ProjectKind::Album(AlbumSource::Root(id)))
+                {
+                    return Err(
+                        "An open album still uses this root. Check its source first.".into(),
+                    );
+                }
+                let dest = board.remove_project().map_err(|e| e.to_string())?;
+                self.prefs.remember_project(&board.dir, ProjectId::Default);
+                self.remove_session(id);
+                self.message = format!("Project removed. Records kept in {}", dest.display());
+            }
+            Action::DirectoryAlbum(paths) => {
+                let items = paths.into_iter().map(|file| Item::Image { file }).collect();
+                let project = Project::album(items, true).map_err(|e| e.to_string())?;
+                let album = NamedProject::create(
+                    &board.dir,
+                    &dialog.name,
+                    ProjectKind::Album(AlbumSource::Directory),
+                    project,
+                )
+                .map_err(|e| e.to_string())?;
+                self.activate(Board::created(album, Default::default()));
+            }
             Action::Name(op) => {
                 if op == Operation::Rename {
                     dialog.name = board.name().to_owned();

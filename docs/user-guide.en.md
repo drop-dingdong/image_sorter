@@ -56,6 +56,24 @@ Moving an image to Excluded keeps it in the album and includes it in missing che
 
 Undo the entire removal with Ctrl+Z while the tab remains open. If files changed while absent from the album, refresh after undoing. Refresh alone never brings removed members back.
 
+## Browse directory images and change an album source
+
+**Projects** lists each album’s source. **Default** keeps its own arrangement and scan settings. **Directory images** scans on demand without creating a tab or storing an arrangement. Albums using this shared source are marked **Unassigned**. They still open, refresh and save independently.
+
+1. Choose **Projects → Directory images** from any tab. Click thumbnails or check paths. The scan includes up to 32 levels of subfolders, ignores saved arrangements and skips copies identified by export manifests. Hover over scan notices for details.
+2. **Filter paths** matches relative paths regardless of case. **Select filtered** adds all matches to the selection. Changing the filter keeps existing selections. **Clear all** clears the entire selection.
+3. Enter a name and click **Create album**. Selected images enter Pending in list order without groups. An empty selection creates an empty album. Cancel leaves the folder unchanged.
+
+In an album, choose **Projects → Change source** to select Default, another available root or **Directory images (Unassigned)**. This also works when the old source is unavailable. The preview lists members outside the new source, including excluded paths. It uses the current contents of open roots and a read-only opening scan for closed roots. This compares paths. Use Refresh to check for missing files.
+
+**Save source** immediately saves the new relationship. Members, arrangement and undo history stay intact. Unsaved edits remain in the tab and Auto-save follows its usual schedule. Use Change source again to reverse the assignment.
+
+## Reset an arrangement or remove a project
+
+- **Projects → Reset order** dissolves all groups in Ordered and Pending and sends their images to Pending in Import order. Check **Include Excluded** to bring excluded images back too. Click **Reset** and use Ctrl+Z to undo in one step. The project keeps its identity, album links, scan settings and export pattern.
+- **Projects → Remove project** applies to named roots and albums. Save any edits first. If the root still has albums, open each listed album and use **Change source** to assign another root or leave it unassigned. Return to the root when done. Confirmed source changes persist even if you cancel removal.
+- **Confirm removal** closes the tab and moves the record and backup to `.image_sorter/projects/removed-<id>/`. Originals and exports stay intact. Ctrl+Z cannot reverse this operation. To restore, close the app, back up the folder and move the files back into `projects/` under their original names only if both destinations are free. Remove the empty recovery folder afterward. To close a tab without removing a project, click **×**.
+
 ## Import and subfolders
 
 - **Import** controls how newly discovered pictures are ordered. Choose natural filename order, modification time, creation time, size or extension and a direction. Creation time may differ from the date a photo was taken.

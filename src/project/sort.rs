@@ -115,6 +115,32 @@ impl ImportSettings {
 }
 
 impl super::Project {
+    /// 只重排当前成员，不扫描目录。工作线程在私有快照上完成所有元数据查询。
+    pub(crate) fn reset_order(
+        &mut self,
+        dir: &Path,
+        order: ImportSettings,
+        include_excluded: bool,
+        progress: &super::ScanProgress,
+    ) -> super::Result<()> {
+        use super::Item;
+        let mut files = Self::member_paths(self.ordered())?;
+        files.extend(Self::member_paths(self.pending())?);
+        if include_excluded {
+            files.extend_from_slice(self.excluded());
+        }
+        order.sort_with_progress(dir, &mut files, progress)?;
+        self.edit(|p| {
+            p.ordered = Default::default();
+            p.pending =
+                std::sync::Arc::new(files.into_iter().map(|file| Item::Image { file }).collect());
+            if include_excluded {
+                p.excluded = Default::default();
+            }
+            Ok(())
+        })
+    }
+
     pub fn sort_pending(&mut self, dir: &Path, order: ImportSettings) {
         use super::Item;
         // extract_if 保留两类项目各自的相对位置，不递归排序暂存组。
@@ -128,5 +154,54 @@ impl super::Project {
             .collect();
         order.sort(dir, &mut files);
         pending.extend(files.into_iter().map(|file| Item::Image { file }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{Group, Item, Project, ScanProgress};
+
+    #[test]
+    fn reset_order_preserves_settings_nested_paths_and_record_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let image = |s: &str| Item::Image { file: s.into() };
+        let group = |children| {
+            Item::Group(Group {
+                name: "Set".into(),
+                children,
+            })
+        };
+        let mut p = Project::album(
+            vec![group(vec![
+                image("a.png"),
+                group(vec![image("dir/z.webp")]),
+            ])],
+            true,
+        )
+        .unwrap();
+        p.recursion.as_mut().unwrap().depth = 3;
+        p.export_pattern = Some("a1b2".into());
+        let before = p.clone();
+        let progress = ScanProgress::default();
+        progress.cancel();
+        let settings = ImportSettings {
+            descending: true,
+            ..Default::default()
+        };
+        assert!(
+            p.reset_order(temp.path(), settings, false, &progress)
+                .is_err()
+        );
+        assert_eq!(p, before);
+        p.reset_order(temp.path(), settings, false, &ScanProgress::default())
+            .unwrap();
+        assert_eq!(p.pending(), [image("dir/z.webp"), image("a.png")]);
+        assert_eq!(p.recursion, before.recursion);
+        assert_eq!(p.export_pattern, before.export_pattern);
+        assert_eq!(
+            Project::from_json(&serde_json::to_vec(&p).unwrap()).unwrap(),
+            p
+        );
     }
 }

@@ -18,6 +18,7 @@
 | 工程会话 | [切换与关闭](../src/editor/sessions.rs)、[打开与确认](../src/editor/confirmation.rs) | 按工程 ID 复用已打开的工作区，按会话 ID 隔离浏览位置和后台结果 |
 | 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
 | 相册成员 | [成员模型](../src/project/album.rs)、[成员操作](../src/editor/board/commands.rs)、[工程窗口](../src/editor/projects.rs) | 来源选择按显示顺序进入 Pending。移出和清理缺失记录共用路径重写，显式移出在文件恢复后仍可重做 |
+| 归属与重置 | [来源预览](../src/editor/projects/ownership.rs)、[公共入口](../src/editor/projects/directory.rs)、[排序](../src/project/sort.rs) | 来源预览与重置在后台使用快照，公共入口只读目录。换来源独立保存，重置进入本标签的排列历史 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |
 
@@ -93,6 +94,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - `ProjectList::discover(root)` 只读列举。首项为逻辑 Default，即使尚未保存也存在。其余有效项目取自命名记录。`recoverable` 只存可恢复命名工程的摘要，`issues` 按路径报告损坏、读取失败和来源异常。
 - `NamedProject::create(root, name, kind, project)` 直接保存传入的排列快照。使用 `info().id` 获取稳定 ID。公共入口和 Default 在相册来源中分别表示为 `AlbumSource::Directory` 和 `AlbumSource::Root(ProjectId::Default)`。
 - `NamedProject::open(root, id)` 加载指定记录，不隐式扫描。修改 `project` 后用命名工程自身的 `save()` 写回。不要用默认工程的全目录刷新为相册引入新成员。
+- `NamedProject::change_source(source)` 与改名共用元数据写入流程，保留未保存排列。[移除](../src/project/storage/named/removal.rs)重查有效、可恢复及异常记录，将命名工程迁至独立目录。工作区只在成功后关闭标签。
 - [命名恢复](../src/project/storage/named/recovery.rs)使用 `NamedRecovery::find(root, id)` 获取确认用快照。`info()` 提供备份中的工程信息，`missing()` 区分主记录缺失和损坏。取消时放弃快照。确认后调用 `restore()`，返回另存的损坏原文路径或 `None`。成功后用 `NamedProject::open` 重新建立保存基线。
 - [身份和版本检查](../src/project/storage/header.rs)逐字段识别错误配对和不支持的版本，已识别的冲突在 JSON 截断时仍有效。两类工程在各自写锁内复用[字节核对与恢复](../src/project/storage.rs)。
 - 运行 `cargo test --locked --test named_projects --test named_recovery` 验证独立读写、备份发现与恢复、并发保存、身份与路径校验、迁移和递归扫描。测试仅使用临时目录。

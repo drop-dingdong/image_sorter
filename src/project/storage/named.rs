@@ -1,5 +1,6 @@
 //! 命名记录按 ID 定位，列表可从各份记录独立重建。打开记录不触发图片扫描。
 mod recovery;
+mod removal;
 pub use recovery::NamedRecovery;
 
 use super::{RecordTarget, read_record};
@@ -223,6 +224,18 @@ fn directory(root: &Path, create: bool) -> Result<Option<PathBuf>> {
 }
 
 impl ProjectList {
+    fn check_source(&self, kind: ProjectKind) -> Result<()> {
+        if let ProjectKind::Album(AlbumSource::Root(id)) = kind
+            && !self
+                .projects
+                .iter()
+                .any(|entry| entry.id == id && entry.kind == ProjectKind::Root)
+        {
+            return Err(invalid("An album must belong to a root project"));
+        }
+        Ok(())
+    }
+
     fn check_name(&self, name: &str, except: Option<ProjectId>) -> Result<()> {
         let key = name.to_lowercase();
         if self
@@ -333,7 +346,10 @@ fn allocate(root: &Path, mut next: impl FnMut() -> io::Result<u128>) -> Result<P
         if let Some(value) = NonZeroU128::new(next()?) {
             let id = ProjectId::Named(value);
             let path = id.record_path(root);
-            if !occupied(&path)? && !occupied(&path.with_added_extension("bak"))? {
+            if !occupied(&path)?
+                && !occupied(&path.with_added_extension("bak"))?
+                && !occupied(&removal::destination(&path))?
+            {
                 return Ok(id);
             }
         }
@@ -391,14 +407,7 @@ impl NamedProject {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let _lock = write_lock(&dir)?;
         let list = ProjectList::discover(root)?;
-        if let ProjectKind::Album(AlbumSource::Root(id)) = kind
-            && !list
-                .projects
-                .iter()
-                .any(|entry| entry.id == id && entry.kind == ProjectKind::Root)
-        {
-            return Err(invalid("An album must belong to a root project"));
-        }
+        list.check_source(kind)?;
         list.check_name(name, None)?;
         let id = allocate(root, random_id)?;
         let info = ProjectInfo {
@@ -441,6 +450,11 @@ impl NamedProject {
         self.record.rename(name)
     }
 
+    /// 仅保存相册来源，保留原来的磁盘排列和调用者的未保存修改。
+    pub fn change_source(&mut self, source: AlbumSource) -> Result<()> {
+        self.record.change_source(source)
+    }
+
     /// 写回原 ID，拒绝覆盖打开后被外部替换或删除的记录。
     pub fn save(&mut self) -> Result<()> {
         self.record.write(&self.project)
@@ -463,12 +477,23 @@ impl NamedRecord {
         validate_name(name)?;
         let (mut info, saved_project) = decode(self.info.id, &self.saved)?;
         info.name = name.to_owned();
-        self.commit(encode(&info, &saved_project)?, Some(name))?;
+        self.commit(encode(&info, &saved_project)?, Some(&info))?;
         self.info = info;
         Ok(())
     }
 
-    fn commit(&mut self, data: Vec<u8>, rename: Option<&str>) -> Result<()> {
+    pub(crate) fn change_source(&mut self, source: AlbumSource) -> Result<()> {
+        let (mut info, saved_project) = decode(self.info.id, &self.saved)?;
+        if !matches!(info.kind, ProjectKind::Album(_)) {
+            return Err(invalid("Only albums can change source"));
+        }
+        info.kind = ProjectKind::Album(source);
+        self.commit(encode(&info, &saved_project)?, Some(&info))?;
+        self.info = info;
+        Ok(())
+    }
+
+    fn commit(&mut self, data: Vec<u8>, metadata: Option<&ProjectInfo>) -> Result<()> {
         let dir = directory(&self.root, false)?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -478,11 +503,17 @@ impl NamedRecord {
         };
         debug_assert_eq!(target.directory(), dir);
         super::verify(&target.main, Some(&self.saved))?;
-        if let Some(name) = rename {
-            if name == self.info.name {
+        if let Some(info) = metadata {
+            if info == &self.info {
                 return Ok(());
             }
-            ProjectList::discover(&self.root)?.check_name(name, Some(self.info.id))?;
+            let list = ProjectList::discover(&self.root)?;
+            if info.kind != self.info.kind {
+                list.check_source(info.kind)?;
+            }
+            if info.name != self.info.name {
+                list.check_name(&info.name, Some(self.info.id))?;
+            }
         }
         if self.saved != data {
             target.replace(&data, Some(&self.saved), |bytes| {

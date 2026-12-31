@@ -370,3 +370,71 @@ fn rename_is_metadata_only_preserves_identity_and_obeys_conflicts() {
     assert!(!root.join("旅行").exists());
     assert!(!root.join(RECORD).exists());
 }
+
+#[test]
+fn album_source_changes_are_metadata_only_and_recheck_both_records() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("member.png"), b"original").unwrap();
+    let mut parent = create(root, "Root");
+    let source = AlbumSource::Root(parent.info().id);
+    assert!(parent.change_source(AlbumSource::Directory).is_err());
+    let saved = Project::open(root).unwrap().0;
+    let mut album = NamedProject::create(
+        root,
+        "A",
+        ProjectKind::Album(AlbumSource::Directory),
+        saved.clone(),
+    )
+    .unwrap();
+    let id = album.info().id;
+    let main = id.record_path(root);
+    let initial = fs::read(&main).unwrap();
+    let other = NamedProject::create(
+        root,
+        "B",
+        ProjectKind::Album(AlbumSource::Directory),
+        Project::default(),
+    )
+    .unwrap();
+    for target in [id, other.info().id] {
+        assert!(album.change_source(AlbumSource::Root(target)).is_err());
+    }
+    assert_eq!(fs::read(&main).unwrap(), initial);
+    album
+        .project
+        .move_item(Panel::Pending, 0, Panel::Excluded, 0)
+        .unwrap();
+    album.change_source(source).unwrap();
+    let reopened = NamedProject::open(root, id).unwrap();
+    assert_eq!(reopened.info().kind, ProjectKind::Album(source));
+    assert_eq!(reopened.project, saved);
+    assert_eq!(album.project.excluded(), ["member.png"]);
+    assert_eq!(fs::read(main.with_added_extension("bak")).unwrap(), initial);
+    fs::remove_file(parent.info().id.record_path(root)).unwrap();
+    album
+        .change_source(AlbumSource::Root(ProjectId::Default))
+        .unwrap();
+    let previous = fs::read(&main).unwrap();
+    assert!(album.change_source(source).is_err());
+    assert_eq!(fs::read(&main).unwrap(), previous);
+    album.change_source(AlbumSource::Directory).unwrap();
+    album.save().unwrap();
+    let mut external = NamedProject::open(root, id).unwrap();
+    assert_eq!(external.project, album.project);
+    external.rename("Changed").unwrap();
+    assert!(
+        album
+            .change_source(AlbumSource::Root(ProjectId::Default))
+            .is_err()
+    );
+    assert_eq!(
+        album.info().kind,
+        ProjectKind::Album(AlbumSource::Directory)
+    );
+    assert_eq!(
+        NamedProject::open(root, id).unwrap().info(),
+        external.info()
+    );
+    assert_eq!(fs::read(root.join("member.png")).unwrap(), b"original");
+}

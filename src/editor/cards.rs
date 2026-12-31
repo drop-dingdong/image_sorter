@@ -36,7 +36,19 @@ pub(super) fn picture(
         );
         return Some("File missing. Refresh to check the folder.");
     }
-    match cache.thumbnail(ui.ctx(), &b.dir, file) {
+    thumbnail(ui, &b.dir, cache, file, rect)
+}
+
+// 公共入口独立于当前标签的缺失清单。
+pub(super) fn thumbnail(
+    ui: &Ui,
+    dir: &std::path::Path,
+    cache: &mut Cache,
+    file: &str,
+    rect: Rect,
+) -> Option<&'static str> {
+    let compact = rect.width() < 80.;
+    match cache.thumbnail(ui.ctx(), dir, file) {
         State::Ready(pic) => {
             let size = pic.texture.size_vec2();
             ui.painter().image(

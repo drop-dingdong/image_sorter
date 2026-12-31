@@ -1497,3 +1497,220 @@ fn album_excluded_is_a_member_and_context_menu_respects_the_selection() {
     assert_eq!(w.board().project.files().unwrap().len(), 3);
     assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
 }
+
+impl Window {
+    fn manage(&mut self, label: &str) {
+        self.press("Projects");
+        self.wait_for_label(label);
+        self.press(label);
+    }
+}
+
+#[test]
+fn directory_album_is_independent_and_source_preview_keeps_dirty_edits() {
+    use crate::project::{AlbumSource, NamedProject, ProjectId, ProjectKind, RECORD};
+    let mut w = Window::new();
+    w.load();
+    let root = w._dir.path().to_owned();
+    let default = std::fs::read(root.join(RECORD)).unwrap();
+    std::fs::create_dir(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested/photo.webp"), []).unwrap();
+    w.manage("Directory images");
+    w.wait_for_label("Create album");
+    w.press("Cancel");
+    assert!(!root.join(".image_sorter").exists());
+    w.manage("Directory images");
+    w.wait_for_label("Create album");
+    w.press("Filter paths");
+    w.frame(vec![Event::Paste("NEST".into())]);
+    w.press("Select filtered");
+    w.rect("1 shown · 7 total · 1 selected");
+    w.press("Album name");
+    w.frame(vec![Event::Paste("Independent".into())]);
+    w.press("Create album");
+    let id = w.board().id();
+    assert_eq!(w.board().kind(), ProjectKind::Album(AlbumSource::Directory));
+    let saved = w.board().project.clone();
+    assert_eq!(
+        saved.pending(),
+        [Item::Image {
+            file: "nested/photo.webp".into()
+        }]
+    );
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    let edited = b.project.clone();
+    for confirm in [false, true] {
+        w.manage("Change source");
+        w.press("Root · Default");
+        w.wait_for_label("Save source");
+        w.rect("Not covered by new source · 1");
+        w.rect("nested/photo.webp");
+        w.press(if confirm { "Save source" } else { "Cancel" });
+        let kind = ProjectKind::Album(if confirm {
+            AlbumSource::Root(ProjectId::Default)
+        } else {
+            AlbumSource::Directory
+        });
+        assert_eq!(w.board().kind(), kind);
+        assert_eq!(w.board().project, edited);
+        assert!(w.board().has_changes());
+        let reopened = NamedProject::open(&root, id).unwrap();
+        assert_eq!(reopened.info().kind, kind);
+        assert_eq!(reopened.project, saved);
+    }
+    w.press("Undo");
+    assert_eq!(w.board().project, saved);
+    assert!(!w.board().has_changes());
+    w.press("Redo");
+    w.press("Save order");
+    assert_eq!(NamedProject::open(&root, id).unwrap().project, edited);
+    assert_eq!(std::fs::read(root.join(RECORD)).unwrap(), default);
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn reset_order_handles_excluded_missing_and_group_navigation_in_one_step() {
+    let mut w = Window::new();
+    w.load();
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Excluded, 0))
+        .unwrap();
+    b.path = vec![0];
+    b.selection.replace(Lane::Ordered, [1]);
+    b.focus = Some(Source(Lane::Ordered, 1));
+    b.missing.insert("b.jpg".into());
+    let original = b.project.clone();
+    w.idle();
+    w.manage("Reset order");
+    w.press("Cancel");
+    assert_eq!(w.board().project, original);
+    for include in [false, true] {
+        w.manage("Reset order");
+        if include {
+            w.press("Include Excluded (1)");
+        }
+        w.press("Reset");
+        w.wait_for(|w| w.editor.projects.is_none());
+        let b = w.board();
+        assert!(b.project.ordered().is_empty() && b.path.is_empty() && b.focus.is_none());
+        assert_eq!(b.project.excluded().is_empty(), include);
+        assert_eq!(b.project.files().unwrap(), original.files().unwrap());
+        assert!(b.missing.contains("b.jpg"));
+        let names = crate::project::Project::member_paths(b.project.pending()).unwrap();
+        assert!(names.is_sorted() && names.len() == b.project.pending().len());
+        let result = b.project.clone();
+        w.press("Undo");
+        assert_eq!(w.board().project, original);
+        assert_eq!(w.board().path, [0]);
+        assert!(w.board().focus == Some(Source(Lane::Ordered, 1)));
+        assert_eq!(w.board().selection.indices().collect::<Vec<_>>(), [1]);
+        w.press("Redo");
+        assert_eq!(w.board().project, result);
+        w.manage("Reset order");
+        w.press("Reset");
+        w.wait_for(|w| w.editor.projects.is_none());
+        w.press("Undo");
+        assert_eq!(w.board().project, original);
+    }
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn remove_project_requires_detaching_albums_and_keeps_their_tabs() {
+    use crate::project::{AlbumSource, ProjectKind, ProjectList};
+    let mut w = Window::new();
+    w.load();
+    w.project_form("Duplicate project");
+    w.frame(vec![Event::Paste("Parent".into())]);
+    w.press("Create");
+    let id = w.board().id();
+    w.project_form("New album");
+    w.frame(vec![Event::Paste("Child".into())]);
+    w.press("Create");
+    w.press("Parent");
+    w.manage("Remove project");
+    assert!(!w.labels.iter().any(|(s, _)| s == "Confirm removal"));
+    let pos = w
+        .labels
+        .iter()
+        .rev()
+        .find(|(s, _)| s == "Child")
+        .unwrap()
+        .1
+        .center();
+    w.click(pos, PointerButton::Primary);
+    w.manage("Change source");
+    w.press("Directory images (Unassigned)");
+    w.wait_for_label("Save source");
+    w.press("Save source");
+    w.press("Parent");
+    w.manage("Remove project");
+    w.press("Cancel");
+    assert!(id.record_path(w._dir.path()).exists());
+    w.manage("Remove project");
+    w.press("Confirm removal");
+    assert_eq!(w.board().name(), "Child");
+    assert_eq!(w.board().kind(), ProjectKind::Album(AlbumSource::Directory));
+    assert_eq!(w.editor.open_projects().count(), 2);
+    assert_eq!(
+        ProjectList::discover(w._dir.path()).unwrap().projects.len(),
+        2
+    );
+    assert!(!id.record_path(w._dir.path()).exists());
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn album_source_disappearing_after_preview_leaves_the_original_session_intact() {
+    use crate::project::{AlbumSource, NamedProject, ProjectId, ProjectKind};
+    let mut w = Window::new();
+    w.load();
+    let dir = w._dir.path().to_owned();
+    let parent =
+        NamedProject::create(&dir, "Other", ProjectKind::Root, w.board().project.clone()).unwrap();
+    let ProjectId::Named(id) = parent.info().id else {
+        unreachable!()
+    };
+    w.editor
+        .board
+        .as_mut()
+        .unwrap()
+        .selection
+        .replace(Lane::Pending, [0]);
+    w.project_form("New album");
+    w.frame(vec![Event::Paste("Trial".into())]);
+    w.press("Create");
+    let file = w.board().id().record_path(&dir);
+    let initial = std::fs::read(&file).unwrap();
+    let b = w.editor.board.as_mut().unwrap();
+    b.place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+        .unwrap();
+    let session = b.session;
+    let edited = b.project.clone();
+    w.manage("Remove project");
+    assert!(!w.labels.iter().any(|(s, _)| s == "Confirm removal"));
+    w.press("Cancel");
+    w.manage("Change source");
+    w.press(&format!("Root · Other · {:.8}", format!("{id:032x}")));
+    w.wait_for_label("Save source");
+    w.rect("Not covered by new source · 0");
+    std::fs::remove_file(parent.info().id.record_path(&dir)).unwrap();
+    w.press("Save source");
+    assert!(
+        w.labels
+            .iter()
+            .any(|(s, _)| s.contains("must belong to a root project"))
+    );
+    w.press("Cancel");
+    assert_eq!(std::fs::read(file).unwrap(), initial);
+    assert_eq!(w.board().session, session);
+    assert_eq!(
+        w.board().kind(),
+        ProjectKind::Album(AlbumSource::Root(ProjectId::Default))
+    );
+    assert_eq!(w.board().project, edited);
+    assert!(w.board().has_changes() && w.board().can_step(false));
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}

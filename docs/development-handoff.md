@@ -1,27 +1,30 @@
-# 开发交接 · 18.4.1
+# 开发交接 · 18.4.2
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.4.2 相册归属、公共入口与重置排列**。18.4.1 已能从根工程新建相册、移出成员和独立刷新。
+在 **`feature/multi-project`** 继续 **18.4.3 向已有相册提交图片**。18.4.2 已实现相册归属、公共入口、重置排列和移除命名工程。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.4.1 交付与验证
+## 18.4.2 交付与验证
 
-- [相册操作](user-guide.md#建立相册和移出成员)由[工程管理窗口](../src/editor/projects.rs)发起。根工程用当前选择建相册，默认展开分组，勾选 Keep groups 保留结构。未选择时可建立空相册。首次创建独立写入，不把源工程的未保存排列写回。
-- [成员模型](../src/project/album.rs)沿用现有记录格式。相册中的 Excluded 参与缺失检查。右键 Remove from album 移出成员，撤销可恢复组路径、选择和焦点。与清理缺失记录不同，撤销移出后即使文件恢复，仍允许重做移出。
-- 相册刷新只核对现有路径。[扫描](../src/project/scan.rs)将成员元数据交给[共享缓存](../src/editor/cache.rs)，保留其他标签的缓存和待处理请求。移出期间如有磁盘变化，撤销后刷新以更新缺失状态。
-- Linux 本地通过格式检查、严格 Clippy、调试构建、X11 窗口保存及 Rust 文档生成。常规测试 253 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 234 项通过。运行 `cargo test --locked --lib album` 可复核相册场景。
-- 800 × 540 的 Xvfb 窗口中，在临时示例副本选一张图和一个组，保留分组新建相册，移出该组，加入目录新图后刷新并保存。检查相册仅余原选单图，来源记录和原有文件字节不变。
-- [CI 策略](packages.md#ci-何时生成测试包)已改为日常推送保留三平台测试，按改动范围或手动请求打包。工作流提交已在 Linux、Windows 完成打包，macOS 受托管机排队影响。本轮远端最终状态请按提交查 Actions。
+- [公共入口](../src/editor/projects/directory.rs)从任一工作区按需扫描，最多 32 层，跳过已识别的导出副本，忽略子目录排列。筛选保留选择，创建未分配相册按清单顺序进入 Pending。取消浏览不写盘。
+- [来源窗口](../src/editor/projects/ownership.rs)在工程列表显示每个相册的来源，按当前成员与目标根工程或公共入口的路径差集提示未覆盖项。打开的根工程取内存状态，关闭的按正常打开做只读扫描。[命名存储](../src/project/storage/named.rs)只提交已保存排列的来源变更，不影响未保存编辑和撤销历史。
+- [Reset order](../src/project/sort.rs)在后台快照上展开组，按 Import 设置排序。默认保留 Excluded，确认时可勾选一起重置。结果有变化才计入一次历史。未实现归档。
+- [Remove project](../src/project/storage/named/removal.rs)要求先处理未保存编辑，并为每个关联相册单独保存新来源。写入前复查关联和目标文件，迁出主记录及备份，保留原图和导出副本。[恢复方法](project-format.md#移除与找回工程)已写入手册。
+- Linux 本地通过格式检查、严格 Clippy、调试构建、X11 窗口保存及 Rust 文档生成。常规测试 260 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 240 项通过。新增测试覆盖筛选和创建、换来源与外部变更冲突、重置与撤销、关联保护和恢复文件。
+- 在 800 × 540 的 Xvfb 窗口中，从临时示例副本的公共入口点选两张图片创建相册。记录来源为 `directory`，Pending 只含所选两项，原有文件逐字节不变。
+- 本轮修改命名存储，按 [CI 策略](packages.md#ci-何时生成测试包)自动触发三平台测试及打包。远端结果请按提交查 Actions。
 
 ## 上轮验收与下一步
 
+用户已确认 18.4.1 全部体验项目通过，包括[从根工程创建相册、移出成员与独立刷新](user-guide.md#建立相册和移出成员)。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52773896807)的 Linux、Windows 任务通过，macOS 任务取消。
+
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-下一步对照[多工程设计](multi-project-design.md)处理归属、公共入口和重置排列。向已有相册追加图片留到 18.4.3，完成后安排第二次完整人工体验。
+下一步对照[相册提交与引用显示](multi-project-design.md#相册提交与引用显示)实现 18.4.3 基础提交。从根工程或公共入口向对应的已有相册追加图片，进入 Pending，目标可一步撤销。完成后安排第二次完整人工体验。
 
 ## 发布基线
 
