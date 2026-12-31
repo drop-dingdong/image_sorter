@@ -1,5 +1,6 @@
 //! 目录浏览和来源预览均使用只读快照。确认时仅写入目标相册的来源。
 use super::directory::{Browser, scan_directory};
+use super::transfer::{Picker, Review};
 use super::{
     Action, AlbumSource, Button, Editor, ProjectId, ProjectKind, ProjectList, ScanJob, ScrollArea,
     Ui, identity,
@@ -13,6 +14,8 @@ pub(super) enum Manage {
     Working(ScanJob<Action>),
     Failed(String),
     Directory(Browser),
+    Albums(Picker),
+    Review(Box<Review>),
     ChooseSource(Vec<(AlbumSource, String)>),
     Preview {
         source: AlbumSource,
@@ -58,7 +61,9 @@ impl<'a> Sources<'a> {
 }
 
 impl Manage {
-    fn work(f: impl FnOnce(&ScanProgress) -> Result<Action, String> + Send + 'static) -> Self {
+    pub(super) fn work(
+        f: impl FnOnce(&ScanProgress) -> Result<Action, String> + Send + 'static,
+    ) -> Self {
         match ScanJob::spawn(f) {
             Ok(job) => Self::Working(job),
             Err(e) => Self::Failed(e.to_string()),
@@ -82,6 +87,14 @@ impl Manage {
                     let plan = scan_directory(&dir, order, progress)?;
                     Ok(Action::Manage(Self::Directory(Browser::new(plan))))
                 }));
+            }
+            if board.kind() == ProjectKind::Root
+                && ui
+                    .add_enabled(board.selection.len() > 0, Button::new("Add to album"))
+                    .on_disabled_hover_text("Select images or groups in this root first.")
+                    .clicked()
+            {
+                next = Some(Picker::from_root(board, list));
             }
             if let ProjectKind::Album(current) = board.kind() {
                 let source = sources.label(current);
@@ -188,6 +201,8 @@ impl Manage {
                 ui.colored_label(egui::Color32::DARK_RED, error.as_str());
             }
             Self::Directory(browser) => return browser.show(ui, editor, name),
+            Self::Albums(picker) => return picker.show(ui, editor),
+            Self::Review(review) => return review.show(ui),
             Self::ChooseSource(options) => {
                 ui.heading("Choose a new source");
                 ui.add(egui::Label::new(format!("Album · {}", board.name())).truncate());

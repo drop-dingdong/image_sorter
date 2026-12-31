@@ -42,6 +42,13 @@ impl Browser {
         }
     }
 
+    fn selected_paths(&self) -> Vec<String> {
+        self.selected
+            .iter()
+            .map(|&i| self.paths[i].clone())
+            .collect()
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -49,7 +56,7 @@ impl Browser {
         name: &mut String,
     ) -> Option<Action> {
         ui.heading("Directory images");
-        ui.label("Includes subfolders, skips known export copies. Select images for an unassigned album or leave it empty.");
+        ui.label("Includes subfolders, skips known export copies. Select images for an existing unassigned album or create a new one.");
         if !self.notices.is_empty() {
             ui.label("Scan notices · hover for details")
                 .on_hover_text(&self.notices);
@@ -119,18 +126,22 @@ impl Browser {
             ui.add(
                 egui::TextEdit::singleline(name)
                     .hint_text("Album name")
-                    .desired_width(275.),
+                    .desired_width(225.),
             );
             if ui
                 .add_enabled(!name.trim().is_empty(), Button::new("Create album"))
                 .clicked()
             {
-                return Some(Action::DirectoryAlbum(
-                    self.selected
-                        .iter()
-                        .map(|&i| self.paths[i].clone())
-                        .collect(),
-                ));
+                return Some(Action::DirectoryAlbum(self.selected_paths()));
+            }
+            if ui
+                .add_enabled(count > 0, Button::new("Add to album"))
+                .on_disabled_hover_text("Select images first.")
+                .clicked()
+            {
+                let picker =
+                    super::transfer::Picker::from_directory(dir.clone(), self.selected_paths());
+                return Some(Action::Manage(picker));
             }
             None
         })

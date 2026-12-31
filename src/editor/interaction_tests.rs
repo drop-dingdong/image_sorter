@@ -1,4 +1,5 @@
 //! 以最小窗口运行真实工作区，检查弹窗、跨帧输入和布局切换，不写入用户偏好。
+mod album_transfer;
 use super::*;
 use crate::project::{Item, Panel};
 use egui::{Context, Event, PointerButton, Pos2, RawInput, Rect, Shape, vec2};

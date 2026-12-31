@@ -1,6 +1,7 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
 mod directory;
 mod ownership;
+mod transfer;
 use super::{Board, Editor, saving::SaveReport, scan_job::ScanJob, sessions::SessionId};
 use crate::project::{
     AlbumSource, Item, NamedProject, Project, ProjectId, ProjectInfo, ProjectKind, ProjectList,
@@ -52,6 +53,7 @@ enum Action {
     Open(ProjectId),
     Manage(Manage),
     DirectoryAlbum(Vec<String>),
+    AddToAlbum,
     ChangeSource(AlbumSource),
     Reset(Project),
     RemoveProject,
@@ -503,6 +505,12 @@ impl Editor {
             Action::Manage(page) => {
                 dialog.page = Page::Manage(page);
                 return Ok(false);
+            }
+            Action::AddToAlbum => {
+                let Page::Manage(Manage::Review(review)) = &mut dialog.page else {
+                    return Err("Review the album first.".into());
+                };
+                review.apply(self)?;
             }
             Action::ChangeSource(source) => {
                 self.board

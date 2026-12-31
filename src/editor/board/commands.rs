@@ -1,7 +1,7 @@
 //! 把拖放、成组和重排命令转换成一次编辑，同时更新选择、焦点和分组路径。
-use super::{Board, Lane, Source, Target};
+use super::{AlbumEdit, Board, Lane, Record, Source, Target};
 use crate::editor::selection::Selection;
-use crate::project::{Error, ImportSettings, Item, Panel};
+use crate::project::{AlbumSource, Error, ImportSettings, Item, Panel, Project, ProjectKind};
 use std::collections::HashSet;
 
 impl Board {
@@ -217,6 +217,40 @@ impl Board {
             .collect()
     }
 
+    pub(in crate::editor) fn append_members(
+        &mut self,
+        source: AlbumSource,
+        before: &Project,
+        next: &Project,
+        missing: &HashSet<String>,
+    ) -> Result<(), Error> {
+        let Record::Named(record) = &self.record else {
+            return Err(Error::Position);
+        };
+        if self.kind() != ProjectKind::Album(source)
+            || self.project != *before
+            || next.pending().len() <= before.pending().len()
+        {
+            return Err(Error::Position);
+        }
+        record.verify_current()?;
+        let start = before.pending().len();
+        self.edit(|b| {
+            b.project = next.clone();
+            b.missing.extend(missing.iter().cloned());
+            b.selection
+                .replace(Lane::Pending, start..next.pending().len());
+            b.focus = Some(Source(Lane::Pending, start));
+            b.reveal = true;
+            Ok(())
+        })?;
+        self.undo
+            .back_mut()
+            .expect("nonempty member addition")
+            .album_edit = AlbumEdit::Added;
+        Ok(())
+    }
+
     pub(in crate::editor) fn remove_members(
         &mut self,
         paths: HashSet<String>,
@@ -230,8 +264,8 @@ impl Board {
             Ok(())
         })?;
         let snapshot = self.undo.back_mut().expect("nonempty member removal");
-        snapshot.album_removal = true;
-        snapshot.removed = missing;
+        snapshot.album_edit = AlbumEdit::Removed;
+        snapshot.missing = missing;
         Ok(())
     }
 }

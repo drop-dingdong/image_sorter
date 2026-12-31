@@ -466,6 +466,12 @@ impl NamedRecord {
         &self.info
     }
 
+    /// 预览后复核目标的保存基线。此操作不写盘，也不改变保存状态。
+    pub(crate) fn verify_current(&self) -> Result<()> {
+        directory(&self.root, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        super::verify(&self.info.id.record_path(&self.root), Some(&self.saved))
+    }
+
     pub(crate) fn write(&mut self, project: &Project) -> Result<()> {
         project.files()?;
         let data = encode(&self.info, project)?;

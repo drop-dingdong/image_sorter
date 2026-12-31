@@ -1,6 +1,6 @@
 //! 撤销栈仅保存排列和分组。图片路径在一个工程的所有步骤中只登记一次。
 //! 使用追加式索引。缺失文件仍在工程里，切换工作目录时整张表随 Board 一起释放。
-use super::{Group, Insertions, Item, Project, ScanPlan};
+use super::{Group, Insertions, Item, Project, ProjectKind, ScanOptions, ScanPlan};
 use indexmap::IndexSet;
 use std::sync::{Arc, Weak};
 
@@ -155,6 +155,7 @@ impl<T, N> List<T, N> {
 }
 
 pub(crate) struct Order {
+    recursion: Option<ScanOptions>,
     extended: bool,
     ordered: List<Item, Node>,
     pending: List<Item, Node>,
@@ -164,6 +165,7 @@ pub(crate) struct Order {
 impl Order {
     pub fn capture(p: &Project, paths: &mut Paths, previous: Option<&Self>) -> Self {
         Self {
+            recursion: p.recursion,
             extended: p.version == 4,
             ordered: List::capture(&p.ordered, previous.map(|s| &s.ordered), || {
                 paths.items(p.ordered())
@@ -188,14 +190,18 @@ impl Order {
                 .eq(p.excluded())
     }
 
-    pub fn swap(&mut self, p: &mut Project, paths: &mut Paths) {
+    pub fn swap(&mut self, p: &mut Project, paths: &mut Paths, kind: ProjectKind) {
         let current = Self::capture(p, paths, Some(self));
         p.ordered = self.ordered.restore(|nodes| paths.expand(nodes));
         p.pending = self.pending.restore(|nodes| paths.expand(nodes));
         p.excluded = self
             .excluded
             .restore(|ids| ids.iter().map(|id| paths.0[*id].clone()).collect());
-        // 扫描设置和导出规则不随编辑回滚。移除最后一张新格式图片时，版本随快照变化。
+        // 根工程的扫描设置独立于编辑。相册不能调整扫描深度，但第一次加入子目录成员
+        // 可能引入 recursion 路径标记，撤销和重做必须连同该标记一起还原。
+        if matches!(kind, ProjectKind::Album(_)) {
+            p.recursion = self.recursion;
+        }
         p.version = p.record_version(self.extended);
         *self = current;
     }
@@ -251,7 +257,7 @@ mod tests {
         assert!(Arc::ptr_eq(&a.pending.data, &b.pending.data));
         assert!(Arc::ptr_eq(&a.excluded.data, &b.excluded.data));
         let mut target = p.clone();
-        a.swap(&mut target, &mut paths);
+        a.swap(&mut target, &mut paths, ProjectKind::Root);
         assert_eq!(target, refreshed);
         assert!(b.matches(&target, &paths));
         assert_eq!(p.pending().len(), 1);
@@ -275,12 +281,12 @@ mod tests {
         assert!(second.ordered.source.upgrade().is_none());
         let staged = p.clone();
         p.export_pattern = Some("x2".into());
-        second.swap(&mut p, &mut paths);
+        second.swap(&mut p, &mut paths, ProjectKind::Root);
         assert_eq!(p.version, 1);
         assert_eq!(p.export_pattern.as_deref(), Some("x2"));
         assert!(matches!(&p.ordered()[0], Item::Group(g) if g.name=="one"));
         assert!(second.matches(&staged, &paths));
-        second.swap(&mut p, &mut paths);
+        second.swap(&mut p, &mut paths, ProjectKind::Root);
         assert!(p.same_order(&staged));
         assert_eq!(p.version, 2);
         assert_eq!(paths.0.len(), 4);

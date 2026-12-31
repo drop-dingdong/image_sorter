@@ -50,7 +50,7 @@ After opening a folder, click **Projects** below the toolbar. You can start with
 2. Choose **Projects → New album** and review the paths. Groups expand in display order by default. Select **Keep groups** to preserve their structure. Known missing pictures are marked and will remain members.
 3. Enter a name and click **Create**. The album opens in a new tab with the selection in Pending. The source keeps its own edits, selection and history. Creating an album does not save the source.
 
-**Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. This build cannot yet add pictures to an existing album, so an empty album stays empty.
+**Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. Use **Add to album** from the linked source to bring in new members.
 
 Moving an image to Excluded keeps it in the album and includes it in missing checks. To end membership, right-click a card in any panel, choose **Remove from album…**, review the list and click **Remove**. A selected card acts on the whole selection. An unselected card acts only on itself. Removing a group removes all its pictures. Empty groups disappear. Original files and other projects stay unchanged.
 
@@ -67,6 +67,18 @@ Undo the entire removal with Ctrl+Z while the tab remains open. If files changed
 In an album, choose **Projects → Change source** to select Default, another available root or **Directory images (Unassigned)**. This also works when the old source is unavailable. The preview lists members outside the new source, including excluded paths. It uses the current contents of open roots and a read-only opening scan for closed roots. This compares paths. Use Refresh to check for missing files.
 
 **Save source** immediately saves the new relationship. Members, arrangement and undo history stay intact. Unsaved edits remain in the tab and Auto-save follows its usual schedule. Use Change source again to reverse the assignment.
+
+## Add pictures to an existing album
+
+Check the album’s source in **Projects**.
+
+- For Default or another root, switch to that root, select pictures or groups in Ordered, Pending or Excluded and choose **Projects → Add to album**. Groups expand in display order.
+- For an unassigned album, choose **Projects → Directory images** from any tab, check paths and click **Add to album**. The batch follows list order and includes selections hidden by a filter.
+
+1. Choose one album linked to this source. Open albums use their current edits, including unsaved removals and exclusions. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
+2. Review the paths. **Existing** shows the panel and position of each current member. For example, `Pending #1.2` means the second item inside the first group. Excluded images still count. **Add missing** keeps a missing path as a member. Refresh after the file returns. Check any order format upgrade warning before confirming.
+3. Click **Add to Pending** for an entirely new selection. If some paths already belong to the album, explicitly choose **Add new only**, choose another album or cancel. Existing paths keep their positions. Adding is disabled when every path is already present.
+4. The album becomes active with new pictures selected at the end of Pending. Press Ctrl+Z to undo the batch or Ctrl+Shift+Z to redo it. Save with Ctrl+S or use your usual Auto-save setting. The source keeps its order, selection and history.
 
 ## Reset an arrangement or remove a project
 

@@ -1,30 +1,32 @@
-# 开发交接 · 18.4.2
+# 开发交接 · 18.4.3
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 继续 **18.4.3 向已有相册提交图片**。18.4.2 已实现相册归属、公共入口、重置排列和移除命名工程。
+在 **`feature/multi-project`** 已完成 **18.4.3 向已有相册提交图片**。本次是第二次完整人工体验节点，核对反馈后进入 18.5.1 资源与多重引用。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
-## 18.4.2 交付与验证
+## 18.4.3 交付与验证
 
-- [公共入口](../src/editor/projects/directory.rs)从任一工作区按需扫描，最多 32 层，跳过已识别的导出副本，忽略子目录排列。筛选保留选择，创建未分配相册按清单顺序进入 Pending。取消浏览不写盘。
-- [来源窗口](../src/editor/projects/ownership.rs)在工程列表显示每个相册的来源，按当前成员与目标根工程或公共入口的路径差集提示未覆盖项。打开的根工程取内存状态，关闭的按正常打开做只读扫描。[命名存储](../src/project/storage/named.rs)只提交已保存排列的来源变更，不影响未保存编辑和撤销历史。
-- [Reset order](../src/project/sort.rs)在后台快照上展开组，按 Import 设置排序。默认保留 Excluded，确认时可勾选一起重置。结果有变化才计入一次历史。未实现归档。
-- [Remove project](../src/project/storage/named/removal.rs)要求先处理未保存编辑，并为每个关联相册单独保存新来源。写入前复查关联和目标文件，迁出主记录及备份，保留原图和导出副本。[恢复方法](project-format.md#移除与找回工程)已写入手册。
-- Linux 本地通过格式检查、严格 Clippy、调试构建、X11 窗口保存及 Rust 文档生成。常规测试 260 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 240 项通过。新增测试覆盖筛选和创建、换来源与外部变更冲突、重置与撤销、关联保护和恢复文件。
-- 在 800 × 540 的 Xvfb 窗口中，从临时示例副本的公共入口点选两张图片创建相册。记录来源为 `directory`，Pending 只含所选两项，原有文件逐字节不变。
-- 本轮修改命名存储，按 [CI 策略](packages.md#ci-何时生成测试包)自动触发三平台测试及打包。远端结果请按提交查 Actions。
+- [Add to album](user-guide.md#向已有相册追加图片)可从根工程选择或公共入口发起，每次只选一个归属匹配的相册。按来源次序展开图片，在 Pending 末尾选中新增项并激活目标。现有格式 1–4 保持路径唯一。重复项列明面板、位置与路径，提交混合批次需明确选择只加新图。缺失路径可经预览加入。
+- [预览与提交](../src/editor/projects/transfer.rs)使用打开标签的当前排列，关闭的目标先在后台准备，取消即丢弃。确认时核对目标会话、归属、排列与记录原文。写入磁盘沿用原有手动和自动保存流程。来源工程的排列、历史与选择保留。
+- [历史](../src/editor/board.rs)区分相册追加、移出与普通编辑。撤销追加会移走对应缺失状态，重做用最近一次核对结果。相册首次接收子目录路径时引入的路径标记随快照恢复，根工程扫描设置仍独立。运行 `cargo test --locked --lib -- album_transfer album_addition` 可复核[追加交互](../src/editor/interaction_tests/album_transfer.rs)和[成员校验](../src/project/album.rs)。
+- 800 × 540 的 Xvfb 窗口使用临时示例副本，向关闭的相册提交一张已有图和一张新图。预览显示已有图在 Pending 的位置，确认只追加新图。撤销、重做、保存后检查主记录和备份，来源和原有图片字节不变。
+- Linux 本地常规测试 266 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 246 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。
+- 首次全量测试时 `settings_alone_prompt_on_exit_and_switch_without_rescheduling_autosave` 有一次未读到预期导出规则。未修改实现，单独复测 50 次、全套重跑和另三轮并行库测试均通过，原因尚未确认。若复现，检查切换请求保存后确认窗口中的错误信息。
+- 本轮增加了命名存储的只读复核方法，按 [CI 策略](packages.md#ci-何时生成测试包)自动触发三平台测试及打包。远端结果请按提交查 Actions。
 
 ## 上轮验收与下一步
+
+用户已确认 18.4.2 的五项体验全部通过，包括公共入口、变更归属、保留未保存编辑、重置和移除根工程。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52885288704)三平台测试和打包通过。重置入口、批量解除归属和刷新闪烁记为[中等优先级](low-priority.md#中等优先级)，后续处理。
 
 用户已确认 18.4.1 全部体验项目通过，包括[从根工程创建相册、移出成员与独立刷新](user-guide.md#建立相册和移出成员)。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52773896807)的 Linux、Windows 任务通过，macOS 任务取消。
 
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-下一步对照[相册提交与引用显示](multi-project-design.md#相册提交与引用显示)实现 18.4.3 基础提交。从根工程或公共入口向对应的已有相册追加图片，进入 Pending，目标可一步撤销。完成后安排第二次完整人工体验。
+本轮体验重点是已有相册的未保存修改、混合重复项、关闭目标的取消与提交、公共入口归属过滤，以及一次撤销。下一步按[资源和多重引用](multi-project-design.md#资源和多重引用)区分资源与出现位置，继续保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
 
 ## 发布基线
 
@@ -72,4 +74,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、向已有相册追加图片和同工程多重引用尚未实现。
+- 低优先级事项仍需逐项评估。物理删除、同工程多重引用和完整排列复制尚未实现。

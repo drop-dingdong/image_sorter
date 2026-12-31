@@ -71,6 +71,10 @@ impl Page {
 
     // 查找始终从工程根部开始，包括暂存组。普通面板预览的范围独立决定。
     pub(super) fn all(b: &Board) -> Arc<[Page]> {
+        Self::all_in(&b.project)
+    }
+
+    pub(super) fn all_in(project: &crate::project::Project) -> Arc<[Page]> {
         let mut pages = Vec::new();
         for lane in [Lane::Ordered, Lane::Pending, Lane::Excluded] {
             let root = Arc::new(PageGroup {
@@ -79,10 +83,10 @@ impl Page {
                 path: vec![],
             });
             let items = match lane {
-                Lane::Ordered => b.project.ordered(),
-                Lane::Pending => b.project.pending(),
+                Lane::Ordered => project.ordered(),
+                Lane::Pending => project.pending(),
                 Lane::Excluded => {
-                    pages.extend((0..b.project.excluded().len()).map(|index| Page {
+                    pages.extend((0..project.excluded().len()).map(|index| Page {
                         group: root.clone(),
                         index,
                     }));

@@ -14,14 +14,21 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[derive(PartialEq, Eq)]
+enum AlbumEdit {
+    Other,
+    Removed,
+    Added,
+}
+
 // 每步保存一份紧凑排列，导航端点不随之后的浏览变化。
 struct Snapshot {
     order: Order,
     before: Location,
     after: Location,
-    // 清理缺失记录时，文件恢复会使重做失效。显式移出相册不受此限制。
-    removed: HashSet<String>,
-    album_removal: bool,
+    // 仅记录该步使之暂时离开工程的缺失路径。显式成员操作在文件恢复后仍可重做。
+    missing: HashSet<String>,
+    album_edit: AlbumEdit,
 }
 
 struct Location {
@@ -381,10 +388,9 @@ impl Board {
         let missing: HashSet<_> = std::mem::take(&mut plan.changes.missing)
             .into_iter()
             .collect();
-        let conflict = self
-            .redo
-            .iter()
-            .rposition(|s| !s.album_removal && s.removed.iter().any(|f| !missing.contains(f)));
+        let conflict = self.redo.iter().rposition(|s| {
+            s.album_edit == AlbumEdit::Other && s.missing.iter().any(|f| !missing.contains(f))
+        });
         if let Some(i) = conflict {
             self.redo.drain(..=i);
         }
@@ -447,15 +453,15 @@ impl Board {
         let returned: HashSet<_> = plan.changes.added.iter().map(String::as_str).collect();
         for snapshot in self.undo.iter_mut().rev() {
             if snapshot
-                .removed
+                .missing
                 .iter()
                 .any(|f| returned.contains(f.as_str()))
             {
                 // 撤销到清理前，已恢复的文件沿用原位置，不重复导入，也不再标缺失。
-                let next = filtered.as_ref().unwrap_or(plan).without(&snapshot.removed);
+                let next = filtered.as_ref().unwrap_or(plan).without(&snapshot.missing);
                 added = self.paths.additions(&next);
                 filtered = Some(next);
-                snapshot.removed.retain(|f| !returned.contains(f.as_str()));
+                snapshot.missing.retain(|f| !returned.contains(f.as_str()));
             }
             let before = snapshot
                 .order
@@ -613,8 +619,8 @@ impl Board {
                 order,
                 before,
                 after: self.location(),
-                removed: HashSet::new(),
-                album_removal: false,
+                missing: HashSet::new(),
+                album_edit: AlbumEdit::Other,
             });
             self.redo.clear();
             self.changed();
@@ -644,14 +650,19 @@ impl Board {
         self.selection.clone_from(&location.selection);
         self.reveal = self.focus.is_some();
         self.status.invalidate();
-        target.order.swap(&mut self.project, &mut self.paths);
-        if redo {
-            if target.album_removal {
-                // 撤销后可能刷新过。下次撤销应恢复最近一次核对的缺失状态。
-                target.removed.clear();
+        let kind = self.kind();
+        target.order.swap(&mut self.project, &mut self.paths, kind);
+        // 移出和撤销追加都使成员消失。记住最近一次刷新后的缺失状态，只在成员回来时恢复。
+        let losing_members = match target.album_edit {
+            AlbumEdit::Added => !redo,
+            AlbumEdit::Removed | AlbumEdit::Other => redo,
+        };
+        if losing_members {
+            if target.album_edit != AlbumEdit::Other {
+                target.missing.clear();
                 if !self.missing.is_empty() {
                     let members = self.project.files().expect("valid album history");
-                    target.removed.extend(
+                    target.missing.extend(
                         self.missing
                             .iter()
                             .filter(|f| !members.contains(f.as_str()))
@@ -659,13 +670,16 @@ impl Board {
                     );
                 }
             }
-            if !target.removed.is_empty() {
+            if !target.missing.is_empty() {
                 self.check_baseline = true;
-                self.missing.retain(|f| !target.removed.contains(f));
+                self.missing.retain(|f| !target.missing.contains(f));
             }
+        } else {
+            self.missing.extend(target.missing.iter().cloned());
+        }
+        if redo {
             self.undo.push_back(target);
         } else {
-            self.missing.extend(target.removed.iter().cloned());
             self.redo.push(target);
         }
         self.changed();
@@ -691,7 +705,7 @@ impl Board {
             b.missing.retain(|f| !missing.contains(f));
             Ok(())
         })?;
-        self.undo.back_mut().unwrap().removed = missing;
+        self.undo.back_mut().unwrap().missing = missing;
         self.check_baseline = true;
         Ok(())
     }
