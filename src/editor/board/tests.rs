@@ -812,3 +812,42 @@ fn measure_large_history() {
     assert_eq!(board.project.pending().len(), 9960);
     eprintln!("40 undos + 40 redos: {:?}", started.elapsed());
 }
+
+#[test]
+fn equal_references_do_not_dirty_the_board_and_moving_one_restores_exact_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    // 仅在内存构造候选快照。使用正式读取入口会按旧版本拒绝重复路径。
+    let project: Project = serde_json::from_str(
+        r#"{
+        "version":1,"ordered":[{"type":"image","file":"a.jpg"},{"type":"image","file":"a.jpg"}],
+        "pending":["a.jpg","b.jpg"],"excluded":[]
+    }"#,
+    )
+    .unwrap();
+    let mut b = Board::snapshot(
+        dir.path().into(),
+        Record::Default {
+            target: RecordTarget::default_in(dir.path()),
+            saved: None,
+        },
+        project.clone(),
+    );
+    b.edit(|b| {
+        b.project
+            .move_item(Panel::Ordered(&[]), 0, Panel::Ordered(&[]), 1)
+    })
+    .unwrap();
+    assert!(!b.has_changes() && !b.can_step(false) && b.deadline.is_none());
+    b.place(Source(Ordered, 1), Gap(Pending, 2)).unwrap();
+    assert!(b.has_changes() && b.can_step(false));
+    let moved = b.project.clone();
+    assert_eq!(names(moved.ordered()), ["a.jpg"]);
+    assert_eq!(names(moved.pending()), ["a.jpg", "b.jpg", "a.jpg"]);
+    b.step(false);
+    assert_eq!(b.project, project);
+    assert!(!b.has_changes() && !b.can_step(false) && b.can_step(true));
+    b.step(true);
+    assert_eq!(b.project, moved);
+    assert!(b.has_changes());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}

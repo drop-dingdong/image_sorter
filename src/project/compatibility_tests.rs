@@ -279,3 +279,55 @@ fn misplaced_named_records_are_never_replaced_by_default_recovery_or_rotation() 
         assert_eq!(fs::read(root.join(BACKUP)).unwrap(), backup);
     }
 }
+
+#[test]
+fn candidate_references_do_not_relax_legacy_read_write_or_export_checks() {
+    use super::{NamedProject, ProjectKind, ResourceId, export};
+    for bytes in EXAMPLES {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let valid = Project::from_json(bytes).unwrap();
+        fs::write(root.join(RECORD), bytes).unwrap();
+        let mut named = NamedProject::create(root, "A", ProjectKind::Root, valid.clone()).unwrap();
+        let main = named.info().id.record_path(root);
+        let original = fs::read(&main).unwrap();
+        let mut candidate = valid;
+        let item = super::Item::Image {
+            file: "repeated.jpg".into(),
+        };
+        std::sync::Arc::make_mut(&mut candidate.ordered).push(item.clone());
+        std::sync::Arc::make_mut(&mut candidate.pending).push(item);
+        let key = ResourceId {
+            image_root: root,
+            relative_path: "repeated.jpg",
+        };
+        assert_eq!(candidate.references(root).unwrap().positions(key).len(), 2);
+        let data = serde_json::to_vec(&candidate).unwrap();
+        assert!(matches!(
+            Project::from_json(&data),
+            Err(Error::Duplicate(_))
+        ));
+        assert!(matches!(candidate.save(root), Err(Error::Duplicate(_))));
+        assert!(matches!(candidate.refresh(root), Err(Error::Duplicate(_))));
+        assert!(export::Plan::new(&candidate, root, &root.join("copies"), "a2b3").is_err());
+        assert!(!root.join("copies").exists());
+        assert!(matches!(
+            NamedProject::create(root, "B", ProjectKind::Root, candidate.clone()),
+            Err(Error::Duplicate(_))
+        ));
+        named.project = candidate;
+        assert!(matches!(named.save(), Err(Error::Duplicate(_))));
+        assert_eq!(fs::read(root.join(RECORD)).unwrap(), bytes);
+        assert_eq!(fs::read(&main).unwrap(), original);
+        assert!(!root.join(BACKUP).exists());
+        assert!(!main.with_added_extension("bak").exists());
+
+        let mut envelope: Value = serde_json::from_slice(&original).unwrap();
+        envelope["project"] = serde_json::from_slice(&data).unwrap();
+        fs::write(&main, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(matches!(
+            NamedProject::open(root, named.info().id),
+            Err(Error::Duplicate(_))
+        ));
+    }
+}

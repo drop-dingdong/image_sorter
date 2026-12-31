@@ -21,6 +21,8 @@ mod identity;
 pub use identity::{AlbumSource, ProjectId, ProjectKind};
 mod maintenance;
 pub(crate) use maintenance::Repair;
+mod references;
+pub use references::{ImagePosition, Lane, ReferenceIndex, ResourceId};
 mod scan;
 mod sort;
 mod source;
@@ -75,6 +77,15 @@ pub enum Item {
 pub struct Group {
     pub name: String,
     pub children: Vec<Item>,
+}
+
+impl Group {
+    fn validate_at_depth(&self, depth: usize) -> Result<()> {
+        if depth >= MAX_GROUP_DEPTH || self.name.trim().is_empty() || self.children.is_empty() {
+            return Err(Error::Group);
+        }
+        Ok(())
+    }
 }
 
 /// 排列和工程设置。工程身份及存储位置独立于这份版本 1–4 的数据。
@@ -179,12 +190,7 @@ impl Project {
             match item {
                 Item::Image { file: name } => file(name)?,
                 Item::Group(group) => {
-                    if depth >= MAX_GROUP_DEPTH
-                        || group.name.trim().is_empty()
-                        || group.children.is_empty()
-                    {
-                        return Err(Error::Group);
-                    }
+                    group.validate_at_depth(depth)?;
                     Self::visit(&group.children, depth + 1, file)?;
                 }
             }

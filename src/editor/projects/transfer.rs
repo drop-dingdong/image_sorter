@@ -3,9 +3,8 @@ use super::{
     Action, AlbumSource, Board, Button, Color32, Editor, Manage, NamedProject, Project,
     ProjectInfo, ProjectKind, ProjectList, ScrollArea, SessionId, Ui, identity,
 };
-use crate::editor::viewer::Page;
-use crate::project::{ScanProgress, regular_source};
-use std::collections::{HashMap, HashSet};
+use crate::project::{ResourceId, ScanProgress, regular_source};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -148,17 +147,28 @@ impl Batch {
         progress: &ScanProgress,
     ) -> Result<Self, String> {
         // 与查找及预览共用位置编号，覆盖两个面板中的嵌套组以及 Excluded。
-        let pages = Page::all_in(before);
-        let positions: HashMap<_, _> = pages
-            .iter()
-            .map(|page| (page.file_in(before), page))
-            .collect();
+        let references = before.references(dir).map_err(|e| e.to_string())?;
         let mut additions = Vec::new();
         let mut existing = Vec::new();
         for path in paths {
             progress.check().map_err(|e| e.to_string())?;
-            if let Some(page) = positions.get(path.as_str()) {
-                existing.push(format!("{:?} {} · {path}", page.lane(), page.position()));
+            let positions = references.positions(ResourceId {
+                image_root: dir,
+                relative_path: path,
+            });
+            if !positions.is_empty() {
+                let locations = positions
+                    .iter()
+                    .map(|pos| {
+                        format!(
+                            "{:?} {}",
+                            pos.lane,
+                            crate::editor::board::position(pos.indices())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                existing.push(format!("{locations} · {path}"));
             } else {
                 additions.push(path.clone());
             }
@@ -308,5 +318,38 @@ impl Review {
             self.batch.existing.len()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_review_reports_each_existing_reference_including_staged_groups() {
+        let temp = tempfile::tempdir().unwrap();
+        // 候选快照仅用于只读预览，格式 1–4 仍拒绝打开或保存这样的排列。
+        let project: Project = serde_json::from_str(r#"{
+            "version":2,
+            "ordered":[{"type":"image","file":"a.jpg"},{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
+            "pending":[{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
+            "excluded":["x.png"]
+        }"#).unwrap();
+        let batch = Batch::prepare(
+            temp.path(),
+            &project,
+            ProjectKind::Album(AlbumSource::Directory),
+            &["a.jpg".into(), "x.png".into()],
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            batch.existing,
+            [
+                "Ordered #1, Ordered #2.1, Pending #1.1 · a.jpg",
+                "Excluded #1 · x.png"
+            ]
+        );
+        assert!(batch.next.is_none() && batch.additions.is_empty());
     }
 }

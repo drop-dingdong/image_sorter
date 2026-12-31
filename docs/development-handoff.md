@@ -1,12 +1,20 @@
-# 开发交接 · 18.4.6
+# 开发交接 · 18.5.1
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.4.4–6 工程管理与相册归属调整**，待用户试用。18.4.3 第二次完整人工体验已通过。下一阶段为 18.5.1 资源与多重引用。
+在 **`feature/multi-project`** 已完成 **18.5.1 资源身份与多重引用基础**。用户已通过 18.4.4–6 验收。下一阶段为 18.5.2 显式复制和移除引用。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
+
+## 18.5.1 交付与验证
+
+- [引用索引](../src/project/references.rs)以图片根目录和相对路径识别资源，按面板、组路径和末级下标记录位置。内存候选排列支持 Ordered 和 Pending 重复引用。Excluded 每个资源至多一次，且与前两者互斥。详见[开发接口与测试命令](architecture.md#资源和引用开发接口)。
+- [查找与预览](../src/editor/viewer.rs)、[缺失定位](../src/editor/maintenance.rs)和[相册追加预览](../src/editor/projects/transfer.rs)共用位置规则，保留同一资源的所有位置。按文件头筛选时每条路径只读一次。索引随查询释放，无全局资源库或额外记录。
+- [公开接口测试](../tests/references.rs)覆盖同名组、跨面板重复、目录间隔离、同目录多工程、越界位置和一万资源两万位置。[兼容测试](../src/project/compatibility_tests.rs)验证版本 1–4 的读写、扫描与导出拒绝重复路径。相同引用互换不产生编辑，单次移动可撤销重做。
+- Linux 本地常规测试 281 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 256 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。
+- 本轮无新增界面命令或格式升级。可在示例副本中复核查找、Missing 的位置和 Add to album 已有成员提示。首次开放重复引用编辑前需检查新旧记录、升级提示、备份恢复、刷新、撤销、排除与导出，防止写出尚不能完整处理的记录。
 
 ## 18.4.4–6 交付与验证
 
@@ -16,7 +24,7 @@
 - 运行 `cargo test --locked --lib project_management` 验证折叠树、菜单 Esc、单标签及多标签用按钮和 F5 刷新、预览后新增关联、需恢复的备份、部分失败重试与后台标签历史。初测发现卡片切换后偏移 1 像素，关闭按钮改为 20 × 20 后原位置断言通过。
 - Linux 本地常规测试 272 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 252 项通过。格式、严格 Clippy、调试构建、X11 窗口测试和 Rust 文档生成通过。因涉及命名存储，推送按 [CI 策略](packages.md#ci-何时生成测试包)自动验证三平台打包。
 - 800 × 540 的 Xvfb 窗口使用示例副本，检查多个根工程、长相册名、目录操作和当前工程分区。实际移除命名根工程后，两份关联相册归入 Unassigned，核对根记录迁出、相册排列保留、无关相册记录和原图字节未变。
-- 待实机体验工程树与各操作的归属、根工程 Album 菜单与独立重置、刷新时的标签外观，以及在临时目录批量转为未分配并保留未保存编辑。单标签关闭摘要、关闭最后一个工程后的目录保留继续留在[候选清单](low-priority.md)。
+- 用户已确认 18.4.4–6 通过验收。[远端 CI](https://github.com/drop-dingdong/image_sorter/actions/runs/52923858197) 三平台测试、打包和解包验证通过。标签对齐、第二行按钮分组、批量解除归属的视觉分隔、提交后跳转偏好已记入[低优先级清单](low-priority.md)。
 
 ## 18.4.3 交付与验证
 
@@ -38,7 +46,7 @@
 
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
 
-18.5 按[资源和多重引用](multi-project-design.md#资源和多重引用)区分资源与出现位置，继续保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
+18.5.2–3 继续推进[资源和多重引用](multi-project-design.md#资源和多重引用)的编辑与统计，保持旧格式严格校验。完整排列复制及多引用冲突交互留到 18.6。
 
 ## 发布基线
 
@@ -86,4 +94,4 @@ cargo test --locked --release --lib -- --include-ignored --test-threads=1
 - Linux 已有日常桌面验收与 Xvfb 测试。Wayland 会话中取消 `WAYLAND_DISPLAY` 后调整窗口曾出现黑边，可能经过 XWayland。原生 X11 桌面表现仍待确认。
 - Windows 已验收路径补全、子目录、导出和图形程序启动。程序未做发布者签名，实测 SmartScreen 可能提示“无法识别的应用”和“发布者未知”。
 - macOS Apple 芯片包只有自动化测试及临时签名，未经公证，也没有人工桌面验收。详见[跨平台记录](platform-notes.md)。
-- 低优先级事项仍需逐项评估。物理删除、同工程多重引用和完整排列复制尚未实现。
+- 低优先级事项仍需逐项评估。物理删除、同工程重复引用的编辑与保存、完整排列复制尚未开放。

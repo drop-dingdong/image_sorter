@@ -10,7 +10,7 @@ use std::sync::Arc;
 struct PageGroup {
     lane: Lane,
     label: String,
-    path: Vec<usize>,
+    path: Arc<[usize]>,
 }
 
 #[derive(Clone)]
@@ -26,21 +26,9 @@ impl Page {
     }
 
     pub(super) fn file_in<'a>(&self, project: &'a crate::project::Project) -> &'a str {
-        let mut items = match self.group.lane {
-            Lane::Excluded => return &project.excluded()[self.index],
-            Lane::Pending => project.pending(),
-            Lane::Ordered => project.ordered(),
-        };
-        for &i in &self.group.path {
-            let Item::Group(g) = &items[i] else {
-                unreachable!("invalid preview group")
-            };
-            items = &g.children;
-        }
-        let Item::Image { file } = &items[self.index] else {
-            unreachable!("invalid preview page")
-        };
-        file
+        project
+            .file_in(self.lane(), self.parent(), self.index)
+            .expect("unchanged preview position")
     }
 
     fn owner(&self, b: &Board) -> usize {
@@ -71,30 +59,36 @@ impl Page {
 
     // 查找始终从工程根部开始，包括暂存组。普通面板预览的范围独立决定。
     pub(super) fn all(b: &Board) -> Arc<[Page]> {
-        Self::all_in(&b.project)
-    }
-
-    pub(super) fn all_in(project: &crate::project::Project) -> Arc<[Page]> {
-        let mut pages = Vec::new();
-        for lane in [Lane::Ordered, Lane::Pending, Lane::Excluded] {
-            let root = Arc::new(PageGroup {
-                lane,
-                label: format!("{lane:?}"),
-                path: vec![],
-            });
-            let items = match lane {
-                Lane::Ordered => project.ordered(),
-                Lane::Pending => project.pending(),
-                Lane::Excluded => {
-                    pages.extend((0..project.excluded().len()).map(|index| Page {
-                        group: root.clone(),
-                        index,
-                    }));
-                    continue;
-                }
-            };
-            flatten(items, 0..items.len(), &root, &mut pages);
-        }
+        let mut pages: Vec<Page> = Vec::new();
+        b.project
+            .visit_images(None, |_, position, groups| {
+                let group = match pages.last() {
+                    Some(prev)
+                        if prev.lane() == position.lane
+                            && Arc::ptr_eq(&prev.group.path, &position.parent) =>
+                    {
+                        prev.group.clone()
+                    }
+                    _ => {
+                        let mut label = format!("{:?}", position.lane);
+                        for name in groups {
+                            label.push_str(" / ");
+                            label.push_str(name);
+                        }
+                        Arc::new(PageGroup {
+                            lane: position.lane,
+                            path: position.parent,
+                            label,
+                        })
+                    }
+                };
+                pages.push(Page {
+                    group,
+                    index: position.index,
+                });
+                Ok(())
+            })
+            .expect("validated project");
         pages.into()
     }
 }
@@ -112,8 +106,7 @@ fn flatten(
                 index,
             }),
             Item::Group(g) => {
-                let mut path = parent.path.clone();
-                path.push(index);
+                let path = parent.path.iter().copied().chain([index]).collect();
                 let child = Arc::new(PageGroup {
                     lane: parent.lane,
                     label: format!("{} / {}", parent.label, g.name),
@@ -218,9 +211,9 @@ impl Viewer {
                 format!("{lane:?}")
             },
             path: if lane == Lane::Ordered {
-                b.path.clone()
+                b.path.as_slice().into()
             } else {
-                vec![]
+                Arc::default()
             },
         });
         let mut pages = Vec::with_capacity(indices.len());

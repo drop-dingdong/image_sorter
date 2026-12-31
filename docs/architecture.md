@@ -17,6 +17,7 @@
 | 递归导入 | [扫描](../src/project/scan.rs)、[后台任务](../src/editor/scan_job.rs)、[子目录预览](../src/editor/subfolders.rs) | 预览只产生扫描计划，确认应用后才改变当前工程 |
 | 工程会话 | [切换与关闭](../src/editor/sessions.rs)、[打开与确认](../src/editor/confirmation.rs) | 按工程 ID 复用已打开的工作区，按会话 ID 隔离浏览位置和后台结果 |
 | 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
+| 资源和出现位置 | [引用索引](../src/project/references.rs)、[公开接口测试](../tests/references.rs) | 资源身份按目录和相对路径判断。位置按面板、组路径和末级下标判断。查找、缺失定位和相册预览保留全部位置 |
 | 相册成员 | [成员模型](../src/project/album.rs)、[成员操作](../src/editor/board/commands.rs)、[工程窗口](../src/editor/projects.rs) | 来源选择按显示顺序进入 Pending。移出和清理缺失记录共用路径重写，显式移出在文件恢复后仍可重做 |
 | 向相册追加 | [目标选择与预览](../src/editor/projects/transfer.rs)、[成员编辑](../src/editor/board/commands.rs)、[交互回归](../src/editor/interaction_tests/album_transfer.rs) | 仅列出对应来源的目标，复用查找的位置编号。只读准备，确认后激活目标并记一步历史 |
 | 归属与重置 | [来源预览](../src/editor/projects/ownership.rs)、[公共入口](../src/editor/projects/directory.rs)、[排序](../src/project/sort.rs) | 来源预览与重置在后台使用快照，公共入口只读目录。换来源独立保存，重置进入本标签的排列历史 |
@@ -75,6 +76,13 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - `refresh(dir)` 保留已有顺序、分组和排除状态。新增文件按 `import_settings` 排序后合并到待排序区。编辑器在后台按本次导入偏好生成扫描结果，确认后再合并到当前工程和编辑历史。缺失文件保留原位置并列入 `Changes::missing`，同名文件恢复时自动重新匹配。外部改名会表现为旧文件缺失和新文件出现。
 - `move_item` 支持排序以及在已排序、待排序、排除区之间移动图片。组路径使用从零开始的下标，如 `Panel::Ordered(&[2, 0])` 表示第三项中的第一项所代表的子组。整组可在 Ordered 与 Pending 之间移动。`pending()` 返回 `&[Item]`，`ungroup_pending(index)` 可解开暂存组。`group`、`ungroup` 和 `rename_group` 用于管理分组。
 - `save(dir)` 保存 JSON，包含 `ordered`、`pending`、`excluded` 和可选命名规则 `export_pattern`。没有暂存组时 `pending` 写成路径字符串数组，含暂存组时整列采用与 `ordered` 相同的项目结构。首次保存后，内容变化时会先将上次有效记录备份到 `.image_sorter.json.bak`，再用同目录临时文件替换正式记录。损坏记录会阻止常规保存，可通过编辑器的恢复提示处理。请避免多个实例同时写入同一工程。
+
+### 资源和引用开发接口
+
+- [资源索引](../src/project/references.rs)由 `project.references(image_root)` 按需构建，借用当前快照。用 `resources()` 获取按首次出现排序的 `ResourceId`，用 `positions(id)` 获取该资源的所有 `ImagePosition`。另一个图片根目录的同名文件不会命中。根目录来自当前工作区，调用方需保持一致，查询不解析别名或读取图片。
+- `resource_count()` 统计独立资源，`occurrence_count()` 统计图片出现次数，两者都包括缺失和排除项。`project.file_at(position)` 在当前排列解析相对路径，遇到越界或组容器返回 `None`。已复制的位置不能跨编辑或工程复用。
+- `ReferenceIndex::from_panels` 可检查尚未写盘的候选排列。路径、分组和排除关系的检查独立于磁盘版本约束。对 1–4 版记录仍须使用 `Project::from_json` 或正式打开入口。仅做顺序遍历的查找和缺失管理共用 `visit_images`，不构建反向索引。
+- 运行 `cargo test --locked --test references` 验证[目录身份、嵌套位置、排除互斥与大批量查询](../tests/references.rs)。运行 `cargo test --locked --lib -- candidate_references equal_references album_review missing_and_search` 验证读写保护、历史和各入口定位。
 
 ### 同目录会话开发接口
 

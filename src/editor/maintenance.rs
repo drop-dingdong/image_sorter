@@ -1,24 +1,26 @@
 //! 缺失清单按工程中的位置遍历。相对文件路径与虚拟组路径分别显示。
 use super::{Board, Lane, cache::Cache, cards, scan_job::ScanJob};
-use crate::project::{Item, Repair};
+use crate::project::{ImagePosition, Repair};
 use egui::{Button, Color32, ScrollArea, Ui, vec2};
 use std::collections::BTreeSet;
 
 struct Entry {
     file: String,
     location: String,
-    lane: Lane,
-    indices: Vec<usize>,
+    position: ImagePosition,
 }
 
 impl Entry {
     fn locate(&self, b: &mut Board) {
-        let (&i, parent) = self.indices.split_last().unwrap();
-        b.locate(self.lane, parent, i);
+        b.locate(
+            self.position.lane,
+            &self.position.parent,
+            self.position.index,
+        );
     }
 
     fn matches(&self, lane: Option<Lane>, query: &str) -> bool {
-        lane.is_none_or(|l| self.lane == l)
+        lane.is_none_or(|l| self.position.lane == l)
             && (query.is_empty()
                 || self.file.to_lowercase().contains(query)
                 || self.location.to_lowercase().contains(query))
@@ -26,51 +28,28 @@ impl Entry {
 }
 
 fn entries(b: &Board, candidates: bool) -> Vec<Entry> {
-    fn walk(
-        items: &[Item],
-        path: &mut Vec<usize>,
-        groups: &str,
-        push: &mut impl FnMut(&str, &[usize], &str),
-    ) {
-        for (i, item) in items.iter().enumerate() {
-            path.push(i);
-            match item {
-                Item::Image { file } => push(file, path, groups),
-                Item::Group(g) => {
-                    walk(&g.children, path, &format!("{groups}  /  {}", g.name), push)
-                }
-            }
-            path.pop();
-        }
-    }
     let mut list = Vec::new();
-    let mut add = |lane, file: &str, path: &[usize], groups: &str| {
-        if b.missing.contains(file) != candidates {
-            let location = format!(
-                "{}  ·  {lane:?}{groups}",
-                super::board::position(path.iter().copied())
-            );
-            list.push(Entry {
-                file: file.into(),
-                lane,
-                indices: path.to_vec(),
-                location,
-            });
-        }
-    };
-    if !candidates {
-        walk(b.project.ordered(), &mut vec![], "", &mut |f, p, g| {
-            add(Lane::Ordered, f, p, g)
-        });
-    }
-    walk(b.project.pending(), &mut vec![], "", &mut |f, p, g| {
-        add(Lane::Pending, f, p, g)
-    });
-    if !candidates {
-        for (i, file) in b.project.excluded().iter().enumerate() {
-            add(Lane::Excluded, file, &[i], "");
-        }
-    }
+    b.project
+        .visit_images(
+            candidates.then_some(Lane::Pending),
+            |file, position, groups| {
+                if b.missing.contains(file) != candidates {
+                    let number = super::board::position(position.indices());
+                    let mut location = format!("{number}  ·  {:?}", position.lane);
+                    for name in groups {
+                        location.push_str("  /  ");
+                        location.push_str(name);
+                    }
+                    list.push(Entry {
+                        file: file.into(),
+                        position,
+                        location,
+                    });
+                }
+                Ok(())
+            },
+        )
+        .expect("validated project");
     list
 }
 
@@ -413,7 +392,7 @@ impl super::Editor {
             Action::Locate => {
                 let entry = dialog.missing.single().unwrap();
                 entry.locate(b);
-                if entry.lane == Lane::Excluded {
+                if entry.position.lane == Lane::Excluded {
                     self.prefs.collapsed = false;
                 }
                 self.message = format!("Missing · {}", entry.file);
@@ -452,8 +431,52 @@ mod tests {
     use super::super::{Target, board::OrderChange};
     use super::*;
     use crate::editor::Source;
-    use crate::project::{Project, RECORD, ScanOptions, ScanProgress};
+    use crate::project::{Item, Project, RECORD, ScanOptions, ScanProgress};
     use std::fs;
+
+    #[test]
+    fn missing_and_search_agree_on_each_reference_and_locate_staged_cards() {
+        use crate::editor::viewer::Page;
+        let dir = tempfile::tempdir().unwrap();
+        let mut b = Board::open(dir.path().into(), Default::default()).unwrap();
+        // 构造只读候选快照，避免把重复路径写入旧格式。
+        b.project = serde_json::from_str(
+            r#"{
+            "version":2,
+            "ordered":[{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]},
+                       {"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
+            "pending":[{"type":"image","file":"b.jpg"},
+                       {"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
+            "excluded":["x.png"]
+        }"#,
+        )
+        .unwrap();
+        b.missing.insert("a.jpg".into());
+        let pages = Page::all(&b);
+        let missing = entries(&b, false);
+        assert_eq!(missing.len(), 3);
+        assert_eq!(pages.len(), 5);
+        for (entry, i) in missing.iter().zip([0, 1, 3]) {
+            let page = &pages[i];
+            assert_eq!(entry.file, page.file(&b));
+            assert_eq!(entry.position.lane, page.lane());
+            assert!(entry.location.starts_with(&page.position()));
+            entry.locate(&mut b);
+            let path = b.path.clone();
+            let focus = b.focus;
+            page.locate(&mut b);
+            assert_eq!(b.path, path);
+            assert!(b.focus == focus);
+        }
+        assert!(b.focus == Some(Source(Lane::Pending, 1)));
+        assert_eq!(
+            entries(&b, true)
+                .iter()
+                .map(|e| e.file.as_str())
+                .collect::<Vec<_>>(),
+            ["b.jpg"]
+        );
+    }
 
     fn fixture() -> (tempfile::TempDir, Board) {
         let dir = tempfile::tempdir().unwrap();

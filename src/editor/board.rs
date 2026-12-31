@@ -4,6 +4,7 @@ mod commands;
 mod tests;
 
 use super::{selection::Selection, sessions::SessionId};
+pub use crate::project::Lane;
 use crate::project::history::{Order, Paths};
 use crate::project::{
     AlbumSource, Error, Group, ImportSettings, Insertions, Item, NamedProject, NamedRecord, Panel,
@@ -56,13 +57,6 @@ fn shift_pending_focus(focus: &mut Option<Source>, insertions: Insertions) {
             }
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Lane {
-    Ordered,
-    Pending,
-    Excluded,
 }
 
 // 数字路径只描述当前排列。界面位置从 1 开始，分组和单图各占一项。

@@ -8,7 +8,7 @@ use crate::project::regular_source;
 use egui::Ui;
 use image::ImageFormat;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::BufReader,
     path::Path,
@@ -128,10 +128,12 @@ impl Headers {
         let done = self.done.clone();
         self.job = Some(ScanJob::spawn(move |progress| {
             let mut differences = Differences::new();
+            // 文件头属于资源。同一路径只读一次，进度仍按页面推进。
+            let mut checked = HashSet::new();
             for (i, page) in pages.iter().enumerate() {
                 progress.check().map_err(|e| e.to_string())?;
                 let file = page.file_in(&project);
-                if !missing.contains(file) {
+                if !missing.contains(file) && checked.insert(file) {
                     let actual = identify(&root, file);
                     if !actual.is_ok_and(|f| Some(f) == extension(file)) {
                         differences.insert(file.to_owned(), actual);
