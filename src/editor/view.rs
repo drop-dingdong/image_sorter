@@ -378,6 +378,11 @@ fn panel(
                         && ui.is_enabled()
                         && !ui.input(|i| i.pointer.any_down());
                     let album = b.album_view.as_ref().map(|view| view.mark(b, source));
+                    let extra = |ui: &mut Ui| {
+                        if let Some(mark) = &album {
+                            mark.card_hover(ui);
+                        }
+                    };
                     let mut split = false;
                     match b.tile(source) {
                         Tile::File(file) => {
@@ -399,8 +404,7 @@ fn panel(
                             }
                             if can_hover {
                                 response.on_hover_ui(|ui| {
-                                    file_hover(ui, b, cache, file, detail, prefs.hover_preview);
-                                    if let Some(mark) = &album { mark.hover(ui); }
+                                    file_hover(ui, b, cache, file, detail, prefs.hover_preview, extra);
                                 });
                             }
                         }
@@ -432,8 +436,7 @@ fn panel(
                                     let parent = if staged { &[][..] } else { b.path.as_slice() };
                                     let place = super::board::position(parent.iter().copied().chain([i]));
                                     let description = format!("{place}  ·  {}\nItems at this level · {}", g.name, g.children.len());
-                                    group_hover(ui, b, cache, g, &description, hint, prefs.hover_preview);
-                                    if let Some(mark) = &album { mark.hover(ui); }
+                                    group_hover(ui, b, cache, g, (&description, hint), prefs.hover_preview, extra);
                                 });
                             }
                         }

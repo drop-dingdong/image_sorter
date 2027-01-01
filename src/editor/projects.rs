@@ -118,8 +118,7 @@ impl Dialog {
                     .into_iter()
                     .collect();
                 dialog.extra_positions = count - dialog.members.len();
-                if dialog.extra_positions == 0 && items.iter().any(|i| matches!(i, Item::Group(_)))
-                {
+                if dialog.extra_positions > 0 || items.iter().any(|i| matches!(i, Item::Group(_))) {
                     dialog.keep_groups = Some(false);
                 }
                 dialog.focus = true;
@@ -284,10 +283,17 @@ impl Dialog {
                     if *op == Operation::Album && !self.members.is_empty() {
                         Self::member_list(ui, source, &self.members);
                         if self.extra_positions > 0 {
-                            ui.strong(format!("Repeated positions · {}. Create a flat album with each image once.", self.extra_positions));
+                            ui.strong(format!("Repeated positions · {}. The default adds each image once.", self.extra_positions));
                         }
                         if let Some(keep) = &mut self.keep_groups {
-                            ui.checkbox(keep, "Keep groups");
+                            if self.extra_positions > 0 {
+                                ui.checkbox(keep, "Keep groups and repeated positions");
+                                if *keep {
+                                    ui.strong("Creates a v5 album. Older builds cannot open it.");
+                                }
+                            } else {
+                                ui.checkbox(keep, "Keep groups");
+                            }
                         }
                         if self.members.iter().any(|path| source.missing.contains(path)) {
                             ui.colored_label(Color32::DARK_RED, "Missing images will be included as missing records.");
@@ -444,16 +450,21 @@ impl Editor {
                             dialog = Some(Dialog::new_album(active));
                             ui.close();
                         }
-                        if ui
-                            .add_enabled(active.selection.len() > 0, Button::new("Add to album"))
-                            .on_disabled_hover_text("Select images or groups in this root first.")
-                            .clicked()
-                        {
-                            dialog = Some(Dialog::new(
-                                session,
-                                Page::Manage(transfer::Picker::from_root(active)),
-                            ));
-                            ui.close();
+                        for mode in transfer::Mode::ALL {
+                            if ui
+                                .add_enabled(active.selection.len() > 0, Button::new(mode.label()))
+                                .on_disabled_hover_text(
+                                    "Select images or groups in this root first.",
+                                )
+                                .on_hover_text(mode.hint())
+                                .clicked()
+                            {
+                                dialog = Some(Dialog::new(
+                                    session,
+                                    Page::Manage(transfer::Picker::from_root(active, mode)),
+                                ));
+                                ui.close();
+                            }
                         }
                     })
                     .response

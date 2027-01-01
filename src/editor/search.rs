@@ -357,7 +357,7 @@ impl Search {
                 Some(note) => format!("{location}\n{note}"),
                 None => location,
             };
-            cards::file_hover(ui, b, cache, file, Some(&info), hover);
+            cards::file_hover(ui, b, cache, file, Some(&info), hover, |_| {});
         });
         action
     }

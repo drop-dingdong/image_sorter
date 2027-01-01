@@ -159,29 +159,37 @@ impl Browser {
             self.visible.len(),
             self.paths.len()
         ));
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(name)
-                    .hint_text("Album name")
-                    .desired_width(225.),
-            );
-            if ui
-                .add_enabled(!name.trim().is_empty(), Button::new("Create album"))
-                .clicked()
-            {
-                return Some(Action::DirectoryAlbum(self.selected_paths()));
-            }
-            if ui
-                .add_enabled(count > 0, Button::new("Add to album"))
-                .on_disabled_hover_text("Select images first.")
-                .clicked()
-            {
-                let picker =
-                    super::transfer::Picker::from_directory(dir.clone(), self.selected_paths());
-                return Some(Action::Manage(picker));
-            }
-            None
-        })
-        .inner
+        egui::Grid::new("directory-album-actions")
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("Album name")
+                        .desired_width(225.),
+                );
+                if ui
+                    .add_enabled(!name.trim().is_empty(), Button::new("Create album"))
+                    .clicked()
+                {
+                    return Some(Action::DirectoryAlbum(self.selected_paths()));
+                }
+                ui.end_row();
+                for mode in super::transfer::Mode::ALL {
+                    if ui
+                        .add_enabled(count > 0, Button::new(mode.label()))
+                        .on_disabled_hover_text("Select images first.")
+                        .on_hover_text(mode.hint())
+                        .clicked()
+                    {
+                        let picker = super::transfer::Picker::from_directory(
+                            dir.clone(),
+                            self.selected_paths(),
+                            mode,
+                        );
+                        return Some(Action::Manage(picker));
+                    }
+                }
+                None
+            })
+            .inner
     }
 }

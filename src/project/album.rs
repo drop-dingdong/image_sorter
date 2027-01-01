@@ -18,7 +18,6 @@ impl Project {
     pub(crate) fn album(items: Vec<Item>, keep_groups: bool) -> Result<Self> {
         let paths = Self::member_paths(&items)?;
         let nested = paths.iter().any(|f| f.contains('/'));
-        let extended = paths.iter().any(|f| scan::extended(f));
         let pending = if keep_groups {
             items
         } else {
@@ -29,8 +28,7 @@ impl Project {
             recursion: nested.then(ScanOptions::default),
             ..Self::default()
         };
-        project.version = project.record_version(extended);
-        project.files()?;
+        project.version = project.inspect_paths(keep_groups)?.1;
         Ok(project)
     }
 
@@ -43,24 +41,52 @@ impl Project {
         if !matches!(kind, ProjectKind::Album(_)) || paths.is_empty() {
             return Err(Error::Position);
         }
-        let mut next = self.clone();
-        if paths.iter().any(|f| f.contains('/')) {
-            next.recursion.get_or_insert_with(ScanOptions::default);
-        }
-        Arc::make_mut(&mut next.pending)
-            .extend(paths.iter().cloned().map(|file| Item::Image { file }));
-        if self.has_repeated_references() {
-            let mut seen = self.files()?;
-            for path in paths {
-                if !seen.insert(path) {
-                    return Err(Error::Duplicate(path.clone()));
-                }
+        let mut seen = self.files()?;
+        for path in paths {
+            if !seen.insert(path) {
+                return Err(Error::Duplicate(path.clone()));
             }
-        } else {
-            next.version =
-                next.record_version(self.version == 4 || paths.iter().any(|f| scan::extended(f)));
         }
-        next.files()?;
+        let items = paths
+            .iter()
+            .cloned()
+            .map(|file| Item::Image { file })
+            .collect();
+        self.with_arrangement(kind, items, &HashSet::new())
+    }
+
+    /// 仅恢复本批明确同意的排除项。源组与重复位置原样追加，最后一起检查面板互斥和格式。
+    pub(crate) fn with_arrangement(
+        &self,
+        kind: ProjectKind,
+        items: Vec<Item>,
+        restore: &HashSet<String>,
+    ) -> Result<(Self, Option<u32>)> {
+        if !matches!(kind, ProjectKind::Album(_)) || items.is_empty() {
+            return Err(Error::Position);
+        }
+        let mut next = self.clone();
+        let mut restored = HashSet::new();
+        Self::visit(&items, 0, &mut |path| {
+            if path.contains('/') {
+                next.recursion.get_or_insert_with(ScanOptions::default);
+            }
+            if restore.contains(path) {
+                restored.insert(path);
+            }
+            Ok(())
+        })?;
+        if !restore.is_empty() {
+            let excluded = Arc::make_mut(&mut next.excluded);
+            excluded.retain(|file| !restore.contains(file));
+            if restored.len() != restore.len()
+                || excluded.len() + restore.len() != self.excluded.len()
+            {
+                return Err(Error::Position);
+            }
+        }
+        Arc::make_mut(&mut next.pending).extend(items);
+        next.version = next.inspect_paths(true)?.1;
         let upgrade = (next.version > self.version).then_some(next.version);
         Ok((next, upgrade))
     }
@@ -132,7 +158,9 @@ mod tests {
         let extended = Project::album(vec![image("photo.webp")], false).unwrap();
         roundtrip(&extended, 4);
         roundtrip(&Project::album(vec![], true).unwrap(), 1);
-        assert!(Project::album(vec![image("a.jpg"), image("a.jpg")], true).is_err());
+        let repeated = vec![image("a.jpg"), image("a.jpg")];
+        assert!(Project::album(repeated.clone(), false).is_err());
+        roundtrip(&Project::album(repeated, true).unwrap(), 5);
         assert!(Project::album(vec![image("../a.jpg")], false).is_err());
     }
 
@@ -168,6 +196,41 @@ mod tests {
         let (extended, version) = next.with_members(ALBUM, &["z.webp".into()]).unwrap();
         assert_eq!(version, Some(4));
         roundtrip(&extended, 4);
+    }
+
+    #[test]
+    fn restoring_paths_requires_explicit_approval_and_a_matching_incoming_position() {
+        let original = Project::from_json(
+            br#"{"version":1,"ordered":[],"pending":[],"excluded":["a.jpg","b.jpg"]}"#,
+        )
+        .unwrap();
+        let items = vec![grouped(vec![
+            image("a.jpg"),
+            image("a.jpg"),
+            image("sub/new.gif"),
+        ])];
+        for paths in [
+            vec![],
+            vec!["b.jpg"],
+            vec!["a.jpg", "b.jpg"],
+            vec!["a.jpg", "sub/new.gif"],
+        ] {
+            let restore = paths.into_iter().map(String::from).collect();
+            assert!(
+                original
+                    .with_arrangement(ALBUM, items.clone(), &restore)
+                    .is_err()
+            );
+        }
+        let restore = HashSet::from(["a.jpg".to_owned()]);
+        let (next, upgrade) = original
+            .with_arrangement(ALBUM, items.clone(), &restore)
+            .unwrap();
+        assert_eq!(upgrade, Some(5));
+        assert_eq!(next.pending(), items);
+        assert_eq!(next.excluded(), ["b.jpg"]);
+        assert_eq!(original.excluded(), ["a.jpg", "b.jpg"]);
+        roundtrip(&next, 5);
     }
 
     #[test]

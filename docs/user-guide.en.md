@@ -52,7 +52,7 @@ After opening a folder, click **Projects** below the toolbar. You can start with
 2. Choose **Album → New album** and review the paths. Groups expand in display order by default. Select **Keep groups** to preserve their structure. Known missing pictures are marked and will remain members.
 3. Enter a name and click **Create**. The album opens in a new tab with the selection in Pending. The source keeps its own edits, selection and history. Creating an album does not save the source.
 
-**Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. Use **Add to album** from the linked source to bring in new members.
+**Refresh** and F5 check existing members only. Changes to the source and new files in the folder do not add pictures. Subfolders is unavailable in albums. Use **Add to album** or **Copy arrangement** from the linked source to bring in new members.
 
 Moving an image to Excluded keeps it in the album and includes it in missing checks. To end membership, right-click a card in any panel, choose **Remove from album…**, review the list and click **Remove**. A selected card acts on the whole selection. An unselected card acts only on itself. Removing a group removes all its pictures. Empty groups disappear. Original files and other projects stay unchanged.
 
@@ -68,7 +68,7 @@ Right-click an image or group in Ordered or Pending and choose **Duplicate**. A 
 
 **Compatibility**   The first duplicate prompts for confirmation. Cancel leaves the arrangement unchanged. Saving or auto-saving repeated references uses order format v5. Older builds cannot open it. Keep a separate copy of the old record before confirming if needed. The backup rotates on subsequent changes. Removing the last repeat allows the next save to use versions 1–4 again. The backup may still contain v5.
 
-If a **New album** selection contains repeated paths, review the warning. Only a flat album with each picture once is available for that selection. When importing a child folder’s order, only the first position of each new picture is inherited.
+If a **New album** selection contains repeated paths, review the warning. The default adds each picture once without groups. Select **Keep groups and repeated positions** to create a v5 album with the full selection. When importing a child folder’s order, only the first position of each new picture is inherited.
 
 ## Exclude repeated pictures
 
@@ -112,15 +112,20 @@ Open albums reflect the current tab contents, including unsaved edits, undo and 
 
 ## Add pictures to an existing album
 
-Check the album’s source in **Projects**.
+In Default or another root, select cards in one panel, including staged groups in Pending or pictures in Excluded. Choose an action from **Album**. For an unassigned album use **Projects → Directory images**. Both actions there take checked paths in list order, including checks hidden by the filter. The directory list has no groups or repeated positions.
 
-- For Default or another root, switch to that root, select pictures or groups in Ordered, Pending or Excluded and choose **Album → Add to album**. Groups expand in display order.
-- For an unassigned album, choose **Projects → Directory images** from any tab, check paths and click **Add to album**. The batch follows list order and includes selections hidden by a filter.
+| Action | What goes to Pending | Pictures already in Ordered or Pending |
+| --- | --- | --- |
+| **Add to album** | One position per checked path, in first appearance order, without groups | Unchecked by default. Check to add one more reference |
+| **Copy arrangement** | Selected cards in order, preserving group names, nesting and repeated positions | Checked by default. Copy the selected positions while keeping the existing ones |
 
-1. Choose one album linked to this source. Open albums use their current edits, including unsaved removals and exclusions. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
-2. Review the paths. **Existing** shows the panel and position of each current member. For example, `Pending #1.2` means the second item inside the first group. Excluded images still count. **Add missing** keeps a missing path as a member. Refresh after the file returns. Check any order format upgrade warning before confirming.
-3. Click **Add to Pending** for an entirely new selection. If some paths already belong to the album or appear as **Repeated** in your selection, explicitly choose **Add new only**, choose another album or cancel. Each new path is added once. Existing paths keep all their positions. Adding is disabled when every path is already present.
-4. The album becomes active with new pictures selected at the end of Pending. Press Ctrl+Z to undo the batch or Ctrl+Shift+Z to redo it. Save with Ctrl+S or use your usual Auto-save setting. The source keeps its order, selection and history.
+1. Choose one linked album. Open tabs include unsaved edits. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
+2. In **Images**, check individual paths or use **New images**, **Add references** and **Restore excluded** for bulk choices. Hover for the path, positions in the flattened selection and all locations in the target. Repeats count occurrences after the first. Missing files can still be included by path.
+3. Excluded members stay excluded by default. Checking one removes it from Excluded and restores it to Pending on confirmation. Unchecking a path skips all its occurrences in this batch. Groups left empty are omitted. Existing Ordered and Pending positions stay intact.
+4. Check **Pending preview** for the resulting positions and groups. For example, `Pending #2.1` is the first item in the second card’s group. Return to **Images** to adjust choices. Review skipped images, restorations, missing paths and any format upgrade. An empty batch cannot be submitted. **Choose another album** starts a fresh review.
+5. Confirm with **Add to Pending**, **Add new only** or **Copy to Pending**. The target becomes active with new cards selected at the end of Pending. Ctrl+Z undoes the entire batch, including restorations. Ctrl+Shift+Z redoes it. Save with Ctrl+S or your usual Auto-save setting. The source keeps its order, selection and history.
+
+For a group containing `[a, b, b, c]` where a is already in the album and c is excluded, **Add new only** appends b once. **Copy to Pending** adds a group containing `[a, b, b]` by default. Check **Restore excluded** to include c in the group and remove it from Excluded.
 
 ## Reset an arrangement or remove a project
 

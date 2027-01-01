@@ -82,6 +82,7 @@ pub(super) fn file_hover(
     file: &str,
     detail: Option<&str>,
     hover: bool,
+    extra: impl FnOnce(&mut Ui),
 ) {
     let pic = if hover && !b.missing.contains(file) {
         cache.hover(file)
@@ -89,7 +90,7 @@ pub(super) fn file_hover(
         None
     };
     let size = pic.map(|p| fitted_size(p, hover_size(ui)));
-    let slot = hover_layout(ui, size, file, detail);
+    let slot = hover_layout(ui, size, file, detail, extra);
     if let (Some(pic), Some(rect)) = (pic, slot) {
         hover_image(ui, pic, rect);
     }
@@ -100,12 +101,12 @@ pub(super) fn group_hover(
     board: &Board,
     cache: &mut Cache,
     group: &Group,
-    description: &str,
-    hint: &str,
+    (description, hint): (&str, &str),
     hover: bool,
+    extra: impl FnOnce(&mut Ui),
 ) {
     let size = hover.then(|| hover_size(ui));
-    if let Some(rect) = hover_layout(ui, size, description, Some(hint)) {
+    if let Some(rect) = hover_layout(ui, size, description, Some(hint), extra) {
         group_cover(ui, board, cache, group, rect, true);
     }
 }
@@ -125,6 +126,7 @@ fn hover_layout(
     size: Option<egui::Vec2>,
     label: &str,
     detail: Option<&str>,
+    extra: impl FnOnce(&mut Ui),
 ) -> Option<Rect> {
     ui.set_max_width(ui.spacing().tooltip_width);
     let slot = size.map(|size| ui.allocate_space(size).1);
@@ -132,6 +134,7 @@ fn hover_layout(
     if let Some(detail) = detail {
         ui.small(detail);
     }
+    extra(ui);
     slot.map(|rect| {
         Rect::from_center_size(pos2(ui.min_rect().center().x, rect.center().y), rect.size())
     })

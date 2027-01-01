@@ -229,6 +229,14 @@ fn contents(ui: &mut Ui) {
                 "In the Album menu, create an album from the root’s selection. Clear the selection to start empty.",
             ),
             (
+                Button("Add to album"),
+                "Add each image once. Choose Add references for images already in the album.",
+            ),
+            (
+                Button("Copy arrangement"),
+                "Keep selected groups and repeated positions. Review exclusions and the Pending preview before copying.",
+            ),
+            (
                 Button("Show album references"),
                 "Choose one album in the Album menu or Directory images. Hover for positions or group counts.",
             ),

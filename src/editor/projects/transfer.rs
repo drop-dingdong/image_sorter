@@ -1,49 +1,75 @@
-//! 向一个相册提交一批独立资源。预览只读，确认后才将未打开的相册加入工作区。
+//! 向一个相册添加图片或复制所选排列。预览只读，确认后才将未打开的相册加入工作区。
 use super::{
     Action, AlbumSource, Board, Button, Color32, Editor, Manage, NamedProject, Project,
     ProjectInfo, ProjectKind, ProjectList, ScrollArea, SessionId, Ui, identity,
 };
-use crate::project::{ResourceId, ScanProgress, regular_source};
-use std::collections::HashSet;
+mod batch;
+mod review;
+use crate::project::Item;
+use batch::{Batch, Plan};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Add,
+    Copy,
+}
+
+impl Mode {
+    pub const ALL: [Self; 2] = [Self::Add, Self::Copy];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Add => "Add to album",
+            Self::Copy => "Copy arrangement",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Add => "Add each selected image once, without groups.",
+            Self::Copy => {
+                "Copy selected cards to Pending, including groups and repeated positions."
+            }
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Picker {
     source: AlbumSource,
-    paths: Arc<[String]>,
+    mode: Mode,
+    items: Arc<[Item]>,
     targets: Arc<[ProjectInfo]>,
     recoverable: usize,
 }
 
 impl Picker {
-    fn new(source: AlbumSource, paths: Vec<String>, list: &ProjectList) -> Self {
-        let eligible = |p: &&ProjectInfo| p.kind == ProjectKind::Album(source);
-        Self {
-            source,
-            paths: paths.into(),
-            targets: list.projects.iter().filter(eligible).cloned().collect(),
-            recoverable: list.recoverable.iter().filter(eligible).count(),
-        }
+    pub(super) fn from_root(board: &Board, mode: Mode) -> Manage {
+        Self::discover(
+            board.dir.clone(),
+            AlbumSource::Root(board.id()),
+            board.album_items(None),
+            mode,
+        )
     }
 
-    pub(super) fn from_root(board: &Board) -> Manage {
-        match Project::member_paths(&board.album_items(None)) {
-            Ok(paths) => Self::discover(board.dir.clone(), AlbumSource::Root(board.id()), paths),
-            Err(e) => Manage::Failed(e.to_string()),
-        }
+    pub(super) fn from_directory(dir: PathBuf, paths: Vec<String>, mode: Mode) -> Manage {
+        let items = paths.into_iter().map(|file| Item::Image { file }).collect();
+        Self::discover(dir, AlbumSource::Directory, items, mode)
     }
 
-    pub(super) fn from_directory(dir: PathBuf, paths: Vec<String>) -> Manage {
-        Self::discover(dir, AlbumSource::Directory, paths)
-    }
-
-    fn discover(dir: PathBuf, source: AlbumSource, paths: Vec<String>) -> Manage {
+    fn discover(dir: PathBuf, source: AlbumSource, items: Vec<Item>, mode: Mode) -> Manage {
         Manage::work(move |_| {
             let list = ProjectList::discover(&dir).map_err(|e| e.to_string())?;
-            Ok(Action::Manage(Manage::Albums(Self::new(
-                source, paths, &list,
-            ))))
+            let eligible = |p: &&ProjectInfo| p.kind == ProjectKind::Album(source);
+            Ok(Action::Manage(Manage::Albums(Self {
+                source,
+                mode,
+                items: items.into(),
+                targets: list.projects.iter().filter(eligible).cloned().collect(),
+                recoverable: list.recoverable.iter().filter(eligible).count(),
+            })))
         })
     }
 
@@ -53,12 +79,19 @@ impl Picker {
             AlbumSource::Directory => "Directory images",
             AlbumSource::Root(_) => editor.board.as_ref()?.name(),
         };
-        ui.add(egui::Label::new(format!("{} selected · {label}", self.paths.len())).truncate());
+        ui.add(
+            egui::Label::new(format!(
+                "{} · {} cards · {label}",
+                self.mode.label(),
+                self.items.len()
+            ))
+            .truncate(),
+        );
         if self.targets.is_empty() {
             ui.label("No available albums for this source. Create an album or use Change source in an existing album.");
         } else {
             ui.label(
-                "Only albums linked to this source are listed. Review the selection before adding.",
+                "Only albums linked to this source are listed. Review the selection before confirming.",
             );
         }
         if self.recoverable > 0 {
@@ -116,7 +149,8 @@ impl Picker {
                     (board.session, board.project.clone(), Some(Box::new(board)))
                 }
             };
-            let batch = Batch::prepare(&dir, &before, info.kind, &picker.paths, progress)?;
+            let batch = Batch::prepare(&dir, &before, &picker, progress)?;
+            let plan = Ok(batch.plan(&before, info.kind, &picker)?);
             let review = Review {
                 picker,
                 info,
@@ -124,84 +158,10 @@ impl Picker {
                 staged,
                 before,
                 batch,
+                plan,
+                preview: false,
             };
             Ok(Action::Manage(Manage::Review(Box::new(review))))
-        })
-    }
-}
-
-struct Batch {
-    additions: Vec<String>,
-    existing: Vec<String>,
-    repeated: Vec<String>,
-    missing: HashSet<String>,
-    next: Option<Project>,
-    upgrade: Option<u32>,
-}
-
-impl Batch {
-    fn prepare(
-        dir: &std::path::Path,
-        before: &Project,
-        kind: ProjectKind,
-        paths: &[String],
-        progress: &ScanProgress,
-    ) -> Result<Self, String> {
-        // 与查找及预览共用位置编号，覆盖两个面板中的嵌套组以及 Excluded。
-        let references = before.references(dir).map_err(|e| e.to_string())?;
-        let mut additions = Vec::new();
-        let mut existing = Vec::new();
-        let mut repeated = Vec::new();
-        let mut seen = HashSet::new();
-        for path in paths {
-            progress.check().map_err(|e| e.to_string())?;
-            if !seen.insert(path) {
-                repeated.push(path.clone());
-                continue;
-            }
-            let positions = references.positions(ResourceId {
-                image_root: dir,
-                relative_path: path,
-            });
-            if !positions.is_empty() {
-                let locations = positions
-                    .iter()
-                    .map(|pos| {
-                        format!(
-                            "{:?} {}",
-                            pos.lane,
-                            crate::editor::board::position(pos.indices())
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                existing.push(format!("{locations} · {path}"));
-            } else {
-                additions.push(path.clone());
-            }
-        }
-        let (next, upgrade) = if additions.is_empty() {
-            (None, None)
-        } else {
-            let (project, version) = before
-                .with_members(kind, &additions)
-                .map_err(|e| e.to_string())?;
-            (Some(project), version)
-        };
-        let mut missing = HashSet::new();
-        for path in &additions {
-            progress.check().map_err(|e| e.to_string())?;
-            if regular_source(dir, path).is_err() {
-                missing.insert(path.clone());
-            }
-        }
-        Ok(Self {
-            additions,
-            existing,
-            repeated,
-            missing,
-            next,
-            upgrade,
         })
     }
 }
@@ -213,90 +173,14 @@ pub(super) struct Review {
     staged: Option<Box<Board>>,
     before: Project,
     batch: Batch,
+    plan: Result<Plan, String>,
+    preview: bool,
 }
 
 impl Review {
-    pub(super) fn show(&self, ui: &mut Ui) -> Option<Action> {
-        let batch = &self.batch;
-        ui.heading("Review images");
-        ui.add(egui::Label::new(format!("Album · {}", self.info.name)).truncate())
-            .on_hover_text(identity(self.info.id));
-        let existing = batch.existing.len();
-        let new = batch.additions.len();
-        ui.strong(format!(
-            "New · {new}    Already in album · {existing}    Missing among new · {}",
-            batch.missing.len()
-        ));
-        let repeated = batch.repeated.len();
-        if repeated > 0 {
-            ui.strong(format!(
-                "Repeated in selection · {repeated}. Add each new image once."
-            ));
-        }
-        if existing > 0 {
-            ui.label("Existing members keep all their positions.");
-        }
-        ScrollArea::vertical()
-            .id_salt("album-review")
-            .max_height(160.)
-            .show_rows(
-                ui,
-                ui.text_style_height(&egui::TextStyle::Body),
-                existing + repeated + new,
-                |ui, rows| {
-                    for i in rows {
-                        let (text, color) = if i < existing {
-                            (
-                                format!("Existing · {}", batch.existing[i]),
-                                ui.visuals().strong_text_color(),
-                            )
-                        } else if i < existing + repeated {
-                            (
-                                format!("Repeated · {}", batch.repeated[i - existing]),
-                                ui.visuals().strong_text_color(),
-                            )
-                        } else {
-                            let path = &batch.additions[i - existing - repeated];
-                            if batch.missing.contains(path) {
-                                (format!("Add missing · {path}"), Color32::DARK_RED)
-                            } else {
-                                (format!("Add · {path}"), ui.visuals().text_color())
-                            }
-                        };
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&text).color(color)).truncate(),
-                        )
-                        .on_hover_text(text);
-                    }
-                },
-            );
-        if let Some(v) = batch.upgrade {
-            ui.label(format!(
-                "Saving or auto-saving will use order format v{v}. Older builds may not open it."
-            ));
-        }
-        if new > 0 {
-            ui.label("Append to Pending without groups. The album will become active. Undo there to restore the previous order.");
-        }
-        ui.horizontal(|ui| {
-            let label = if existing == 0 && repeated == 0 {
-                "Add to Pending"
-            } else {
-                "Add new only"
-            };
-            if ui.add_enabled(new > 0, Button::new(label)).clicked() {
-                return Some(Action::AddToAlbum);
-            }
-            if ui.button("Choose another album").clicked() {
-                return Some(Action::Manage(Manage::Albums(self.picker.clone())));
-            }
-            None
-        })
-        .inner
-    }
-
     pub(super) fn apply(&mut self, editor: &mut Editor) -> Result<(), String> {
-        let next = self.batch.next.as_ref().ok_or("No new images selected.")?;
+        let plan = self.plan.as_ref().map_err(Clone::clone)?;
+        let next = plan.next.as_ref().ok_or("No images selected.")?;
         let source = self.picker.source;
         let current = editor.board.as_ref().ok_or("Open a folder first.")?;
         if let AlbumSource::Root(id) = source
@@ -309,7 +193,7 @@ impl Review {
                 return Err("Album session changed. Review the selection again.".to_string());
             }
             target
-                .append_members(source, &self.before, next, &self.batch.missing)
+                .append_members(source, &self.before, next, &plan.missing)
                 .map_err(|e| e.to_string())
         };
         // 先完成所有可能失败的检查。成功后只移动已有会话或接管预览时加载的工作区。
@@ -332,9 +216,8 @@ impl Review {
             editor.activate(target);
         }
         editor.message = format!(
-            "Added {} to Pending · {} already in album. Undo to restore.",
-            self.batch.additions.len(),
-            self.batch.existing.len()
+            "Pending positions added · {}    Images · {}    Restored · {}",
+            plan.positions, plan.images, plan.restored
         );
         Ok(())
     }
@@ -353,22 +236,28 @@ mod tests {
             "pending":[{"type":"group","name":"G","children":[{"type":"image","file":"a.jpg"}]}],
             "excluded":["x.png"]
         }"#).unwrap();
-        let batch = Batch::prepare(
-            temp.path(),
-            &project,
-            ProjectKind::Album(AlbumSource::Directory),
-            &["a.jpg".into(), "x.png".into(), "a.jpg".into()],
-            &Default::default(),
-        )
-        .unwrap();
+        let picker = Picker {
+            source: AlbumSource::Directory,
+            mode: Mode::Add,
+            items: ["a.jpg", "x.png", "a.jpg"]
+                .map(|file| Item::Image { file: file.into() })
+                .into(),
+            targets: Arc::default(),
+            recoverable: 0,
+        };
+        let batch = Batch::prepare(temp.path(), &project, &picker, &Default::default()).unwrap();
         assert_eq!(
-            batch.existing,
-            [
-                "Ordered #1, Ordered #2.1, Pending #1.1 · a.jpg",
-                "Excluded #1 · x.png"
-            ]
+            batch.entries["a.jpg"].locations(),
+            "Ordered #1, Ordered #2.1, Pending #1.1"
         );
-        assert_eq!(batch.repeated, ["a.jpg"]);
-        assert!(batch.next.is_none() && batch.additions.is_empty());
+        assert_eq!(batch.entries["x.png"].locations(), "Excluded #1");
+        assert_eq!(batch.entries["a.jpg"].source, [0, 2]);
+        assert!(
+            batch
+                .plan(&project, ProjectKind::Album(picker.source), &picker)
+                .unwrap()
+                .next
+                .is_none()
+        );
     }
 }

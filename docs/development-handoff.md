@@ -1,19 +1,26 @@
-# 开发交接 · 18.6.1
+# 开发交接 · 18.6.2
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.6.1 相册引用显示**。用户已通过 18.5.3 全部验收。下一阶段为 18.6.2 完整排列复制与冲突预览。
+在 **`feature/multi-project`** 已完成 **18.6.2 完整排列复制与冲突预览**。下一阶段为 18.6.3 引用筛选与状态栏布局。先在现有状态栏 Selected N 左侧放相册控件，待体验后再判断是否需要额外底栏。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
+## 18.6.2 交付与验证
+
+- 先修正引用 Tooltip 的宽度。分隔线按实际内容绘制，图片在引用文字排版后居中。用户复测确认此前 Add to album 标记未更新是视觉误判，此项关闭。
+- [添加图片与复制排列](user-guide.md#向已有相册追加图片)共用相册选择、预览与确认。按路径批量或逐项决定新增、增加引用和恢复排除，按来源顺序构造目标 Pending。保留未保存编辑，确认时复核目标并记一步历史。新建相册也可明确选择保留重复位置。
+- [模型](../src/project/album.rs)对完整候选排列做校验，已有记录和备份都沿用原格式规则。[交互测试](../src/editor/interaction_tests/album_transfer.rs)覆盖复制、逐图选择、整批恢复、移除空组、缺失、暂存组、来源排除项、撤销重做、取消、外部写入冲突和保存重开。
+- Linux 常规测试 312 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 284 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档均通过。另在 800 × 540 的 Xvfb 窗口用示例副本检查浮窗宽度、混合冲突、恢复排除项、Pending 预览与整批撤销重做。关闭自动保存且未手动保存时原图和记录字节不变。未升级工具链或依赖。用户实机体验待反馈。
+
 ## 18.6.1 交付与验证
 
 - [查看相册引用](user-guide.md#查看相册引用)按来源列出可用相册。根工程从 Album 菜单进入，公共入口从 Directory images 进入。前者在会话内记住目标，后者保留筛选与勾选。两者都只读，不额外打开标签，不改变选择、历史或保存格式。
 - [引用视图](../src/editor/projects/album_view.rs)按工程 ID 合并列表和打开的标签，优先使用当前内存排列。关闭的相册只读磁盘快照。返回来源、刷新、关闭目标或点 Reload 时重建位置表。来源编辑、撤销和重做清空分组缓存。无法读取或归属改变显示未知。没有文件监听。
-- [交互回归](../src/editor/interaction_tests/album_view.rs)覆盖两种来源、嵌套组去重、已排除成员、切换或关闭目标、未保存编辑、撤销重做、读取失败及刷新恢复。继续按[多工程设计](multi-project-design.md)推进 Copy arrangement，筛选和工具栏评估保留在后续批次。
-- Linux 常规测试 304 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 276 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档通过。另在 800 × 540 的 Xvfb 窗口用示例副本核对两个入口、长名称、勾选保留、悬停、重读与隐藏。原图及工程记录字节不变。未升级工具链或依赖。用户实机体验待反馈。
+- [交互回归](../src/editor/interaction_tests/album_view.rs)覆盖两种来源、嵌套组去重、已排除成员、切换或关闭目标、未保存编辑、撤销重做、读取失败及刷新恢复。[远端检查](https://github.com/drop-dingdong/image_sorter/actions/runs/53120620717)三平台通过，Windows 首次测试失败后同一提交重跑通过，未能获取首次失败日志。
+- Linux 常规测试 304 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 276 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档通过。另在 800 × 540 的 Xvfb 窗口用示例副本核对两个入口、长名称、勾选保留、悬停、重读与隐藏。原图及工程记录字节不变。未升级工具链或依赖。用户确认引用标记、组覆盖、Duplicate 更新、相册切换和未分配相册显示，反馈 Tooltip 过宽。
 
 ## 18.5.3 交付与验证
 

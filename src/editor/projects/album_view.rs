@@ -373,8 +373,19 @@ impl Mark<'_> {
         cards::title(ui, rect, &text, Color32::WHITE);
     }
 
-    pub(in crate::editor) fn hover(&self, ui: &mut Ui) {
-        ui.separator();
+    pub(in crate::editor) fn card_hover(&self, ui: &mut Ui) {
+        let y = ui.cursor().top() + 2.;
+        ui.add_space(5.);
+        self.hover(ui);
+        // 标准分隔线会占满浮窗最大宽度，等文字排完再按实际宽度绘制。
+        ui.painter().hline(
+            ui.min_rect().x_range(),
+            y,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+    }
+
+    pub(super) fn hover(&self, ui: &mut Ui) {
         match self {
             Self::Unknown(error) => {
                 ui.label(format!("Album references unknown. {error}"));
@@ -438,5 +449,33 @@ impl Editor {
             Some(Control::Hide) => board.album_view = None,
             None => (),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_album_tooltips_do_not_fill_the_available_width() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            for mark in [
+                Mark::File(&[]),
+                Mark::Group(Coverage {
+                    images: 3,
+                    members: 1,
+                    positions: 2,
+                    excluded: 0,
+                }),
+            ] {
+                ui.scope(|ui| {
+                    ui.set_max_width(500.);
+                    ui.label("short.jpg");
+                    mark.card_hover(ui);
+                    assert!(ui.min_rect().width() < 300.);
+                });
+            }
+        });
     }
 }

@@ -283,3 +283,239 @@ fn unsaved_removal_can_be_added_back_and_undone_separately() {
     assert_eq!(NamedProject::open(&dir, id).unwrap().project, saved);
     assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
 }
+
+fn copy_preview(w: &mut Window, name: &str) {
+    w.press("Album ▼");
+    w.press("Copy arrangement");
+    w.wait_for_label("Choose an album");
+    w.press(&format!("To · {name}"));
+    w.wait_for_label("Review arrangement");
+}
+
+fn repeated_group(w: &mut Window) {
+    let source = w.editor.board.as_mut().unwrap();
+    source.project = Project::from_json(
+        br#"{
+        "version":5,"ordered":[
+          {"type":"group","name":"Travel","children":[
+            {"type":"image","file":"a.jpg"},
+            {"type":"group","name":"Day","children":[
+              {"type":"image","file":"b.jpg"},{"type":"image","file":"b.jpg"}]},
+            {"type":"image","file":"c.jpg"}]},
+          {"type":"image","file":"d.jpg"}],
+        "pending":["e.jpg"],"excluded":["f.jpg"]
+    }"#,
+    )
+    .unwrap();
+    source.save().unwrap();
+    source.selection.replace(Lane::Ordered, [0]);
+    w.idle();
+}
+
+#[test]
+fn copy_nested_arrangement_restores_excluded_once_and_keeps_source_unchanged() {
+    let mut w = Window::new();
+    w.load();
+    repeated_group(&mut w);
+    let source = w.board().project.clone();
+    let saved = Project::from_json(
+        br#"{
+        "version":1,"ordered":[{"type":"image","file":"a.jpg"}],
+        "pending":["e.jpg"],"excluded":["c.jpg","f.jpg"]}"#,
+    )
+    .unwrap();
+    let id = create(&w, "Picks", ROOT, saved.clone());
+    create(&w, "Free", AlbumSource::Directory, Project::default());
+    let path = id.record_path(w._dir.path());
+    let bytes = fs::read(&path).unwrap();
+    w.debug_outlines.clear();
+    copy_preview(&mut w, "Picks");
+    w.rect("Repeated in selection · 1    Excluded in album · 1");
+    w.rect("Positions to add · 3    Restore · 0    Skipped images · 1");
+    w.press("Restore excluded");
+    w.press("Pending preview");
+    w.rect("Pending #2 · Group · Travel");
+    w.rect("Pending #2.2 · Group · Day");
+    w.rect("Pending #2.2.2 · b.jpg");
+    w.rect("Pending #2.3 · c.jpg");
+    w.press("Cancel");
+    assert_eq!(w.editor.open_projects().count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    copy_preview(&mut w, "Picks");
+    w.press("Existing · Excluded #1 · c.jpg");
+    assert!(w.labels.iter().any(|(s, _)| s.contains("format v5")));
+    w.press("Copy to Pending");
+    assert_eq!(w.board().id(), id);
+    let copied = w.board().project.clone();
+    assert_eq!(copied.ordered(), saved.ordered());
+    assert_eq!(copied.pending()[0], image("e.jpg"));
+    assert_eq!(copied.pending()[1], source.ordered()[0]);
+    assert_eq!(copied.excluded(), ["f.jpg"]);
+    assert!(copied.has_repeated_references());
+    assert_eq!(w.board().selection.lane(), Some(Lane::Pending));
+    assert!(w.board().selection.indices().eq([1]));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    w.press("Undo");
+    assert_eq!(w.board().project, saved);
+    assert!(!w.board().has_changes());
+    w.press("Redo");
+    assert_eq!(w.board().project, copied);
+    w.press("Save order");
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        copied
+    );
+    w.press("Default");
+    assert_eq!(w.board().project, source);
+    assert!(w.board().selection.indices().eq([0]));
+    assert!(!w.board().has_changes() && !w.board().can_step(false));
+    assert!(w.debug_outlines.is_empty(), "{:?}", w.debug_outlines);
+}
+
+#[test]
+fn skip_every_occurrence_and_prune_only_empty_groups_in_dirty_album() {
+    let mut w = Window::new();
+    w.load();
+    repeated_group(&mut w);
+    let saved = Project::album(vec![image("a.jpg"), image("b.jpg")], false).unwrap();
+    let id = create(&w, "Picks", ROOT, saved.clone());
+    w.editor.open_project(id).unwrap();
+    w.wait_for(|w| w.editor.active_project() == Some(id));
+    let target = w.editor.board.as_mut().unwrap();
+    target
+        .place(Source(Lane::Pending, 0), Target::Gap(Lane::Ordered, 0))
+        .unwrap();
+    let before = target.project.clone();
+    w.editor.open_project(ProjectId::Default).unwrap();
+    w.idle();
+    copy_preview(&mut w, "Picks");
+    w.rect("Existing · Ordered #1 · a.jpg");
+    w.press("Add references");
+    assert!(w.labels.iter().any(|(s, _)| s.contains("format v2")));
+    w.press("Pending preview");
+    w.rect("Pending #2.1 · c.jpg");
+    assert!(!w.labels.iter().any(|(s, _)| s.contains("Group · Day")));
+    w.press("Copy to Pending");
+    let after = w.board().project.clone();
+    assert_eq!(after.pending().len(), 2);
+    let Item::Group(g) = &after.pending()[1] else {
+        panic!()
+    };
+    assert_eq!(g.name, "Travel");
+    assert_eq!(g.children, [image("c.jpg")]);
+    assert!(!after.has_repeated_references());
+    w.press("Undo");
+    assert_eq!(w.board().project, before);
+    assert!(w.board().has_changes());
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        saved
+    );
+}
+
+#[test]
+fn add_can_explicitly_repeat_an_existing_member_once_and_restore_excluded() {
+    let mut w = Window::new();
+    w.load();
+    repeated_group(&mut w);
+    let saved = Project::from_json(
+        br#"{"version":1,"ordered":[],"pending":["b.jpg","c.jpg"],"excluded":["a.jpg"]}"#,
+    )
+    .unwrap();
+    create(&w, "Picks", ROOT, saved.clone());
+    w.manage("Add to album");
+    preview(&mut w, "Picks");
+    w.press("Add new only");
+    w.rect("Review images");
+    w.press("Add references");
+    w.press("Existing · Pending #2 · c.jpg");
+    w.press("Restore excluded");
+    w.press("Add to Pending");
+    assert_eq!(
+        w.board().project.pending(),
+        [
+            image("b.jpg"),
+            image("c.jpg"),
+            image("a.jpg"),
+            image("b.jpg")
+        ]
+    );
+    assert!(w.board().project.excluded().is_empty());
+    w.press("Undo");
+    assert_eq!(w.board().project, saved);
+}
+
+#[test]
+fn directory_copy_rechecks_target_before_confirming() {
+    let mut w = Window::new();
+    w.load();
+    let id = create(&w, "Free", AlbumSource::Directory, Project::default());
+    create(&w, "Linked", ROOT, Project::default());
+    w.manage("Directory images");
+    w.wait_for_label("Select filtered");
+    w.press("Select filtered");
+    w.press("Copy arrangement");
+    w.wait_for_label("To · Free");
+    assert!(!w.labels.iter().any(|(s, _)| s == "To · Linked"));
+    w.press("To · Free");
+    w.wait_for_label("Review arrangement");
+    fs::write(id.record_path(w._dir.path()), b"external edit").unwrap();
+    w.press("Copy to Pending");
+    assert!(w.labels.iter().any(|(s, _)| s.contains("changed on disk")));
+    w.press("Cancel");
+    assert_eq!(w.editor.open_projects().count(), 1);
+    assert!(!w.board().has_changes());
+}
+
+#[test]
+fn new_album_can_explicitly_preserve_repeated_positions() {
+    let mut w = Window::new();
+    w.load();
+    repeated_group(&mut w);
+    let source = w.board().project.clone();
+    w.manage("New album");
+    w.frame(vec![Event::Paste("Picks".into())]);
+    w.press("Keep groups and repeated positions");
+    w.rect("Creates a v5 album. Older builds cannot open it.");
+    w.press("Create");
+    assert_eq!(w.board().project.pending(), &source.ordered()[..1]);
+    assert!(w.board().project.has_repeated_references());
+}
+
+#[test]
+fn copy_excluded_source_and_missing_staged_group_undo_redo_and_reopen() {
+    let mut w = Window::new();
+    w.load();
+    repeated_group(&mut w);
+    let id = create(&w, "Picks", ROOT, Project::default());
+    let source = w.editor.board.as_mut().unwrap();
+    source.selection.replace(Lane::Excluded, [0]);
+    copy_preview(&mut w, "Picks");
+    w.press("Copy to Pending");
+    assert_eq!(w.board().project.pending(), [image("f.jpg")]);
+    w.press("Default");
+    let source = w.editor.board.as_mut().unwrap();
+    source.selection.replace(Lane::Ordered, [0]);
+    source
+        .place(Source(Lane::Ordered, 0), Target::Gap(Lane::Pending, 0))
+        .unwrap();
+    source.selection.replace(Lane::Pending, [0]);
+    fs::remove_file(w._dir.path().join("b.jpg")).unwrap();
+    w.idle();
+    copy_preview(&mut w, "Picks");
+    w.rect("Missing images included by path · 1");
+    w.press("Copy to Pending");
+    let copied = w.board().project.clone();
+    assert!(matches!(copied.pending()[1], Item::Group(_)));
+    assert!(w.board().missing.contains("b.jpg"));
+    w.press("Undo");
+    assert!(w.board().missing.is_empty());
+    assert_eq!(w.board().project.pending(), [image("f.jpg")]);
+    w.press("Redo");
+    assert!(w.board().missing.contains("b.jpg"));
+    w.press("Save order");
+    assert_eq!(
+        NamedProject::open(w._dir.path(), id).unwrap().project,
+        copied
+    );
+}
