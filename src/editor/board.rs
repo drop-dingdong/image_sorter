@@ -145,6 +145,7 @@ pub struct Board {
     pub order_dirty: bool,
     pub new_files: HashSet<String>,
     pub(super) status: super::status::Status,
+    pub(super) album_view: Option<Box<super::projects::album_view::AlbumView>>,
     pub(super) pending_insertions: Option<Insertions>,
     pub focus: Option<Source>,
     pub selection: Selection,
@@ -349,6 +350,7 @@ impl Board {
             check_baseline: false,
             new_files: HashSet::new(),
             status: Default::default(),
+            album_view: None,
             pending_insertions: None,
             focus: None,
             reveal: false,
@@ -377,6 +379,9 @@ impl Board {
     // 返回值表示文件恢复是否使一段重做历史失效。
     pub(super) fn apply_scan(&mut self, mut plan: ScanPlan, refresh: bool) -> bool {
         self.status.invalidate();
+        if let Some(view) = &mut self.album_view {
+            view.reload();
+        }
         if !refresh && self.selection.len() == 0 {
             self.status.show_selection = false;
         }
@@ -603,6 +608,9 @@ impl Board {
         operation(self)?;
         if self.project != project {
             self.status.invalidate();
+            if let Some(view) = &mut self.album_view {
+                view.clear_groups();
+            }
             if self.undo.len() >= 40 {
                 self.undo.pop_front();
             }
@@ -646,6 +654,9 @@ impl Board {
         self.selection.clone_from(&location.selection);
         self.reveal = self.focus.is_some();
         self.status.invalidate();
+        if let Some(view) = &mut self.album_view {
+            view.clear_groups();
+        }
         let kind = self.kind();
         target.order.swap(&mut self.project, &mut self.paths, kind);
         // 移出和撤销追加都使成员消失。记住最近一次刷新后的缺失状态，只在成员回来时恢复。

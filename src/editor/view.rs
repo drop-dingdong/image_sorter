@@ -377,6 +377,8 @@ fn panel(
                         && response.hovered()
                         && ui.is_enabled()
                         && !ui.input(|i| i.pointer.any_down());
+                    let album = b.album_view.as_ref().map(|view| view.mark(b, source));
+                    let mut split = false;
                     match b.tile(source) {
                         Tile::File(file) => {
                             if !prefs.names {
@@ -398,6 +400,7 @@ fn panel(
                             if can_hover {
                                 response.on_hover_ui(|ui| {
                                     file_hover(ui, b, cache, file, detail, prefs.hover_preview);
+                                    if let Some(mark) = &album { mark.hover(ui); }
                                 });
                             }
                         }
@@ -406,10 +409,10 @@ fn panel(
                             caption_text(ui, caption, &g.name);
                             if staged && b.statistics().new_cards.binary_search(&i).is_ok()
                             {
-                                let area = image.translate(vec2(0., image.height() - 20.));
+                                let offset = if album.is_some() { 40. } else { 20. };
+                                let area = image.translate(vec2(0., image.height() - offset));
                                 badge(ui, area, "NEW", Color32::from_rgb(0, 115, 91));
                             }
-                            let mut split = false;
                             let hint = if staged {
                                 let button =
                                     Rect::from_min_size(image.min + vec2(2., 1.), vec2(39., 19.));
@@ -430,12 +433,16 @@ fn panel(
                                     let place = super::board::position(parent.iter().copied().chain([i]));
                                     let description = format!("{place}  ·  {}\nItems at this level · {}", g.name, g.children.len());
                                     group_hover(ui, b, cache, g, &description, hint, prefs.hover_preview);
+                                    if let Some(mark) = &album { mark.hover(ui); }
                                 });
                             }
-                            if split {
-                                card_click(ui, b, source, actions, true);
-                            }
                         }
+                    }
+                    if let Some(mark) = album {
+                        mark.paint(ui, image);
+                    }
+                    if split {
+                        card_click(ui, b, source, actions, true);
                     }
                     // Split 的 ui.place 消耗一个自动 ID。给普通卡片也保留该位置，
                     // 避免拆组或移动暂存组时，同一行后续卡片的交互 ID 整体移动。

@@ -105,7 +105,10 @@ impl Editor {
         self.viewer = None;
         self.search = None;
         self.restore_directory();
-        if let Some(b) = &self.board {
+        if let Some(b) = &mut self.board {
+            if let Some(view) = &mut b.album_view {
+                view.reload();
+            }
             self.prefs.remember_project(&b.dir, b.id());
         }
         self.message = self.board.as_ref().map_or_else(String::new, |b| {

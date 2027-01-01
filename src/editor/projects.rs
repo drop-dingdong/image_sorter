@@ -1,4 +1,5 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
+pub(super) mod album_view;
 mod directory;
 mod exclusion;
 mod ownership;
@@ -41,6 +42,7 @@ enum Page {
     RemoveMembers,
     Duplicate(super::Source),
     Exclusion(exclusion::Review),
+    ChooseReferences(album_view::Chooser),
     Close(ProjectId),
     Saves(SaveReport),
 }
@@ -61,6 +63,7 @@ enum Action {
     Manage(Manage),
     DirectoryAlbum(Vec<String>),
     AddToAlbum,
+    ShowReferences(ProjectInfo),
     ChangeSource(AlbumSource),
     Reset(Project),
     RemoveProject,
@@ -316,6 +319,9 @@ impl Dialog {
                     report.show(ui);
                     if ui.button("Done").clicked() { action = Some(Action::Cancel); }
                 }
+                Page::ChooseReferences(chooser) => {
+                    action = chooser.show(ui, editor).map(Action::ShowReferences);
+                }
                 Page::Exclusion(review) => {
                     action = review.show(ui, editor.board.as_ref().unwrap());
                 }
@@ -429,6 +435,11 @@ impl Editor {
                     .clicked();
                 ui.add_enabled_ui(active.kind() == ProjectKind::Root, |ui| {
                     ui.menu_button("Album ▼", |ui| {
+                        if ui.button("Show album references").clicked() {
+                            dialog = Some(Dialog::choose_references(self));
+                            ui.close();
+                        }
+                        ui.separator();
                         if ui.button("New album").clicked() {
                             dialog = Some(Dialog::new_album(active));
                             ui.close();
@@ -558,6 +569,9 @@ impl Editor {
             Action::Manage(page) => {
                 dialog.page = Page::Manage(page);
                 return Ok(false);
+            }
+            Action::ShowReferences(info) => {
+                self.board.as_mut().unwrap().album_view = Some(album_view::AlbumView::new(info));
             }
             Action::AddToAlbum => {
                 let Page::Manage(Manage::Review(review)) = &mut dialog.page else {

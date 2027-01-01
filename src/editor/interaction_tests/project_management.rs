@@ -137,9 +137,21 @@ fn remove_project_retries_remaining_sources_and_keeps_dirty_album_history() {
 
 #[test]
 fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
-    for multi in [false, true] {
+    for (multi, overlay) in [(false, false), (true, false), (false, true)] {
         let mut w = Window::new();
         w.load();
+        if overlay {
+            create(
+                &w,
+                "Child",
+                ProjectKind::Album(AlbumSource::Root(ProjectId::Default)),
+            );
+            w.press("Album ▼");
+            w.press("Show album references");
+            w.wait_for_label("View · Child");
+            w.press("View · Child");
+            w.wait_for_label("Disk snapshot");
+        }
         if multi {
             let album = create(
                 &w,
@@ -170,6 +182,7 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                     }
                     editor.header(ui, &mut view::Actions::default());
                     editor.project_bar(ui);
+                    editor.album_references_bar(ui);
                 },
             );
             out.shapes
@@ -183,6 +196,9 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                             | "Album ▼"
                             | "Projects"
                             | "Reset order"
+                            | "Change album"
+                            | "Reload"
+                            | "Hide"
                             | "Save all"
                             | "Default"
                             | "Child"
@@ -213,7 +229,7 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                 .collect::<Vec<_>>()
         };
         let before = bar(idle);
-        assert_eq!(before.len(), if multi { 8 } else { 5 });
+        assert_eq!(before.len(), if multi || overlay { 8 } else { 5 });
         for keyboard in [false, true] {
             for pressed in [true, false] {
                 let events = if keyboard {

@@ -94,6 +94,22 @@ In an album, choose **Projects → Change source** to select Default, another av
 
 **Save source** immediately saves the new relationship. Members, arrangement and undo history stay intact. Unsaved edits remain in the tab and Auto-save follows its usual schedule. Use Change source again to reverse the assignment.
 
+## Show album references
+
+In a root, choose **Album → Show album references** and pick one linked album. For an unassigned album, use **Show album references** in **Projects → Directory images**. No selection is required. Switching albums keeps the directory filter and checked paths.
+
+| Badge | Meaning |
+| --- | --- |
+| **In 2** | Two positions in the album across Ordered and Pending, including groups |
+| **No** | The picture is absent from the album |
+| **Excl** | The picture is an excluded member of the album |
+| **2/3** | Two of the three distinct pictures in this source group belong to the album, including excluded members. Narrow badges show a percentage |
+| **…** or **?** | Loading or unavailable. Hover over **Unknown** for the reason |
+
+Hover over a card or directory badge to see up to six positions. Group details give exact coverage, total album positions and the number of excluded pictures. Repeated occurrences of the same path share the same badge. Missing files still count at their recorded positions.
+
+Open albums reflect the current tab contents, including unsaved edits, undo and redo. Closed albums use a **Disk snapshot** without opening a tab. Use **Reload** to check for external changes. Returning to the root tab or refreshing the root also updates the badges. **Change album** switches targets and **Hide** turns off the display. Viewing leaves projects and undo history intact. Closing the root tab or directory browser clears its view.
+
 ## Add pictures to an existing album
 
 Check the album’s source in **Projects**.

@@ -1,6 +1,8 @@
-//! 公共入口只使用目录扫描结果，不读取任何工程的排列或选择。
+//! 公共入口用扫描结果列出图片。可额外对照一个未分配相册，不改变列表或选择。
+use super::album_view::{AlbumView, Chooser, Control};
 use super::{Action, Button, Editor, ScrollArea, Ui};
 use crate::editor::cards;
+use crate::project::AlbumSource;
 use crate::project::{
     ImportSettings, MAX_GROUP_DEPTH, Project, ScanOptions, ScanPlan, ScanProgress,
 };
@@ -28,6 +30,8 @@ pub(super) struct Browser {
     selected: BTreeSet<usize>,
     filter: String,
     notices: String,
+    chooser: Option<Box<Chooser>>,
+    album_view: Option<Box<AlbumView>>,
 }
 
 impl Browser {
@@ -39,6 +43,8 @@ impl Browser {
             paths,
             filter: String::new(),
             notices: plan.notices.join("\n"),
+            chooser: None,
+            album_view: None,
         }
     }
 
@@ -55,7 +61,32 @@ impl Browser {
         editor: &mut Editor,
         name: &mut String,
     ) -> Option<Action> {
-        ui.heading("Directory images");
+        if let Some(chooser) = &mut self.chooser {
+            if let Some(info) = chooser.show(ui, editor) {
+                self.album_view = Some(AlbumView::new(info));
+                self.chooser = None;
+            } else if ui.button("Back").clicked() {
+                self.chooser = None;
+            }
+            return None;
+        }
+        let dir = &editor.board.as_ref().unwrap().dir;
+        ui.horizontal(|ui| {
+            ui.heading("Directory images");
+            if self.album_view.is_none() && ui.button("Show album references").clicked() {
+                self.chooser = Some(Box::new(Chooser::new(editor, AlbumSource::Directory)));
+            }
+        });
+        if let Some(view) = &mut self.album_view {
+            let open = editor.boards().find(|b| view.matches(b));
+            match view.bar(ui, dir, open) {
+                Some(Control::Hide) => self.album_view = None,
+                Some(Control::Change) => {
+                    self.chooser = Some(Box::new(Chooser::new(editor, AlbumSource::Directory)))
+                }
+                None => (),
+            }
+        }
         ui.label("Includes subfolders, skips known export copies. Select images for an existing unassigned album or create a new one.");
         if !self.notices.is_empty() {
             ui.label("Scan notices · hover for details")
@@ -85,7 +116,6 @@ impl Browser {
                 self.selected.clear();
             }
         });
-        let dir = &editor.board.as_ref().unwrap().dir;
         ScrollArea::vertical()
             .id_salt("directory")
             .max_height(210.)
@@ -103,6 +133,13 @@ impl Browser {
                         }
                         if let Some(detail) = detail {
                             response.on_hover_text(detail);
+                        }
+                        if let Some(view) = &self.album_view {
+                            let mark = view.file(path);
+                            let (text, color) = mark.label();
+                            let label = egui::Label::new(egui::RichText::new(text).color(color));
+                            ui.add_sized([60., 22.], label.truncate())
+                                .on_hover_ui(|ui| mark.hover(ui));
                         }
                         ui.scope(|ui| {
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);

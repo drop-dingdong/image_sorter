@@ -1,18 +1,26 @@
-# 开发交接 · 18.5.3
+# 开发交接 · 18.6.1
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.5.3 排除确认、历史与统计**。用户已通过 18.5.2 验收。下一阶段为 18.6.1 相册引用显示。
+在 **`feature/multi-project`** 已完成 **18.6.1 相册引用显示**。用户已通过 18.5.3 全部验收。下一阶段为 18.6.2 完整排列复制与冲突预览。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
 
+## 18.6.1 交付与验证
+
+- [查看相册引用](user-guide.md#查看相册引用)按来源列出可用相册。根工程从 Album 菜单进入，公共入口从 Directory images 进入。前者在会话内记住目标，后者保留筛选与勾选。两者都只读，不额外打开标签，不改变选择、历史或保存格式。
+- [引用视图](../src/editor/projects/album_view.rs)按工程 ID 合并列表和打开的标签，优先使用当前内存排列。关闭的相册只读磁盘快照。返回来源、刷新、关闭目标或点 Reload 时重建位置表。来源编辑、撤销和重做清空分组缓存。无法读取或归属改变显示未知。没有文件监听。
+- [交互回归](../src/editor/interaction_tests/album_view.rs)覆盖两种来源、嵌套组去重、已排除成员、切换或关闭目标、未保存编辑、撤销重做、读取失败及刷新恢复。继续按[多工程设计](multi-project-design.md)推进 Copy arrangement，筛选和工具栏评估保留在后续批次。
+- Linux 常规测试 304 项通过，默认忽略 3 项。优化构建库测试含这 3 项，共 276 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档通过。另在 800 × 540 的 Xvfb 窗口用示例副本核对两个入口、长名称、勾选保留、悬停、重读与隐藏。原图及工程记录字节不变。未升级工具链或依赖。用户实机体验待反馈。
+
 ## 18.5.3 交付与验证
 
 - [排除确认](user-guide.md#排除重复使用的图片)展示每张图片拖入数与总数。保留其他位置时，无剩余位置的图片仍排除一次。全部排除会清理跨面板、同名组、嵌套组和暂存组内的全部相关位置。取消不改排列，确认只记一步历史。保存仍按剩余排列选择版本。
 - [工作区](../src/editor/board/references.rs)用原排列重算浏览路径，撤销恢复组结构、选择和焦点。[状态栏](../src/editor/status.rs)和扫描预览在缺失路径数与位置数不同时显示两者。相册移出、右键移除单次引用和组卡片禁止直接排除的规则未改。
-- Linux 常规测试 299 项通过，默认忽略 3 项。优化构建库测试包含这 3 项，共 271 项通过。格式、严格 Clippy、调试构建、Rust 文档和 X11 窗口测试通过。另在 800 × 540 的 Xvfb 窗口用示例副本验证取消、两种排除选择、撤销重做、保存及备份，原图字节不变。Rust 1.94.0 全目标编译检查通过。本轮未升级工具链或依赖，用户实机验收待反馈。
+- Linux 常规测试 299 项通过，默认忽略 3 项。优化构建库测试包含这 3 项，共 271 项通过。格式、严格 Clippy、调试构建、Rust 文档和 X11 窗口测试通过。另在 800 × 540 的 Xvfb 窗口用示例副本验证取消、两种排除选择、撤销重做、保存及备份，原图字节不变。Rust 1.94.0 全目标编译检查通过。本轮未升级工具链或依赖。
+- 用户确认全部体验项目通过。[三平台检查](https://github.com/drop-dingdong/image_sorter/actions/runs/53087248140)通过。Missing 按图片折叠和混合排除确认汇总已记入[低优先级建议](low-priority.md#1853-验收后的低优先级建议)。
 
 ## 18.5.2 交付与验证
 
@@ -63,8 +71,6 @@
 用户已确认 18.4.1 全部体验项目通过，包括[从根工程创建相册、移出成员与独立刷新](user-guide.md#建立相册和移出成员)。[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52773896807)的 Linux、Windows 任务通过，macOS 任务取消。
 
 18.3.3 的[远端验证](https://github.com/drop-dingdong/image_sorter/actions/runs/52739438610)三平台通过。用户实机确认 Ctrl+S 只保存当前工程，Save all 保存两个工程，后台自动保存标记消失。单标签关闭提示对应工程名，切换目录和退出汇总未保存工程、记录路径与排列差异。单标签关闭摘要、关闭最后一个工程后保留目录已记入[候选清单](low-priority.md)，不改变本轮计划。
-
-18.6.1 先显示单个目标相册的引用情况，已打开的目标以当前内存状态为准。后续按[多工程设计](multi-project-design.md)推进完整排列复制与冲突预览。
 
 ## 发布基线
 

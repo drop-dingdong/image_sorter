@@ -29,7 +29,7 @@
 3. 拖到卡片边缘改变顺序，拖到卡片中央成组。用 **Ctrl+Z** 撤销。点击 **Save order** 后重新打开，确认顺序已保存。后续有新图时用 **Refresh**，可保留未保存的编辑和撤销历史。
 4. 比较同一张图的两种输出。**Flat** 把组名放进文件名，得到 `export/05_Group_1_01_group_00.png`。**Folders** 把组变成子目录，得到 `export_1/05_Group_1/01_group/00.png`。再次导出请用 **Find free name** 选择可用目录。
 
-开发分支支持[同一目录里的多份排列](docs/user-guide.md#同一目录里的多份排列)。用 **Projects → Duplicate project** 复制当前排列，通过标签切换。**Save all** 可保存所有有改动的工程，**Auto-save** 也会处理后台标签。根工程选图后可用 **Album → New album** [建立独立相册](docs/user-guide.md#建立相册和移出成员)，或用 **Album → Add to album** [向已有相册追加图片](docs/user-guide.md#向已有相册追加图片)。**Projects** 按来源列出相册，支持[管理归属](docs/user-guide.md#公共入口与相册归属)和[移除工程](docs/user-guide.md#重置排列和移除工程)。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
+开发分支支持[同一目录里的多份排列](docs/user-guide.md#同一目录里的多份排列)。用 **Projects → Duplicate project** 复制当前排列，通过标签切换。**Save all** 可保存所有有改动的工程，**Auto-save** 也会处理后台标签。根工程选图后可用 **Album → New album** [建立独立相册](docs/user-guide.md#建立相册和移出成员)，或用 **Album → Add to album** [向已有相册追加图片](docs/user-guide.md#向已有相册追加图片)。用 **Album → Show album references** [查看相册引用](docs/user-guide.md#查看相册引用)，核对单图位置和组内覆盖数。**Projects** 按来源列出相册，支持[管理归属](docs/user-guide.md#公共入口与相册归属)和[移除工程](docs/user-guide.md#重置排列和移除工程)。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
 
 开发分支还支持右键 **Duplicate**，让同一张图[在同一工程中出现多次](docs/user-guide.md#在同一工程中重复使用图片)。保存含重复引用的工程会使用排列版本 5，公开测试版无法打开。
 

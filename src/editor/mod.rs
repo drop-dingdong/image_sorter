@@ -156,6 +156,7 @@ impl Editor {
             self.header(ui, &mut actions);
             self.status_bar(ui);
             self.project_bar(ui);
+            self.album_references_bar(ui);
             if ui.is_enabled() && (self.search.is_some() || self.dialog_open()) {
                 lock_workspace(ui);
             }
