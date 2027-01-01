@@ -62,7 +62,19 @@ pub(super) struct Statistics {
     pub new_cards: Vec<usize>,
 }
 
+pub(super) fn missing_label(images: usize, positions: usize) -> String {
+    if positions > images {
+        format!("Missing {images} ({positions})")
+    } else {
+        format!("Missing {images}")
+    }
+}
+
 impl Statistics {
+    fn missing_positions(&self) -> usize {
+        self.ordered.missing + self.pending.missing + self.excluded.missing
+    }
+
     fn images(&self) -> usize {
         self.ordered.images + self.pending.images + self.excluded.images - self.extra_images
     }
@@ -255,10 +267,10 @@ impl Editor {
             if action(
                 ui,
                 egui::include_image!("../../asset/icons/missing.svg").into(),
-                format!("Missing {missing}"),
+                missing_label(missing, b.statistics().missing_positions()),
                 Color32::DARK_RED,
                 missing > 0,
-                "Locate, relink or remove missing image records.",
+                "Missing images (affected positions). Click to locate, relink or remove records.",
             ) && available
             {
                 self.maintenance = Some(maintenance::Dialog::new(b));

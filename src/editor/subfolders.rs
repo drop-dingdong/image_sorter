@@ -12,6 +12,7 @@ pub(super) struct Dialog {
     plan: Option<(ScanPlan, Validation)>,
     paths: Validation,
     error: String,
+    missing_label: String,
     refresh: bool,
     // 出现升级提示后刷新也会显示预览窗口，保留原始操作类型。
     from_refresh: bool,
@@ -30,6 +31,7 @@ impl Dialog {
             plan: None,
             paths: cache.validation(),
             error: String::new(),
+            missing_label: String::new(),
             refresh,
             from_refresh: refresh,
         };
@@ -89,6 +91,13 @@ impl Dialog {
                         plan.warn_on_upgrade(&board.project);
                     }
                     let automatic = self.refresh && plan.notices.is_empty();
+                    let missing = &plan.changes.missing;
+                    let positions = if board.project.has_repeated_references() {
+                        missing.iter().map(|path| board.reference_count(path)).sum()
+                    } else {
+                        missing.len()
+                    };
+                    self.missing_label = super::status::missing_label(missing.len(), positions);
                     self.plan = Some((plan, checked));
                     if automatic {
                         return true;
@@ -163,7 +172,7 @@ impl Dialog {
             } else if !self.error.is_empty() {
                 ui.colored_label(egui::Color32::DARK_RED, &self.error);
             } else if let Some((plan, _)) = &self.plan {
-                Self::preview(ui, plan, height);
+                self.preview(ui, plan, height);
             } else if self.job.is_none() {
                 ui.label("Click Preview to scan with these settings.");
             } else if !waiting {
@@ -217,13 +226,13 @@ impl Dialog {
         .inner
     }
 
-    fn preview(ui: &mut Ui, plan: &ScanPlan, height: f32) {
+    fn preview(&self, ui: &mut Ui, plan: &ScanPlan, height: f32) {
         ui.strong(format!(
-            "New images {}   ·   Folder groups {}   ·   Added to Excluded {}   ·   Missing {}",
+            "New images {}   ·   Folder groups {}   ·   Added to Excluded {}   ·   {}",
             plan.changes.added.len(),
             plan.groups.len(),
             plan.excluded.len(),
-            plan.changes.missing.len()
+            self.missing_label
         ));
         ui.label(format!(
             "Child records {}   ·   Export manifests {}   ·   Copies {} {}",
@@ -280,20 +289,17 @@ impl Dialog {
         }
         let (plan, checked) = self.plan?;
         let message = if !board.kind().discovers_images() {
-            format!(
-                "Album members checked · {} missing",
-                plan.changes.missing.len()
-            )
+            format!("Album members checked · {}", self.missing_label)
         } else {
             format!(
-                "{} · {} new · {} missing · Copies skipped {}",
+                "{} · {} new · {} · Copies skipped {}",
                 if self.refresh {
                     "Refresh complete"
                 } else {
                     "Scan applied"
                 },
                 plan.changes.added.len(),
-                plan.changes.missing.len(),
+                self.missing_label,
                 if plan.options.skip_exports {
                     plan.copies
                 } else {
@@ -338,6 +344,7 @@ mod tests {
             refresh: false,
             from_refresh: false,
             error: String::new(),
+            missing_label: String::new(),
         };
         (dir, board, dialog)
     }

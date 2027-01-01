@@ -22,6 +22,7 @@ pub use identity::{AlbumSource, ProjectId, ProjectKind};
 mod maintenance;
 pub(crate) use maintenance::Repair;
 mod reference_edits;
+pub(crate) use reference_edits::ExclusionScope;
 mod references;
 pub use references::{ImagePosition, Lane, ReferenceIndex, ResourceId};
 mod scan;
@@ -58,7 +59,7 @@ pub enum Error {
         "Keep at least one reference to each image. Use Excluded or Remove from album to change membership."
     )]
     LastReference,
-    #[error("Remove other references before moving this image to Excluded.")]
+    #[error("Choose how to handle repeated references before excluding images.")]
     SharedExclusion,
     #[error("无效的图片文件名: {0}")]
     File(String),

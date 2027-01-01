@@ -1,6 +1,6 @@
-//! 右键按当前层的真实下标编辑。每次用户操作只经过一次 Board::edit。
+//! 右键与拖入排除区均按当前层的真实下标编辑。每次用户操作只经过一次 Board::edit。
 use super::{Board, Error, Lane, Source, Tile};
-use crate::project::Item;
+use crate::project::{ExclusionScope, Item};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -11,6 +11,38 @@ pub(in crate::editor) enum ReferenceEdit {
 }
 
 impl Board {
+    pub(in crate::editor) fn resolve_exclusion(
+        &mut self,
+        source: Source,
+        at: usize,
+        scope: ExclusionScope,
+    ) -> Result<(), Error> {
+        let indices = self.selection.items_for(source);
+        let (next, inserted) =
+            self.project
+                .resolve_exclusion(source.0.panel(&self.path), &indices, at, scope)?;
+        let selected = self.selection.contains(source);
+        self.edit(|b| {
+            b.selection.clear();
+            b.focus = None;
+            b.reveal = false;
+            if scope == ExclusionScope::AllPositions {
+                // Pending 的操作也可能清空 Ordered 的当前组或前面的同名兄弟组。
+                if !b.path.is_empty() {
+                    let removed = next.excluded()[inserted.clone()].iter().cloned().collect();
+                    b.remap_after_removal(&removed);
+                }
+            } else if source.0 == Lane::Ordered && indices.len() == b.current().len() {
+                b.path.truncate(b.surviving_parent_depth());
+            }
+            b.project = next;
+            if selected && !inserted.is_empty() {
+                b.selection.replace(Lane::Excluded, inserted);
+            }
+            Ok(())
+        })
+    }
+
     pub(in crate::editor) fn same_image_selection(&self, source: Source) -> bool {
         let Tile::File(file) = self.tile(source) else {
             return false;

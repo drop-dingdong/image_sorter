@@ -156,6 +156,10 @@ fn contents(ui: &mut Ui) {
                 "In Ordered, drop on an image to group or on a group to add items.",
             ),
             (
+                Mouse("Drop in Excluded"),
+                "For repeated images, keep other positions or exclude every position in this project.",
+            ),
+            (
                 Button("Up"),
                 "Click to return to the parent group. Drop items here to move them up.",
             ),
@@ -207,7 +211,7 @@ fn contents(ui: &mut Ui) {
             (Key("Ctrl + F"), "Find images and locate matching cards."),
             (
                 Button("New / Missing"),
-                "Cycle through new cards or manage missing images.",
+                "Cycle through new cards or review missing images. Parentheses count affected positions.",
             ),
         ],
     );

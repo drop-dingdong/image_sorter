@@ -63,12 +63,24 @@ Undo the entire removal with Ctrl+Z while the tab remains open. If files changed
 Right-click an image or group in Ordered or Pending and choose **Duplicate**. A selected card copies the whole selection in display order. An unselected card copies only itself. The copies appear selected after the last selected card. Groups retain their structure and can be edited independently. Both positions use the same original file.
 
 - **Remove reference** removes only those positions and prunes empty groups. It is disabled if any picture would lose its last position. When only copies of the same picture are selected, right-click the one to keep and choose **Keep this one in selection**. Other positions outside the selection stay intact. Undo or redo the batch in one step.
-- **Remove from album…** removes all positions for the affected pictures in that album. Review the total before confirming. For now, keep a single position before moving a picture to Excluded.
+- **Remove from album…** removes all positions for the affected pictures in that album. Review the total before confirming. Moving an image to Excluded keeps it in the album.
 - **Images** and **New** count distinct pictures. Panel headers and **Selected** count cards. Export creates one file per Ordered image position. When a picture occurs more than once, the preview shows both the source and copy counts.
 
 **Compatibility**   The first duplicate prompts for confirmation. Cancel leaves the arrangement unchanged. Saving or auto-saving repeated references uses order format v5. Older builds cannot open it. Keep a separate copy of the old record before confirming if needed. The backup rotates on subsequent changes. Removing the last repeat allows the next save to use versions 1–4 again. The backup may still contain v5.
 
 If a **New album** selection contains repeated paths, review the warning. Only a flat album with each picture once is available for that selection. When importing a child folder’s order, only the first position of each new picture is inherited.
+
+## Exclude repeated pictures
+
+Drag one or more individual pictures to **Excluded**. When any picture occurs more than once, review the paths and counts. `1 of 3 dragged` means you dragged one of that picture’s three positions. Group cards cannot be dropped in Excluded.
+
+- **Keep other positions** removes only the dragged references for pictures still used elsewhere in this project. A picture whose positions were all dragged still moves to Excluded once.
+- **Exclude all positions** removes every position of each listed picture in Ordered and Pending, including nested and staged groups. Each picture goes into Excluded once, in order of first appearance in the drag.
+- **Cancel** or Esc leaves the entire arrangement and selection unchanged.
+
+For example, drag one of two copies of A along with the only copy of B. **Keep other positions** leaves the other A in place and excludes B. When you drag both copies of A and B, only exclusion and cancellation are available.
+
+Empty groups disappear. Ctrl+Z restores every position and group in one step. Ctrl+Shift+Z redoes the batch. Dragging a picture back from Excluded moves a single position. Original files and other projects stay unchanged.
 
 ## Browse directory images and change an album source
 
@@ -147,6 +159,7 @@ Ctrl+S saves the active tab. Default uses `.image_sorter.json`. Named records us
 - Selecting or browsing does not create edits. Ctrl+Z and Ctrl+Shift+Z undo and redo up to 40 editing steps. History is session-only.
 - When opening a folder or quitting, review all unsaved tabs. A failed save keeps edits open. Successful saves remain in effect. A changed export pattern alone does not start auto-save.
 - Each project keeps the previous valid version alongside its record with a `.bak` suffix. Look under **Projects → Available backups** and click **Restore and open** for a named project. Recovery preserves the backup and keeps a separate copy of the damaged record. Cancel to leave the files unchanged. If the main record is missing or damaged, the app may offer to restore a valid backup. Unsupported newer versions are protected. Keep a separate backup of your images.
+- **Missing 7 (10)** means seven missing pictures affect ten positions. The number in parentheses appears only when these counts differ. Click **Missing** to review and locate individual positions.
 - For a missing picture, restore the original path and refresh, or find the replacement in Pending after refreshing. Click **Missing**, select the old record and use **Relink** to put the replacement in its place. Relink replaces all positions of that missing picture in this project. Only Pending pictures with one position can be used as replacements. Save the updated path. The removal review lists all positions of the selected paths. Removing missing records affects the project only. Batch removal is one undo step.
 
 ## Export numbered copies

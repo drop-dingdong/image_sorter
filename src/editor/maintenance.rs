@@ -319,7 +319,7 @@ impl Dialog {
                     ui.label("Only the records listed below and any groups left empty will be removed.");
                     self.missing.show(ui, b, None, height, true);
                 } else {
-                    ui.heading(format!("Missing images ({})", self.missing.entries.len()));
+                    ui.heading(format!("Missing images · {}     Positions · {}", b.missing.len(), self.missing.entries.len()));
                     ui.label("Restore files at their original paths and Refresh, or select records to maintain.");
                     self.missing.show(ui, b, None, height, false);
                     ui.horizontal(|ui| {
@@ -420,7 +420,7 @@ impl super::Editor {
                 let message = if repair.replacement.is_some() {
                     "Image relinked".to_owned()
                 } else {
-                    format!("Removed {} missing records", repair.missing.len())
+                    format!("Removed missing paths · {}", repair.missing.len())
                 };
                 self.message = match b.apply_repair(repair) {
                     Ok(()) => format!(

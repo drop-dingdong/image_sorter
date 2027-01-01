@@ -850,3 +850,150 @@ fn equal_references_do_not_dirty_the_board_and_moving_one_restores_exact_positio
     assert!(b.has_changes());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn exclusion_across_nested_and_staged_groups_restores_navigation_and_exact_history() {
+    use crate::project::ExclusionScope::{AllPositions, DraggedOnly};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = Project::from_json(
+        br#"{
+        "version":5,
+        "ordered":[
+            {"type":"group","name":"same","children":[{"type":"image","file":"a.jpg"}]},
+            {"type":"group","name":"same","children":[
+                {"type":"group","name":"nested","children":[{"type":"image","file":"a.jpg"}]},
+                {"type":"image","file":"b.jpg"}]}],
+        "pending":[
+            {"type":"group","name":"same","children":[{"type":"image","file":"a.jpg"}]},
+            {"type":"image","file":"a.jpg"},
+            {"type":"image","file":"keep.png"}],
+        "excluded":["x.png","y.png"]
+    }"#,
+    )
+    .unwrap();
+    original.save(root).unwrap();
+    let mut b = Board::open(root.into(), Default::default()).unwrap();
+    let missing = b.missing.clone();
+    b.path = vec![1, 0];
+    b.selection.replace(Ordered, [0]);
+    b.focus = Some(Source(Ordered, 0));
+    b.resolve_exclusion(Source(Ordered, 0), 1, DraggedOnly)
+        .unwrap();
+    assert_eq!(b.path, [1]);
+    assert_eq!(names(b.current()), ["b.jpg"]);
+    assert_eq!(b.reference_count("a.jpg"), 3);
+    assert_eq!(b.project.excluded(), ["x.png", "y.png"]);
+    b.step(false);
+    assert_eq!(b.project, original);
+    assert_eq!(b.path, [1, 0]);
+    assert!(b.focus == Some(Source(Ordered, 0)));
+    assert!(b.selection.contains(Source(Ordered, 0)));
+    assert!(!b.has_changes() && !b.can_step(false));
+
+    b.selection.replace(Pending, [1]);
+    b.focus = Some(Source(Pending, 1));
+    b.resolve_exclusion(Source(Pending, 1), 1, AllPositions)
+        .unwrap();
+    assert_eq!(b.path, [0]);
+    assert_eq!(names(b.current()), ["b.jpg"]);
+    assert_eq!(names(b.project.pending()), ["keep.png"]);
+    assert_eq!(b.project.excluded(), ["x.png", "a.jpg", "y.png"]);
+    assert!(b.selection.contains(Source(Excluded, 1)));
+    assert!(b.focus.is_none() && !b.can_step(true));
+    assert_eq!(b.missing, missing);
+    assert_eq!(serde_json::to_value(&b.project).unwrap()["version"], 1);
+    let after = b.project.clone();
+    b.save().unwrap();
+    assert_eq!(Project::open(root).unwrap().0, after);
+    b.step(false);
+    assert!(b.has_changes() && !b.can_step(false));
+    assert_eq!(b.project, original);
+    assert_eq!(b.path, [1, 0]);
+    assert!(b.selection.contains(Source(Pending, 1)));
+    assert!(b.focus == Some(Source(Pending, 1)));
+    assert_eq!(b.reference_count("a.jpg"), 4);
+    b.step(true);
+    assert!(!b.has_changes());
+    assert_eq!(b.path, [0]);
+    assert_eq!(b.project, after);
+    assert_eq!(b.missing, missing);
+}
+
+#[test]
+fn exclusion_keeps_unrelated_repeats_and_refresh_extends_both_history_states() {
+    use crate::project::ExclusionScope::AllPositions;
+    let (dir, mut b) = fixture();
+    b.edit_references(Source(Pending, 0), ReferenceEdit::Duplicate)
+        .unwrap();
+    b.edit_references(Source(Pending, 2), ReferenceEdit::Duplicate)
+        .unwrap();
+    b.save().unwrap();
+    b.selection.replace(Pending, [0, 1, 4]);
+    b.resolve_exclusion(Source(Pending, 0), 0, AllPositions)
+        .unwrap();
+    assert_eq!(b.project.excluded(), ["a.jpg", "c.jpg"]);
+    assert_eq!(names(b.project.pending()), ["b.jpg", "b.jpg", "d.jpg"]);
+    assert!(b.project.has_repeated_references());
+    b.step(false);
+    std::fs::write(dir.path().join("new.jpg"), []).unwrap();
+    b.refresh(ImportSettings {
+        prepend: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(b.selection.indices().eq([1, 2, 5]));
+    let refreshed = b.project.clone();
+    b.step(true);
+    assert_eq!(
+        names(b.project.pending()),
+        ["new.jpg", "b.jpg", "b.jpg", "d.jpg"]
+    );
+    assert_eq!(b.project.excluded(), ["a.jpg", "c.jpg"]);
+    b.step(false);
+    assert_eq!(b.project, refreshed);
+    assert!(b.selection.indices().eq([1, 2, 5]));
+}
+
+#[test]
+fn excluding_in_an_album_preserves_membership_and_the_separate_root_order() {
+    use crate::project::{ExclusionScope::AllPositions, RECORD};
+    let (dir, mut root) = fixture();
+    root.edit_references(Source(Pending, 0), ReferenceEdit::Duplicate)
+        .unwrap();
+    root.save().unwrap();
+    let original = std::fs::read(dir.path().join(RECORD)).unwrap();
+    let kind = ProjectKind::Album(AlbumSource::Root(ProjectId::Default));
+    let named = NamedProject::create(dir.path(), "Album", kind, root.project.clone()).unwrap();
+    let mut album = Board::created(named, HashSet::new());
+    album
+        .resolve_exclusion(Source(Pending, 0), 0, AllPositions)
+        .unwrap();
+    album.save().unwrap();
+    let mut reopened = Board::read_named(
+        dir.path().into(),
+        album.id(),
+        Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(reopened.project.excluded(), ["a.jpg"]);
+    assert_eq!(
+        reopened
+            .project
+            .references(dir.path())
+            .unwrap()
+            .resource_count(),
+        4
+    );
+    reopened
+        .place(Source(Excluded, 0), Gap(Pending, 0))
+        .unwrap();
+    assert_eq!(
+        names(reopened.project.pending()),
+        ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+    );
+    assert_eq!(root.reference_count("a.jpg"), 2);
+    assert_eq!(std::fs::read(dir.path().join(RECORD)).unwrap(), original);
+    assert!(dir.path().join("a.jpg").is_file());
+}

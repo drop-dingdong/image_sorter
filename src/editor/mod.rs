@@ -239,10 +239,17 @@ impl Editor {
                         self.message =
                             "Excluded accepts individual images only. Nothing moved.".into();
                     } else if let (Some(drag), Some(to)) = (self.drag.take(), actions.target) {
-                        match b.place(drag.source, to) {
-                            Ok(()) => self.message.clear(),
-                            Err(e) => self.message = format!("Cannot move: {e}"),
+                        if let Target::Gap(Lane::Excluded, at) = to
+                            && let Some(review) = projects::Dialog::exclusion(b, drag.source, at)
+                        {
+                            self.projects = Some(review);
+                        } else {
+                            match b.place(drag.source, to) {
+                                Ok(()) => self.message.clear(),
+                                Err(e) => self.message = format!("Cannot move: {e}"),
+                            }
                         }
+                        ui.ctx().request_repaint();
                     }
                 }
                 if !ui.input(|i| i.pointer.primary_down()) {

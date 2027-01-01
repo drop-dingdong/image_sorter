@@ -93,12 +93,11 @@ impl Project {
         })
     }
 
-    // 路径重写只修改工程。由调用方分别检查缺失修复和相册移出的前提。
-    pub(super) fn rewrite_records(
+    // 排除、移出相册与缺失修复共用跨组清理逻辑，保留非空分组。
+    pub(super) fn rewrite_active(
         &mut self,
         removed: &HashSet<String>,
         replacement: Option<&str>,
-        extended: bool,
     ) -> Result<()> {
         let mut pending = false;
         Self::visit(self.pending(), 0, &mut |file| {
@@ -116,6 +115,17 @@ impl Project {
         if pending {
             rewrite(Arc::make_mut(&mut self.pending), removed, replacement);
         }
+        Ok(())
+    }
+
+    // 路径重写只修改工程。由调用方分别检查缺失修复和相册移出的前提。
+    pub(super) fn rewrite_records(
+        &mut self,
+        removed: &HashSet<String>,
+        replacement: Option<&str>,
+        extended: bool,
+    ) -> Result<()> {
+        self.rewrite_active(removed, replacement)?;
         if self.excluded.iter().any(|f| removed.contains(f)) {
             Arc::make_mut(&mut self.excluded).retain_mut(|file| {
                 if !removed.contains(file) {

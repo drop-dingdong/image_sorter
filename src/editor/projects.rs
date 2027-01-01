@@ -1,5 +1,6 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
 mod directory;
+mod exclusion;
 mod ownership;
 mod removal;
 mod tabs;
@@ -39,6 +40,7 @@ enum Page {
     Scanning(ScanJob<Project>),
     RemoveMembers,
     Duplicate(super::Source),
+    Exclusion(exclusion::Review),
     Close(ProjectId),
     Saves(SaveReport),
 }
@@ -67,6 +69,7 @@ enum Action {
     Create(Project),
     RemoveMembers,
     Duplicate(super::Source),
+    ResolveExclusion(crate::project::ExclusionScope),
     SaveClose(ProjectId),
     Discard(ProjectId),
     Cancel,
@@ -312,6 +315,9 @@ impl Dialog {
                 Page::Saves(report) => {
                     report.show(ui);
                     if ui.button("Done").clicked() { action = Some(Action::Cancel); }
+                }
+                Page::Exclusion(review) => {
+                    action = review.show(ui, editor.board.as_ref().unwrap());
                 }
                 Page::Duplicate(source) => {
                     let board = editor.board.as_ref().unwrap();
@@ -651,6 +657,17 @@ impl Editor {
                     .cloned()
                     .collect();
                 self.activate(Board::created(album, missing));
+            }
+            Action::ResolveExclusion(scope) => {
+                let Page::Exclusion(review) = &dialog.page else {
+                    return Err("Review the exclusion first.".into());
+                };
+                self.board
+                    .as_mut()
+                    .unwrap()
+                    .resolve_exclusion(review.source, review.at, scope)
+                    .map_err(|e| e.to_string())?;
+                self.message = "Arrangement updated. Undo to restore all positions.".into();
             }
             Action::Duplicate(source) => {
                 self.board

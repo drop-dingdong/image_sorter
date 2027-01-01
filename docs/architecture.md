@@ -11,6 +11,7 @@
 | 需求 | 主要文件 | 需要保持的行为 |
 | --- | --- | --- |
 | 移动、成组、解组 | [工作区命令](../src/editor/board/commands.rs)、[工程模型](../src/project/mod.rs) | 由工程模型验证位置和分组约束。一次批量操作只记一步历史 |
+| 排除重复引用 | [拖放确认](../src/editor/projects/exclusion.rs)、[工作区](../src/editor/board/references.rs)、[引用编辑](../src/project/reference_edits.rs) | 确认前只读。保留其他位置或全部排除，按首次出现顺序写入 Excluded，整批一步撤销 |
 | 撤销、重做、刷新 | [工作区状态](../src/editor/board.rs)、[排列快照](../src/project/history.rs) | 每步关联操作前后的选择、焦点和分组路径。刷新发现的新图在撤销后仍可用 |
 | 面板布局和拖放 | [工作区视图](../src/editor/view.rs)、[滚动定位](../src/editor/scroll.rs) | 视图计算命中位置和动作，编辑器负责提交命令 |
 | 图片卡片与预览 | [卡片](../src/editor/cards.rs)、[缓存](../src/editor/cache.rs)、[解码](../src/editor/decode.rs)、[大图](../src/editor/viewer.rs) | 主面板、查找和缺失管理共用卡片绘制。同一图片目录的会话共享预览缓存，换目录后旧结果失效 |
@@ -83,7 +84,7 @@ xvfb-run -a python3 tests/x11_smoke.py target/debug/image_sorter
 - `resource_count()` 统计独立资源，`occurrence_count()` 统计图片出现次数，两者都包括缺失和排除项。`project.file_at(position)` 在当前排列解析相对路径，遇到越界或组容器返回 `None`。已复制的位置不能跨编辑或工程复用。
 - `ReferenceIndex::from_panels` 可检查尚未写盘的候选排列。路径、分组和排除关系的检查独立于磁盘版本约束。对所有版本的磁盘记录须使用 `Project::from_json` 或正式打开入口。仅做顺序遍历的查找和缺失管理共用 `visit_images`，不构建反向索引。
 - [引用编辑](../src/project/reference_edits.rs)按面板和严格递增的同层下标处理。`duplicate_references` 返回新卡片范围，`remove_references` 先验证全部成员仍有位置。两者成功后一次替换排列。[工作区](../src/editor/board/references.rs)更新焦点、选区和组路径，沿用一步历史。`has_repeated_references()` 可在已验证的快照上判断是否采用版本 5。
-- 运行 `cargo test --locked --lib reference_edits` 验证[最小窗口的编辑和确认流程](../src/editor/interaction_tests/reference_edits.rs)。
+- 运行 `cargo test --locked --lib -- reference_edits exclusion excluding_in_an_album` 验证[最小窗口的编辑和确认流程](../src/editor/interaction_tests/reference_edits.rs)。
 - 运行 `cargo test --locked --test references` 验证[目录身份、嵌套位置、排除互斥与大批量查询](../tests/references.rs)。运行 `cargo test --locked --lib -- candidate_references equal_references album_review missing_and_search` 验证读写保护、历史和各入口定位。
 
 ### 同目录会话开发接口
