@@ -228,7 +228,7 @@ impl Project {
         let mut unique = BTreeSet::new();
         let mut extended = false;
         let mut repeated = false;
-        let mut check = |file, active| {
+        let mut check = |file, active: bool| {
             if (self.recursion.is_none() && str::contains(file, '/'))
                 || !scan::valid_image_path(file)
             {
