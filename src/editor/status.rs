@@ -58,6 +58,7 @@ pub(super) struct Statistics {
     ordered: Count,
     pending: Count,
     excluded: Count,
+    archived_missing: usize,
     // 每张含新图的顶层卡片只出现一次，按面板显示顺序排列。
     pub new_cards: Vec<usize>,
 }
@@ -71,6 +72,10 @@ pub(super) fn missing_label(images: usize, positions: usize) -> String {
 }
 
 impl Statistics {
+    pub(super) fn excluded_missing(&self) -> usize {
+        self.excluded.missing
+    }
+
     fn missing_positions(&self) -> usize {
         self.ordered.missing + self.pending.missing + self.excluded.missing
     }
@@ -105,7 +110,7 @@ impl Statistics {
                 "Unique"
             });
             ui.strong(self.images().to_string());
-            ui.strong(b.missing.len().to_string());
+            ui.strong(b.workspace_missing().to_string());
             ui.end_row();
         });
         ui.label(format!(
@@ -113,6 +118,13 @@ impl Statistics {
             self.ordered.groups + self.pending.groups,
             self.pending.new
         ));
+        if !b.project.archived().is_empty() {
+            ui.label(format!(
+                "Archived separately · {}    Missing · {}",
+                b.project.archived().len(),
+                self.archived_missing
+            ));
+        }
         if let Some(lane) = b.selection.lane().filter(|_| b.selection.len() > 0) {
             let mut selected = Count::default();
             let mut groups = 0;
@@ -140,6 +152,10 @@ impl Statistics {
 }
 
 impl Board {
+    pub(super) fn workspace_missing(&self) -> usize {
+        self.missing.len() - self.statistics().archived_missing
+    }
+
     pub(super) fn reference_count(&self, file: &str) -> usize {
         self.statistics().repeated.get(file).copied().unwrap_or(1)
     }
@@ -159,6 +175,14 @@ impl Board {
             }
             for file in self.project.excluded() {
                 stats.excluded.file(self, file, false);
+            }
+            if !self.missing.is_empty() {
+                stats.archived_missing = self
+                    .project
+                    .archived()
+                    .iter()
+                    .filter(|path| self.missing.contains(*path))
+                    .count();
             }
             if self.project.has_repeated_references() {
                 let mut counts = std::collections::HashMap::new();
@@ -264,7 +288,7 @@ impl Editor {
             })
             .on_hover_text("Save order writes both the order and project settings.");
             ui.separator();
-            let missing = b.missing.len();
+            let missing = b.workspace_missing();
             if action(
                 ui,
                 egui::include_image!("../../asset/icons/missing.svg").into(),

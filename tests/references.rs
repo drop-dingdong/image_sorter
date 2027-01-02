@@ -314,35 +314,129 @@ fn album_backup_recovers_repeated_positions_independently() {
 #[test]
 fn export_copies_ordered_positions_and_writes_an_independent_order() {
     use image_sorter::project::export::{Layout, Options, Plan};
-    for layout in [Layout::Flat, Layout::Folders] {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::write(root.join("cover.jpg"), b"original").unwrap();
-        let p = Project::from_json(include_bytes!("../docs/examples/project-v5.json")).unwrap();
-        let target = root.join("copies");
-        let plan = Plan::with_options(
-            &p,
-            root,
-            &target,
-            "a2b3",
-            Options {
-                layout,
-                keep_name: true,
-                write_record: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(plan.entries().len(), 2);
-        assert_ne!(plan.entries()[0].output, plan.entries()[1].output);
-        plan.execute(|_| {}).unwrap();
-        for entry in plan.entries() {
-            assert_eq!(fs::read(target.join(&entry.output)).unwrap(), b"original");
+    for archive in [false, true] {
+        for layout in [Layout::Flat, Layout::Folders] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            fs::write(root.join("cover.jpg"), b"original").unwrap();
+            let mut p =
+                Project::from_json(include_bytes!("../docs/examples/project-v5.json")).unwrap();
+            if archive {
+                fs::write(root.join("skip.jpg"), b"archived").unwrap();
+                p.archive_excluded(&[0]).unwrap();
+            }
+            let target = root.join("copies");
+            let plan = Plan::with_options(
+                &p,
+                root,
+                &target,
+                "a2b3",
+                Options {
+                    layout,
+                    keep_name: true,
+                    write_record: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(plan.entries().len(), 2);
+            assert_ne!(plan.entries()[0].output, plan.entries()[1].output);
+            plan.execute(|_| {}).unwrap();
+            for entry in plan.entries() {
+                assert_eq!(fs::read(target.join(&entry.output)).unwrap(), b"original");
+            }
+            let (imported, changes) = Project::open(&target).unwrap();
+            assert!(!imported.has_repeated_references());
+            assert!(imported.archived().is_empty());
+            if archive {
+                assert_eq!(fs::read(root.join("skip.jpg")).unwrap(), b"archived");
+            }
+            assert!(changes.missing.is_empty() && changes.added.is_empty());
+            assert_eq!(imported.references(&target).unwrap().resource_count(), 2);
+            assert!(!root.join(RECORD).exists());
         }
-        let (imported, changes) = Project::open(&target).unwrap();
-        assert!(!imported.has_repeated_references());
-        assert!(changes.missing.is_empty() && changes.added.is_empty());
-        assert_eq!(imported.references(&target).unwrap().resource_count(), 2);
-        assert!(!root.join(RECORD).exists());
     }
+}
+
+#[test]
+fn archive_and_restore_preserve_order_and_addressability_without_releasing_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut p = Project::from_json(
+        br#"{"version":4,"ordered":[],"pending":["base.jpg"],"excluded":["a.jpg","b.jpg","c.jpg","d.webp"]}"#,
+    )
+    .unwrap();
+    let original = p.clone();
+    for indices in [&[][..], &[2, 1], &[0, 0], &[0, 4]] {
+        assert!(p.archive_excluded(indices).is_err());
+        assert_eq!(p, original);
+    }
+    p.archive_excluded(&[0, 2]).unwrap();
+    p.archive_excluded(&[1]).unwrap();
+    assert!(!p.has_repeated_references());
+    assert_eq!(p.archived(), ["a.jpg", "c.jpg", "d.webp"]);
+    assert_eq!(p.excluded(), ["b.jpg"]);
+    let index = p.references(root).unwrap();
+    assert_eq!(index.resource_count(), 5);
+    assert_eq!(index.occurrence_count(), 5);
+    let pos = &index.positions(resource(root, "c.jpg"))[0];
+    assert_eq!((pos.lane, pos.index), (Lane::Archived, 1));
+    assert_eq!(p.file_at(pos), Some("c.jpg"));
+    assert!(
+        p.file_at(&ImagePosition {
+            lane: Lane::Archived,
+            parent: Arc::from([0]),
+            index: 0
+        })
+        .is_none()
+    );
+    let saved = p.clone();
+    for indices in [&[][..], &[2, 1], &[1, 1], &[0, 3]] {
+        assert!(p.restore_archived(indices).is_err());
+        assert_eq!(p, saved);
+    }
+    p.duplicate_references(Panel::Pending, &[0]).unwrap();
+    assert!(p.has_repeated_references());
+    assert!(matches!(
+        p.move_item(Panel::Pending, 0, Panel::Excluded, 0),
+        Err(Error::SharedExclusion)
+    ));
+    p.remove_references(Panel::Pending, &[0]).unwrap();
+    assert_eq!(p, saved);
+    p.restore_archived(&[0, 2]).unwrap();
+    assert_eq!(p.excluded(), ["b.jpg", "a.jpg", "d.webp"]);
+    assert_eq!(p.archived(), ["c.jpg"]);
+    p.restore_archived(&[0]).unwrap();
+    let json = serde_json::to_value(&p).unwrap();
+    assert_eq!(json["version"], 4);
+    assert!(json.get("archived").is_none());
+    assert_eq!(p.excluded(), ["b.jpg", "a.jpg", "d.webp", "c.jpg"]);
+}
+
+#[test]
+fn archived_album_members_survive_named_save_and_backup_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = Project::from_json(include_bytes!("../docs/examples/project-v6.json")).unwrap();
+    let mut album = NamedProject::create(
+        root,
+        "A",
+        ProjectKind::Album(AlbumSource::Directory),
+        original.clone(),
+    )
+    .unwrap();
+    let id = album.info().id;
+    let path = id.record_path(root);
+    album.project.restore_archived(&[0, 1]).unwrap();
+    album.save().unwrap();
+    let reopened = NamedProject::open(root, id).unwrap();
+    assert_eq!(reopened.project, album.project);
+    assert!(reopened.project.archived().is_empty());
+    fs::write(path, b"{broken").unwrap();
+    image_sorter::project::NamedRecovery::find(root, id)
+        .unwrap()
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(NamedProject::open(root, id).unwrap().project, original);
 }

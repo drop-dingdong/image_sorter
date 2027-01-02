@@ -157,10 +157,12 @@ impl<T, N> List<T, N> {
 pub(crate) struct Order {
     recursion: Option<ScanOptions>,
     extended: bool,
-    repeated: bool,
+    // 版本 6 由归档清单决定，只有无归档的重复排列才需单独记住版本 5。
+    version_five: bool,
     ordered: List<Item, Node>,
     pending: List<Item, Node>,
     excluded: List<String, usize>,
+    archived: List<String, usize>,
 }
 
 impl Order {
@@ -168,7 +170,7 @@ impl Order {
         Self {
             recursion: p.recursion,
             extended: p.version == 4,
-            repeated: p.has_repeated_references(),
+            version_five: p.version == 5,
             ordered: List::capture(&p.ordered, previous.map(|s| &s.ordered), || {
                 paths.items(p.ordered())
             }),
@@ -177,6 +179,9 @@ impl Order {
             }),
             excluded: List::capture(&p.excluded, previous.map(|s| &s.excluded), || {
                 p.excluded().iter().map(|f| paths.id(f)).collect()
+            }),
+            archived: List::capture(&p.archived, previous.map(|s| &s.archived), || {
+                p.archived().iter().map(|f| paths.id(f)).collect()
             }),
         }
     }
@@ -190,6 +195,12 @@ impl Order {
                 .iter()
                 .map(|id| &paths.0[*id])
                 .eq(p.excluded())
+            && self
+                .archived
+                .data
+                .iter()
+                .map(|id| &paths.0[*id])
+                .eq(p.archived())
     }
 
     pub fn swap(&mut self, p: &mut Project, paths: &mut Paths, kind: ProjectKind) {
@@ -199,12 +210,15 @@ impl Order {
         p.excluded = self
             .excluded
             .restore(|ids| ids.iter().map(|id| paths.0[*id].clone()).collect());
+        p.archived = self
+            .archived
+            .restore(|ids| ids.iter().map(|id| paths.0[*id].clone()).collect());
         // 根工程的扫描设置独立于编辑。相册不能调整扫描深度，但第一次加入子目录成员
         // 可能引入 recursion 路径标记，撤销和重做必须连同该标记一起还原。
         if matches!(kind, ProjectKind::Album(_)) {
             p.recursion = self.recursion;
         }
-        p.version = if self.repeated {
+        p.version = if self.version_five {
             5
         } else {
             p.record_version(self.extended)

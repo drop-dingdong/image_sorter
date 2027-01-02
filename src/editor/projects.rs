@@ -1,5 +1,6 @@
 //! 同目录的工程列表、标签和命名操作。后台任务只读取目录，确认后再写入记录。
 pub(super) mod album_view;
+mod archive;
 mod directory;
 mod exclusion;
 mod ownership;
@@ -42,6 +43,7 @@ enum Page {
     RemoveMembers,
     Duplicate(super::Source),
     Exclusion(exclusion::Review),
+    Archive(archive::Archive),
     ChooseReferences(album_view::Chooser),
     Close(ProjectId),
     Saves(SaveReport),
@@ -73,6 +75,7 @@ enum Action {
     RemoveMembers,
     Duplicate(super::Source),
     ResolveExclusion(crate::project::ExclusionScope),
+    ApplyArchive,
     SaveClose(ProjectId),
     Discard(ProjectId),
     Cancel,
@@ -266,6 +269,7 @@ impl Dialog {
             ui.set_width(if matches!(self.page, Page::List(_)) { 540. } else { 490. });
             let mut action = None;
             match &mut self.page {
+                Page::Archive(archive) => action = archive.show(ui, editor),
                 Page::Manage(page) => action = page.show(ui, editor, &mut self.name),
                 Page::Loading(_) => { ui.heading("Loading projects…"); ui.spinner(); }
                 Page::List(list) => action = Self::list(ui, editor, list),
@@ -583,6 +587,12 @@ impl Editor {
             }
             Action::ShowReferences(info) => {
                 self.board.as_mut().unwrap().album_view = Some(album_view::AlbumView::new(info));
+            }
+            Action::ApplyArchive => {
+                let Page::Archive(archive) = &dialog.page else {
+                    return Err("Review the archive first.".into());
+                };
+                archive.apply(self)?;
             }
             Action::AddToAlbum => {
                 let Page::Manage(Manage::Review(review)) = &mut dialog.page else {

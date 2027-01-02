@@ -33,6 +33,12 @@ impl Review {
                 batch.repeated, batch.excluded
             ));
         }
+        if batch.archived > 0 {
+            ui.label(format!(
+                "Archived in album · {}    Check to restore to Pending.",
+                batch.archived
+            ));
+        }
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.preview, false, "Images");
@@ -116,15 +122,16 @@ impl Review {
 impl Batch {
     fn choices(&mut self, ui: &mut Ui, plan: Option<&Plan>) -> bool {
         let mut changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (status, label, total) in [
                 (Status::New, "New images", self.new),
                 (
                     Status::Existing,
                     "Add references",
-                    self.entries.len() - self.new - self.excluded,
+                    self.entries.len() - self.new - self.excluded - self.archived,
                 ),
                 (Status::Excluded, "Restore excluded", self.excluded),
+                (Status::Archived, "Restore archived", self.archived),
             ] {
                 if total == 0 {
                     continue;
@@ -133,7 +140,8 @@ impl Batch {
                     Some(plan) => match status {
                         Status::New => plan.images - plan.restored - plan.existing,
                         Status::Existing => plan.existing,
-                        Status::Excluded => plan.restored,
+                        Status::Excluded => plan.restored - plan.from_archive,
+                        Status::Archived => plan.from_archive,
                     },
                     None => self
                         .entries
@@ -210,7 +218,9 @@ impl Entry {
                     ui.label(format!("Positions in album · {}", self.target.len()));
                     ui.label(self.locations());
                 }
-                if self.status == Status::Excluded {
+                if self.status == Status::Archived {
+                    ui.label("Check to restore this archived image to Pending.");
+                } else if self.status == Status::Excluded {
                     ui.label("Check to remove this image from Excluded and restore it to Pending.");
                 }
                 if self.missing {

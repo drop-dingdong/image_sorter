@@ -160,6 +160,10 @@ fn contents(ui: &mut Ui) {
                 "For repeated images, keep other positions or exclude every position in this project.",
             ),
             (
+                Button("Archive"),
+                "In Excluded, archive images or restore them to Excluded. Refresh keeps archived paths hidden. Files stay in place.",
+            ),
+            (
                 Button("Up"),
                 "Click to return to the parent group. Drop items here to move them up.",
             ),
@@ -234,7 +238,7 @@ fn contents(ui: &mut Ui) {
             ),
             (
                 Button("Copy arrangement"),
-                "Keep selected groups and repeated positions. Review exclusions and the Pending preview before copying.",
+                "Keep selected groups and repeated positions. Review excluded and archived images before copying.",
             ),
             (
                 Button("Show album references"),

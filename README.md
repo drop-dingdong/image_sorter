@@ -31,7 +31,7 @@
 
 开发分支支持[同一目录里的多份排列](docs/user-guide.md#同一目录里的多份排列)。用 **Projects → Duplicate project** 复制当前排列，通过标签切换。**Save all** 可保存所有有改动的工程，**Auto-save** 也会处理后台标签。根工程选图后可用 **Album → New album** [建立独立相册](docs/user-guide.md#建立相册和移出成员)，或[向已有相册追加图片](docs/user-guide.md#向已有相册追加图片)。**Add to album** 按图片添加，**Copy arrangement** 保留分组和重复位置。用 **Album → Show album references** [查看相册引用](docs/user-guide.md#查看相册引用)，核对单图位置和组内覆盖数。在根工程底部可按引用情况筛选，直接向正在查看的相册提交，也可选择提交后留在根工程。**Projects** 按来源列出相册，支持[管理归属](docs/user-guide.md#公共入口与相册归属)和[移除工程](docs/user-guide.md#重置排列和移除工程)。公开测试版 v0.2.0-beta.1 仍使用单一默认工程。
 
-开发分支还支持右键 **Duplicate**，让同一张图[在同一工程中出现多次](docs/user-guide.md#在同一工程中重复使用图片)。保存含重复引用的工程会使用排列版本 5，公开测试版无法打开。
+开发分支还支持右键 **Duplicate**，让同一张图[在同一工程中出现多次](docs/user-guide.md#在同一工程中重复使用图片)。在 **Excluded → Archive** 可[归档与恢复](docs/user-guide.md#归档与恢复)图片，保留原图和成员记录。无归档且有重复引用时使用排列版本 5，有归档时使用版本 6。公开测试版无法打开这两种版本。
 
 备份时请一并保留原图、子目录、默认排序记录及命名工程的隐藏目录 `.image_sorter/`。`.image_sorter.json.bak` 只保存上一份有效记录。详见[工程格式和恢复说明](docs/project-format.md)。
 

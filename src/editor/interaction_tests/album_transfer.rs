@@ -552,3 +552,68 @@ fn directory_can_add_in_background_and_cancel_does_not_change_switch_preference(
     w.press("Undo");
     assert_eq!(w.board().project.pending(), &[image("f.jpg")]);
 }
+
+#[test]
+fn add_and_copy_distinguish_archived_from_excluded_and_undo_both() {
+    for copy in [false, true] {
+        let mut w = Window::new();
+        w.load();
+        repeated_group(&mut w);
+        let source = w.board().project.clone();
+        let saved = Project::from_json(
+            br#"{"version":6,"ordered":[],"pending":["a.jpg"],"excluded":["c.jpg"],"archived":["b.jpg","keep.jpg"]}"#,
+        )
+        .unwrap();
+        let id = create(&w, "Picks", ROOT, saved.clone());
+        if copy {
+            copy_preview(&mut w, "Picks");
+        } else {
+            w.press("Album ▼");
+            w.press("Add to album");
+            preview(&mut w, "Picks");
+        }
+        w.rect("Archived in album · 1    Check to restore to Pending.");
+        w.rect("Restore excluded");
+        w.rect("Restore archived");
+        w.rect(if copy {
+            "Positions to add · 1    Restore · 0    Skipped images · 2"
+        } else {
+            "Positions to add · 0    Restore · 0    Skipped images · 3"
+        });
+        w.press("Restore archived");
+        w.rect(if copy {
+            "Positions to add · 3    Restore · 1    Skipped images · 1"
+        } else {
+            "Positions to add · 1    Restore · 1    Skipped images · 2"
+        });
+        w.press("Restore excluded");
+        w.press("Pending preview");
+        w.rect(if copy {
+            "Pending #2.2.2 · b.jpg"
+        } else {
+            "Pending #2 · b.jpg"
+        });
+        w.press(if copy {
+            "Copy to Pending"
+        } else {
+            "Add to Pending"
+        });
+        assert_eq!(w.board().id(), id);
+        assert!(w.board().project.excluded().is_empty());
+        assert_eq!(w.board().project.archived(), ["keep.jpg"]);
+        assert_eq!(w.board().reference_count("b.jpg"), if copy { 2 } else { 1 });
+        let after = w.board().project.clone();
+        w.press("Undo");
+        assert_eq!(w.board().project, saved);
+        assert!(!w.board().has_changes());
+        w.press("Redo");
+        assert_eq!(w.board().project, after);
+        w.press("Save order");
+        assert_eq!(
+            NamedProject::open(w._dir.path(), id).unwrap().project,
+            after
+        );
+        w.editor.open_project(ProjectId::Default).unwrap();
+        assert_eq!(w.board().project, source);
+    }
+}

@@ -154,7 +154,7 @@ fn mismatched_ids_and_unknown_versions_are_protected_in_either_slot() {
         br#"{"project":{"version":4294967296,"ordered":["#.to_vec(),
         br#"{"id":null}"#.to_vec(),
         br#"{"format_version":2,"new_field":true}"#.to_vec(),
-        br#"{"format_version":1,"project":{"version":6,"new_field":1}}"#.to_vec(),
+        br#"{"format_version":1,"project":{"version":7,"new_field":1}}"#.to_vec(),
         br#"{"project":{"version":4294967296,"ordered":false}}"#.to_vec(),
     ] {
         fs::write(&main, &invalid).unwrap();

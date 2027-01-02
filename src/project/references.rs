@@ -18,6 +18,8 @@ pub enum Lane {
     Ordered,
     Pending,
     Excluded,
+    /// 独立归档清单中的位置，不是可拖放的面板。
+    Archived,
 }
 
 /// 单张图片在一次排列快照中的位置。组路径和末级下标都从 0 开始。
@@ -52,12 +54,22 @@ impl<'a> ReferenceIndex<'a> {
         pending: &'a [Item],
         excluded: &'a [String],
     ) -> Result<Self> {
+        Self::build(image_root, ordered, pending, excluded, &[])
+    }
+
+    fn build(
+        image_root: &'a Path,
+        ordered: &'a [Item],
+        pending: &'a [Item],
+        excluded: &'a [String],
+        archived: &'a [String],
+    ) -> Result<Self> {
         let mut index = Self {
             image_root,
             by_path: IndexMap::new(),
             occurrences: 0,
         };
-        visit_panels(ordered, pending, excluded, |file, position, _| {
+        visit_panels(ordered, pending, excluded, archived, |file, position, _| {
             if !scan::valid_image_path(file) {
                 return Err(Error::File(file.into()));
             }
@@ -65,7 +77,7 @@ impl<'a> ReferenceIndex<'a> {
                 .by_path
                 .entry(file)
                 .or_insert_with(|| Vec::with_capacity(1));
-            if position.lane == Lane::Excluded && !positions.is_empty() {
+            if matches!(position.lane, Lane::Excluded | Lane::Archived) && !positions.is_empty() {
                 return Err(Error::Duplicate(file.into()));
             }
             positions.push(position);
@@ -75,7 +87,7 @@ impl<'a> ReferenceIndex<'a> {
         Ok(index)
     }
 
-    /// 独立资源数，含排除项和文件已缺失的资源。
+    /// 独立资源数，含排除、归档和文件已缺失的资源。
     pub fn resource_count(&self) -> usize {
         self.by_path.len()
     }
@@ -106,10 +118,16 @@ impl<'a> ReferenceIndex<'a> {
 impl Project {
     /// 按需构建只读索引。根目录应与打开工程时使用的图片根目录一致。
     pub fn references<'a>(&'a self, image_root: &'a Path) -> Result<ReferenceIndex<'a>> {
-        ReferenceIndex::from_panels(image_root, self.ordered(), self.pending(), self.excluded())
+        ReferenceIndex::build(
+            image_root,
+            self.ordered(),
+            self.pending(),
+            self.excluded(),
+            self.archived(),
+        )
     }
 
-    /// 按位置解析当前排列中的路径。越界、指向组或在 Excluded 中嵌套均返回 None。
+    /// 按位置解析当前排列中的路径。越界、指向组或在 Excluded / Archived 中嵌套均返回 None。
     pub fn file_at(&self, position: &ImagePosition) -> Option<&str> {
         self.file_in(position.lane, &position.parent, position.index)
     }
@@ -121,7 +139,10 @@ impl Project {
             Lane::Excluded if parent.is_empty() => {
                 return self.excluded().get(index).map(String::as_str);
             }
-            Lane::Excluded => return None,
+            Lane::Archived if parent.is_empty() => {
+                return self.archived().get(index).map(String::as_str);
+            }
+            Lane::Excluded | Lane::Archived => return None,
         };
         for &i in parent {
             let Item::Group(group) = items.get(i)? else {
@@ -135,17 +156,31 @@ impl Project {
         }
     }
 
-    // 查找和缺失管理只需一次遍历，不为每一张图片建立反向索引。
+    // 相册覆盖和引用查询需包含归档，普通面板的查找和维护仅遍历三面板。
+    pub(crate) fn visit_members<'a>(
+        &'a self,
+        visit: impl FnMut(&'a str, ImagePosition, &[&'a str]) -> Result<()>,
+    ) -> Result<()> {
+        visit_panels(
+            self.ordered(),
+            self.pending(),
+            self.excluded(),
+            self.archived(),
+            visit,
+        )
+    }
+
     pub(crate) fn visit_images<'a>(
         &'a self,
         lane: Option<Lane>,
         visit: impl FnMut(&'a str, ImagePosition, &[&'a str]) -> Result<()>,
     ) -> Result<()> {
         match lane {
-            None => visit_panels(self.ordered(), self.pending(), self.excluded(), visit),
-            Some(Lane::Ordered) => visit_panels(self.ordered(), &[], &[], visit),
-            Some(Lane::Pending) => visit_panels(&[], self.pending(), &[], visit),
-            Some(Lane::Excluded) => visit_panels(&[], &[], self.excluded(), visit),
+            None => visit_panels(self.ordered(), self.pending(), self.excluded(), &[], visit),
+            Some(Lane::Ordered) => visit_panels(self.ordered(), &[], &[], &[], visit),
+            Some(Lane::Pending) => visit_panels(&[], self.pending(), &[], &[], visit),
+            Some(Lane::Excluded) => visit_panels(&[], &[], self.excluded(), &[], visit),
+            Some(Lane::Archived) => visit_panels(&[], &[], &[], self.archived(), visit),
         }
     }
 }
@@ -154,6 +189,7 @@ fn visit_panels<'a>(
     ordered: &'a [Item],
     pending: &'a [Item],
     excluded: &'a [String],
+    archived: &'a [String],
     mut visit: impl FnMut(&'a str, ImagePosition, &[&'a str]) -> Result<()>,
 ) -> Result<()> {
     fn walk<'a>(
@@ -190,16 +226,18 @@ fn visit_panels<'a>(
     let mut names = Vec::new();
     walk(ordered, Lane::Ordered, &root, &mut names, &mut visit)?;
     walk(pending, Lane::Pending, &root, &mut names, &mut visit)?;
-    for (index, file) in excluded.iter().enumerate() {
-        visit(
-            file,
-            ImagePosition {
-                lane: Lane::Excluded,
-                parent: root.clone(),
-                index,
-            },
-            &[],
-        )?;
+    for (lane, files) in [(Lane::Excluded, excluded), (Lane::Archived, archived)] {
+        for (index, file) in files.iter().enumerate() {
+            visit(
+                file,
+                ImagePosition {
+                    lane,
+                    parent: root.clone(),
+                    index,
+                },
+                &[],
+            )?;
+        }
     }
     Ok(())
 }

@@ -1,0 +1,8 @@
+{
+  "version": 6,
+  "ordered": [{"type": "image", "file": "cover.jpg"}],
+  "pending": ["cover.jpg", "new.webp"],
+  "excluded": ["skip.jpg"],
+  "archived": ["draft.png", "old.jpg"],
+  "export_pattern": null
+}

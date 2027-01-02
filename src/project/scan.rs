@@ -176,7 +176,7 @@ impl ScanPlan {
         if self.options.depth > 0 || project.recursion.is_some() {
             project.recursion = Some(self.options);
         }
-        if !project.has_repeated_references() {
+        if project.version < 5 {
             project.version = project.record_version(self.extended || project.version == 4);
         }
         positions
@@ -330,10 +330,23 @@ impl Scan<'_> {
                     if flat > 0 {
                         self.plan.notices.push(format!("{prefix} · Groups beyond level {MAX_GROUP_DEPTH} to flatten in order: {flat}"));
                     }
-                    for file in Arc::unwrap_or_clone(child.excluded) {
-                        if let Some(file) = self.take_file(prefix, &file) {
+                    for file in &*child.excluded {
+                        if let Some(file) = self.take_file(prefix, file) {
                             self.plan.excluded.push(file);
                         }
+                    }
+                    // 子目录归档属于子工程。继承时保留排除意图，避免父工程隐式启用 v6。
+                    let start = self.plan.excluded.len();
+                    for file in &*child.archived {
+                        if let Some(file) = self.take_file(prefix, file) {
+                            self.plan.excluded.push(file);
+                        }
+                    }
+                    let inherited = self.plan.excluded.len() - start;
+                    if inherited > 0 {
+                        self.plan.notices.push(format!(
+                            "{prefix} · Archived images to import into Excluded: {inherited}"
+                        ));
                     }
                 }
                 Ok(None) => (),

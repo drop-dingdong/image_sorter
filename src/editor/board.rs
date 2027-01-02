@@ -78,6 +78,7 @@ impl Lane {
             Self::Ordered => Panel::Ordered(path),
             Self::Pending => Panel::Pending,
             Self::Excluded => Panel::Excluded,
+            Self::Archived => unreachable!("archive is managed outside the workspace"),
         }
     }
 }
@@ -748,6 +749,7 @@ impl Board {
                         Lane::Ordered => path.len() == self.path.len() && keep(&items[i], removed),
                         Lane::Pending => keep(&self.project.pending()[i], removed),
                         Lane::Excluded => !removed.contains(&self.project.excluded()[i]),
+                        Lane::Archived => unreachable!(),
                     };
                     survives.then(|| {
                         next += 1;
@@ -781,6 +783,7 @@ impl Board {
             Lane::Ordered => self.current().len(),
             Lane::Pending => self.project.pending().len(),
             Lane::Excluded => self.project.excluded().len(),
+            Lane::Archived => self.project.archived().len(),
         }
     }
 
@@ -789,6 +792,7 @@ impl Board {
             Lane::Ordered => &self.current()[i],
             Lane::Pending => &self.project.pending()[i],
             Lane::Excluded => return Tile::File(&self.project.excluded()[i]),
+            Lane::Archived => return Tile::File(&self.project.archived()[i]),
         };
         match item {
             Item::Image { file } => Tile::File(file),
@@ -805,7 +809,7 @@ impl Board {
                 index
             }
             Lane::Pending => parent.first().copied().unwrap_or(index),
-            Lane::Excluded => index,
+            Lane::Excluded | Lane::Archived => index,
         };
         self.selection.clear();
         self.focus = Some(Source(lane, card));

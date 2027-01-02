@@ -138,7 +138,10 @@ impl Project {
                 true
             });
         }
-        if self.has_repeated_references() {
+        if self.archived.iter().any(|f| removed.contains(f)) {
+            return Err(Error::Position);
+        }
+        if self.version >= 5 {
             self.version = self.inspect_paths(true)?.1;
         } else {
             self.version = self.record_version(extended);

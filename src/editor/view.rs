@@ -61,6 +61,7 @@ pub(super) struct Actions {
     pub clicked: Option<Source>,
     pub preview_selection: bool,
     pub remove_members: Option<Source>,
+    pub archive: Option<Vec<usize>>,
     pub reference: Option<(Source, ReferenceEdit)>,
     pub group_at: Option<usize>,
     pub split_pending: Option<usize>,
@@ -337,7 +338,7 @@ fn panel(
                         actions.group = Some(Command::Rename(GroupTarget::Card(i), caption.left_top()));
                     }
                     let album = matches!(b.kind(), crate::project::ProjectKind::Album(_));
-                    if (lane != Lane::Excluded || selected || album) && drag.is_none() {
+                    if drag.is_none() {
                         response.context_menu(|ui| {
                             let count = if selected { b.selection.len() } else { 1 };
                             if lane == Lane::Ordered && folder && count == 1 {
@@ -384,6 +385,10 @@ fn panel(
                                         ui.close();
                                     }
                                 }
+                            }
+                            if lane == Lane::Excluded && ui.button("Archive…").clicked() {
+                                actions.archive = Some(b.selection.items_for(source));
+                                ui.close();
                             }
                             if album && ui.button("Remove from album…").clicked() {
                                 actions.remove_members = Some(source);
@@ -686,6 +691,7 @@ fn panel_header(
             Lane::Ordered => "Ordered",
             Lane::Pending => "Pending",
             Lane::Excluded => "Excluded",
+            Lane::Archived => unreachable!(),
         };
         if lane == Lane::Excluded && ui.button(if prefs.collapsed { "+" } else { "−" }).clicked() {
             prefs.collapsed = !prefs.collapsed;
@@ -694,6 +700,34 @@ fn panel_header(
             Some(indices) => format!("{name}  {}/{}", indices.len(), b.len(lane)),
             None => format!("{name}  {}", b.len(lane)),
         };
+        if lane == Lane::Excluded {
+            let count = b.project.archived().len();
+            let caption = if count == 0 {
+                "Archive".to_owned()
+            } else {
+                format!("Archive ({count})")
+            };
+            let width = (ui.available_width() - ui.spacing().item_spacing.x - 90.).max(40.);
+            let label = egui::Label::new(egui::RichText::new(&title).strong())
+                .truncate()
+                .halign(egui::Align::Min);
+            ui.add_sized([width, HEADER_HEIGHT], label).on_hover_text(title);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let enabled = drag.is_none() && (count > 0 || !b.project.excluded().is_empty());
+                if ui.add_enabled(enabled, egui::Button::new(caption).truncate())
+                    .on_hover_text("Archive excluded images or restore archived images to Excluded.")
+                    .clicked()
+                {
+                    let selected = if b.selection.lane() == Some(Lane::Excluded) {
+                        b.selection.indices().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    actions.archive = Some(selected);
+                }
+            });
+            return;
+        }
         if ui.available_width() < 220. {
             ui.strong(title);
         } else {

@@ -8,6 +8,7 @@ use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Status {
+    Archived,
     Excluded,
     Existing,
     New,
@@ -37,6 +38,7 @@ pub(super) struct Batch {
     pub display: Vec<usize>,
     pub new: usize,
     pub excluded: usize,
+    pub archived: usize,
     pub missing_new: usize,
     pub repeated: usize,
 }
@@ -48,6 +50,7 @@ pub(super) struct Plan {
     pub missing: HashSet<String>,
     pub positions: usize,
     pub restored: usize,
+    pub from_archive: usize,
     pub existing: usize,
     pub images: usize,
     pub preview: Vec<String>,
@@ -76,6 +79,7 @@ impl Batch {
             });
             let status = match target.first() {
                 None => Status::New,
+                Some(pos) if pos.lane == Lane::Archived => Status::Archived,
                 Some(pos) if pos.lane == Lane::Excluded => Status::Excluded,
                 Some(_) => Status::Existing,
             };
@@ -100,6 +104,10 @@ impl Batch {
             missing_new: entries
                 .values()
                 .filter(|e| e.status == Status::New && e.missing)
+                .count(),
+            archived: entries
+                .values()
+                .filter(|e| e.status == Status::Archived)
                 .count(),
             excluded: entries
                 .values()
@@ -127,7 +135,8 @@ impl Batch {
                 plan.missing.insert(path.clone());
             }
             match entry.status {
-                Status::Excluded => {
+                Status::Archived | Status::Excluded => {
+                    plan.from_archive += usize::from(entry.status == Status::Archived);
                     restore.insert(path.clone());
                 }
                 Status::Existing => plan.existing += 1,

@@ -1,4 +1,4 @@
-//! 相册成员由三个面板中的路径共同定义。未纳入的图片没有占位记录。
+//! 相册成员由三个面板和归档中的路径共同定义。未纳入的图片没有占位记录。
 use super::{Error, Item, Project, ProjectKind, Result, ScanOptions, scan};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ impl Project {
         self.with_arrangement(kind, items, &HashSet::new())
     }
 
-    /// 仅恢复本批明确同意的排除项。源组与重复位置原样追加，最后一起检查面板互斥和格式。
+    /// 仅恢复本批明确同意的排除项和归档项。源组与重复位置原样追加，最后一起检查面板互斥和格式。
     pub(crate) fn with_arrangement(
         &self,
         kind: ProjectKind,
@@ -77,10 +77,14 @@ impl Project {
             Ok(())
         })?;
         if !restore.is_empty() {
-            let excluded = Arc::make_mut(&mut next.excluded);
-            excluded.retain(|file| !restore.contains(file));
+            for list in [&mut next.excluded, &mut next.archived] {
+                if list.iter().any(|file| restore.contains(file)) {
+                    Arc::make_mut(list).retain(|file| !restore.contains(file));
+                }
+            }
             if restored.len() != restore.len()
-                || excluded.len() + restore.len() != self.excluded.len()
+                || next.excluded.len() + next.archived.len() + restore.len()
+                    != self.excluded.len() + self.archived.len()
             {
                 return Err(Error::Position);
             }

@@ -140,6 +140,7 @@ pub(in crate::editor) struct Coverage {
     members: usize,
     positions: usize,
     excluded: usize,
+    archived: usize,
 }
 
 impl Coverage {
@@ -165,6 +166,7 @@ impl Coverage {
                 coverage.members += 1;
                 coverage.positions += positions.len();
                 coverage.excluded += usize::from(positions[0].lane == Lane::Excluded);
+                coverage.archived += usize::from(positions[0].lane == Lane::Archived);
             }
         }
         coverage
@@ -229,7 +231,7 @@ impl AlbumView {
             }
             let mut locations = Locations::new();
             project
-                .visit_images(None, |file, pos, _| {
+                .visit_members(|file, pos, _| {
                     progress.check()?;
                     locations
                         .entry(file.to_owned())
@@ -288,8 +290,8 @@ impl AlbumView {
                             None => "Disk snapshot",
                         };
                         ui.label(state).on_hover_text(
-                            "In counts album positions. No means absent. Excl means excluded.\n\
-                        Groups count distinct images, including excluded members.",
+                            "In counts album positions. No means absent. Excl means excluded. Arch means archived.\n\
+                        Groups count distinct images, including excluded and archived members.",
                         )
                     }
                 }
@@ -366,6 +368,9 @@ impl Mark<'_> {
             Self::Unknown(_) => ("?".into(), Color32::DARK_RED),
             Self::Loading => ("…".into(), OUT),
             Self::File([]) => ("No".into(), OUT),
+            Self::File([p]) if p.lane == Lane::Archived => {
+                ("Arch".into(), Color32::from_rgb(99, 65, 138))
+            }
             Self::File([p]) if p.lane == Lane::Excluded => ("Excl".into(), EXCLUDED),
             Self::File(items) => (format!("In {}", items.len()), IN),
             Self::Group(c) => (
@@ -435,6 +440,9 @@ impl Mark<'_> {
                     "Positions · {}    Excluded · {}",
                     c.positions, c.excluded
                 ));
+                if c.archived > 0 {
+                    ui.label(format!("Archived · {}", c.archived));
+                }
             }
         }
     }
@@ -465,6 +473,7 @@ mod tests {
                     members: 1,
                     positions: 2,
                     excluded: 0,
+                    archived: 0,
                 }),
             ] {
                 ui.scope(|ui| {

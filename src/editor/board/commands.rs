@@ -5,6 +5,36 @@ use crate::project::{AlbumSource, Error, ImportSettings, Item, Panel, Project, P
 use std::collections::HashSet;
 
 impl Board {
+    pub(in crate::editor) fn change_archive(
+        &mut self,
+        indices: &[usize],
+        restore: bool,
+    ) -> Result<(), Error> {
+        self.edit(|b| {
+            let start = b.project.excluded().len();
+            if restore {
+                b.project.restore_archived(indices)?;
+                b.reveal_unfiltered();
+                b.selection
+                    .replace(Lane::Excluded, start..b.project.excluded().len());
+                b.focus = Some(Source(Lane::Excluded, start));
+                b.reveal = true;
+            } else {
+                b.project.archive_excluded(indices)?;
+                // 已知归档下标严格递增，直接调整原下标，不复制整批路径。
+                let adjusted = |i| indices.binary_search(&i).err().map(|removed| i - removed);
+                if b.selection.lane() == Some(Lane::Excluded) {
+                    let mapping: Vec<_> = (0..start).map(adjusted).collect();
+                    b.selection.remap(Lane::Excluded, &mapping);
+                }
+                if let Some(Source(Lane::Excluded, i)) = b.focus {
+                    b.focus = adjusted(i).map(|idx| Source(Lane::Excluded, idx));
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn ungroup(&mut self) -> Result<(), Error> {
         self.edit(|b| {
             let (&i, parent) = b.path.split_last().ok_or(Error::Position)?;

@@ -1,19 +1,27 @@
-# 开发交接 · 18.6.3
+# 开发交接 · 18.7.1
 
 ## 新会话从哪里开始
 
-在 **`feature/multi-project`** 已完成 **18.6.3 引用筛选与状态栏布局**。等待第三次相册体验，复核 Q21–29、最小窗口和连续提交。用户验收后进入 18.7.1 归档与恢复。
+在 **`feature/multi-project`** 已完成 **18.7.1 归档与恢复**。等待用户试用批量归档、恢复、相册冲突和兼容性提示。验收后进入 18.7.2 独立重新关联。
 
 1. 读取 [协作约定](../AGENTS.md)、[设计原则](design-principles.md) 和 [路线图](roadmap.md)。
 2. 核对当前分支。若克隆后只看到 `main`，运行 `git fetch origin refs/heads/feature/multi-project:refs/remotes/origin/feature/multi-project`，再用 `git switch -c feature/multi-project origin/feature/multi-project` 建立本地分支。已有本地分支时用 `git switch feature/multi-project`。切换前检查未提交修改。
 3. 对照[现行格式](project-format.md)、[多工程设计](multi-project-design.md)和[待考虑事项](low-priority.md)。区分已确认规则与 Q21–29 暂定交互。
+
+## 18.7.1 交付与验证
+
+- [归档与恢复](user-guide.md#归档与恢复)从 Excluded 标题或卡片右键菜单进入。根工程与相册独立操作。归档和恢复均按原有顺序追加，支持筛选、批量选择和一步撤销。恢复到 Excluded 时展开面板并清除工作区引用筛选，让恢复的图片可见。
+- [排列版本 6](project-format.md#版本选择与示例)仅用于含归档的工程，兼容同时存在的重复引用。最后一项恢复后按实际内容选回版本 1–5。首次归档提示保存兼容性。旧记录、命名封装和导出清单沿用原有规则。
+- 归档成员保留在刷新与引用索引中，缺失数单列。Reset order 保留归档。首次继承子目录默认记录时把范围内的归档图片放入父工程 Excluded 并提示。相册引用增加 Arch 标记和 Archived 筛选。两种提交默认跳过目标归档项，明确恢复后进入 Pending。
+- [交互回归](../src/editor/interaction_tests/archive.rs)和[提交测试](../src/editor/interaction_tests/album_transfer.rs)覆盖取消、筛选、刷新、缺失、保存重开、重置、冲突及撤销重做。Linux 常规测试 328 项通过，默认忽略 3 项。优化构建库测试含这 3 项共 298 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档均通过。用示例副本在 800 × 540 的 Xvfb 窗口核对批量归档、单项恢复、缺失计数、撤销重做、刷新和四类图片的复制预览。[导出回归](../tests/references.rs)确认两种布局均不复制归档图，导出记录重开后无归档。未升级依赖或工具链。用户实机体验待反馈。
 
 ## 18.6.3 交付与验证
 
 - [根工程状态栏](../src/editor/projects/album_view/controls.rs)将相册名、重读、引用筛选、添加和复制入口、关闭显示放在 Images / Selected 左侧。暂不增加第二行。窄窗口先缩短 Add 和状态，名称悬停显示完整信息。顶部 Album 仍能另选目标。
 - [引用筛选](../src/editor/projects/album_view/filter.rs)保留实际面板位置，组有任一匹配即显示，选择组仍包含全部内容。筛掉的卡片不参与后续选择。Find images 继承引用筛选，按单图匹配。Directory images 叠加路径筛选并保留隐藏的勾选。
 - [确认页](../src/editor/projects/transfer/review.rs)默认切换到目标。取消勾选可在后台追加，成功后在当前窗口记住选择。目标仍独立保存和撤销。工程格式、依赖和工具链要求不变。
-- Linux 常规测试 316 项通过，默认忽略 3 项。优化构建库测试含这 3 项共 288 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档均通过。用示例副本在 800 × 540 窗口验证 Not in album 和后台添加，确认匹配数与选择更新，未保存时原图和记录字节不变。用户实机体验待反馈。
+- Linux 常规测试 316 项通过，默认忽略 3 项。优化构建库测试含这 3 项共 288 项通过。格式、严格 Clippy、Rust 1.94.0 全目标编译、调试构建、X11 窗口测试和 Rust 文档均通过。用示例副本在 800 × 540 窗口验证 Not in album 和后台添加，确认匹配数与选择更新，未保存时原图和记录字节不变。首次 Windows 检查失败，未能获取失败日志。[同一提交三平台复核](https://github.com/drop-dingdong/image_sorter/actions/runs/53232458975)均通过，含 Windows 打包验证。
+- 用户实机验收通过。保留根工程筛掉卡片时取消选择、清除筛选不自动恢复的行为。已记录[相册底栏、连续提交和工程锁的讨论结论](multi-project-design.md#1863-体验后确定的交互方向)，本轮暂不改动这些功能。
 
 ## 18.6.2 交付与验证
 

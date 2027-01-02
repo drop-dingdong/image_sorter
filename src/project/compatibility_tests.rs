@@ -6,6 +6,7 @@ use super::{
 use serde_json::{Value, json};
 use std::fs;
 
+const V6: &[u8] = include_bytes!("../../docs/examples/project-v6.json");
 const V5: &[u8] = include_bytes!("../../docs/examples/project-v5.json");
 const EXAMPLES: [&[u8]; 4] = [
     include_bytes!("../../docs/examples/project-v1.json"),
@@ -16,7 +17,7 @@ const EXAMPLES: [&[u8]; 4] = [
 
 #[test]
 fn documented_records_round_trip_in_all_versions() {
-    for (index, bytes) in EXAMPLES.into_iter().chain([V5]).enumerate() {
+    for (index, bytes) in EXAMPLES.into_iter().chain([V5, V6]).enumerate() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let expected = Project::from_json(bytes).unwrap();
@@ -133,7 +134,7 @@ fn future_versions_are_protected_in_either_record_slot() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let future = br#"{"future":true,"version":4294967296}"#;
-    let truncated = br#"{"version":6,"ordered":["#;
+    let truncated = br#"{"version":7,"ordered":["#;
     for (main, backup) in [
         (future.as_slice(), EXAMPLES[0]),
         (EXAMPLES[0], future.as_slice()),
@@ -461,4 +462,125 @@ fn child_order_import_only_uses_the_first_position_without_upgrading_the_parent(
     parent.save(root).unwrap();
     assert_eq!(Project::open(root).unwrap().0, parent);
     assert_eq!(fs::read(child.join(RECORD)).unwrap(), V5);
+}
+
+#[test]
+fn archive_requires_v6_and_disjoint_valid_paths() {
+    let v6: Value = serde_json::from_slice(V6).unwrap();
+    for field in [
+        json!([]),
+        json!(null),
+        json!(["cover.jpg"]),
+        json!(["new.webp"]),
+        json!(["skip.jpg"]),
+        json!(["old.jpg", "old.jpg"]),
+        json!(["../skip.jpg"]),
+        json!(["dir/a.jpg"]),
+        json!(["file.txt"]),
+        json!([{"type":"image","file":"a.jpg"}]),
+    ] {
+        let mut bad = v6.clone();
+        bad["archived"] = field;
+        assert!(
+            Project::from_json(&serde_json::to_vec(&bad).unwrap()).is_err(),
+            "{bad}"
+        );
+    }
+    let mut bad = v6;
+    bad.as_object_mut().unwrap().remove("archived");
+    assert!(Project::from_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+    for bytes in EXAMPLES.into_iter().chain([V5]) {
+        for field in [json!([]), json!(["hidden.jpg"])] {
+            let mut bad: Value = serde_json::from_slice(bytes).unwrap();
+            bad["archived"] = field;
+            assert!(Project::from_json(&serde_json::to_vec(&bad).unwrap()).is_err());
+        }
+    }
+}
+
+#[test]
+fn archive_refresh_save_downgrade_and_restore_rotating_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut project = Project::from_json(V5).unwrap();
+    fs::write(root.join(RECORD), V5).unwrap();
+    fs::write(root.join("skip.jpg"), b"original").unwrap();
+    project.archive_excluded(&[0]).unwrap();
+    assert!(project.has_repeated_references());
+    assert_eq!(project.version, 6);
+    project.save(root).unwrap();
+    assert_eq!(fs::read(root.join(BACKUP)).unwrap(), V5);
+    let (mut reopened, changes) = Project::open(root).unwrap();
+    assert_eq!(reopened, project);
+    assert!(changes.added.is_empty());
+    reopened.restore_archived(&[0]).unwrap();
+    assert_eq!(reopened, Project::from_json(V5).unwrap());
+    reopened.save(root).unwrap();
+    assert_eq!(Project::open(root).unwrap().0, reopened);
+    fs::write(root.join(RECORD), b"{broken").unwrap();
+    Recovery::find(root.into())
+        .unwrap()
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(Project::open(root).unwrap().0, project);
+    assert_eq!(fs::read(root.join("skip.jpg")).unwrap(), b"original");
+}
+
+#[test]
+fn reset_including_excluded_still_keeps_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Project::from_json(V6).unwrap();
+    p.reset_order(dir.path(), Default::default(), true, &Default::default())
+        .unwrap();
+    assert!(p.excluded().is_empty() && p.ordered().is_empty());
+    assert_eq!(p.archived(), ["draft.png", "old.jpg"]);
+    assert_eq!(p.pending().len(), 4);
+    assert_eq!(p.version, 6);
+    assert!(p.has_repeated_references());
+    assert_eq!(
+        Project::from_json(&serde_json::to_vec(&p).unwrap()).unwrap(),
+        p
+    );
+}
+
+#[test]
+fn archived_child_paths_follow_the_parent_import_policy_without_upgrading_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let child = root.join("child");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join(RECORD), V6).unwrap();
+    for file in ["skip.jpg", "old.jpg", "fresh.png"] {
+        fs::write(child.join(file), []).unwrap();
+    }
+    for prefer_records in [true, false] {
+        let mut parent = Project::default();
+        let plan = parent
+            .plan_scan(
+                root,
+                Default::default(),
+                super::ScanOptions {
+                    depth: 1,
+                    prefer_records,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            plan.notices.iter().any(|s| s.contains("Archived images")),
+            prefer_records
+        );
+        plan.apply(&mut parent);
+        assert!(parent.archived().is_empty());
+        assert_eq!(parent.version, 3);
+        if prefer_records {
+            assert_eq!(parent.excluded(), ["child/skip.jpg", "child/old.jpg"]);
+        } else {
+            assert!(parent.excluded().is_empty());
+        }
+        assert_eq!(parent.files().unwrap().len(), 3);
+        assert!(parent.refresh(root).unwrap().added.is_empty());
+    }
+    assert_eq!(fs::read(child.join(RECORD)).unwrap(), V6);
 }

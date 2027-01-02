@@ -15,6 +15,7 @@
 //! # Ok::<(), image_sorter::project::Error>(())
 //! ```
 mod album;
+mod archive;
 pub mod export;
 pub(crate) mod history;
 mod identity;
@@ -40,7 +41,7 @@ use std::sync::Arc;
 pub use storage::RECORD;
 pub(crate) use storage::named::NamedRecord;
 pub use storage::named::{NamedProject, NamedRecovery, ProjectInfo, ProjectList, RecordIssue};
-pub(crate) const MAX_VERSION: u64 = 5;
+pub(crate) const MAX_VERSION: u64 = 6;
 pub const MAX_GROUP_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
@@ -108,6 +109,12 @@ pub struct Project {
     excluded: Arc<Vec<String>>,
     #[serde(
         default,
+        deserialize_with = "archive::read_paths",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    archived: Arc<Vec<String>>,
+    #[serde(
+        default,
         deserialize_with = "storage::RecordImport::deserialize",
         skip_serializing_if = "ImportSettings::is_default"
     )]
@@ -124,6 +131,7 @@ impl Default for Project {
             ordered: Arc::default(),
             pending: Arc::default(),
             excluded: Arc::default(),
+            archived: Arc::default(),
             import_settings: ImportSettings::default(),
             export_pattern: None,
             recursion: None,
@@ -159,6 +167,24 @@ fn prune(items: &mut Vec<Item>) {
     });
 }
 
+fn extract<T>(list: &mut Vec<T>, indices: &[usize]) -> Result<Vec<T>> {
+    if indices.is_empty()
+        || indices[indices.len() - 1] >= list.len()
+        || indices.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(Error::Position);
+    }
+    let mut selected = indices.iter().copied().peekable();
+    let mut i = 0;
+    Ok(list
+        .extract_if(.., |_| {
+            let take = selected.next_if_eq(&i).is_some();
+            i += 1;
+            take
+        })
+        .collect())
+}
+
 impl Project {
     pub fn ordered(&self) -> &[Item] {
         &self.ordered
@@ -174,11 +200,14 @@ impl Project {
         self.ordered == other.ordered
             && self.pending == other.pending
             && self.excluded == other.excluded
+            && self.archived == other.archived
     }
 
     // 旧程序遇到版本 4 会提示升级，避免把新格式当作记录损坏并建议恢复旧备份。
     fn record_version(&self, extended: bool) -> u32 {
-        if extended {
+        if !self.archived.is_empty() {
+            6
+        } else if extended {
             4
         } else if self.recursion.is_some() {
             3
@@ -206,13 +235,23 @@ impl Project {
         Ok(())
     }
 
-    /// 仅在活动面板确有重复路径时使用排列格式 5。
+    /// 版本 6 可同时含归档和重复引用，不能仅按版本推断重复。
     pub fn has_repeated_references(&self) -> bool {
-        self.version == 5
+        if self.version != 6 {
+            return self.version == 5;
+        }
+        fn repeated<'a>(items: &'a [Item], seen: &mut std::collections::HashSet<&'a str>) -> bool {
+            items.iter().any(|item| match item {
+                Item::Image { file } => !seen.insert(file),
+                Item::Group(g) => repeated(&g.children, seen),
+            })
+        }
+        let mut seen = std::collections::HashSet::new();
+        repeated(self.ordered(), &mut seen) || repeated(self.pending(), &mut seen)
     }
 
     pub(crate) fn files(&self) -> Result<BTreeSet<&str>> {
-        let repeated = self.has_repeated_references();
+        let repeated = matches!(self.version, 5 | 6);
         if !repeated && self.version != self.record_version(self.version == 4) {
             return Err(Error::Version(self.version.into()));
         }
@@ -246,12 +285,12 @@ impl Project {
         };
         Self::visit(&self.ordered, 0, &mut |file| check(file, true))?;
         Self::visit(&self.pending, 0, &mut |file| check(file, true))?;
-        for file in self.excluded() {
+        for file in self.excluded().iter().chain(self.archived()) {
             check(file, false)?;
         }
         Ok((
             unique,
-            if repeated {
+            if repeated && self.archived.is_empty() {
                 5
             } else {
                 self.record_version(extended)
@@ -272,7 +311,7 @@ impl Project {
         if !Arc::ptr_eq(&next.pending, &self.pending) {
             Self::visit(&next.pending, 0, &mut |_| Ok(()))?;
         }
-        if !self.has_repeated_references() {
+        if self.version < 5 {
             next.version = next.record_version(self.version == 4);
         } else if !Arc::ptr_eq(&next.excluded, &self.excluded) {
             // 移动不能暗中把一个位置变成全资源排除。整个操作失败时保留原排列。
@@ -287,23 +326,6 @@ impl Project {
 
     // 每个来源列表只遍历一次，避免逐项 remove 引起的反复搬移及下标漂移。
     fn take_items(&mut self, from: Panel, indices: &[usize]) -> Result<Vec<Item>> {
-        fn extract<T>(list: &mut Vec<T>, indices: &[usize]) -> Result<Vec<T>> {
-            if indices.is_empty()
-                || indices[indices.len() - 1] >= list.len()
-                || indices.windows(2).any(|w| w[0] >= w[1])
-            {
-                return Err(Error::Position);
-            }
-            let mut selected = indices.iter().copied().peekable();
-            let mut i = 0;
-            Ok(list
-                .extract_if(.., |_| {
-                    let take = selected.next_if_eq(&i).is_some();
-                    i += 1;
-                    take
-                })
-                .collect())
-        }
         let files = match from {
             Panel::Ordered(path) => {
                 return extract(children(Arc::make_mut(&mut self.ordered), path)?, indices);

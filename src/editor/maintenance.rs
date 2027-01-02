@@ -319,7 +319,7 @@ impl Dialog {
                     ui.label("Only the records listed below and any groups left empty will be removed.");
                     self.missing.show(ui, b, None, height, true);
                 } else {
-                    ui.heading(format!("Missing images · {}     Positions · {}", b.missing.len(), self.missing.entries.len()));
+                    ui.heading(format!("Missing images · {}     Positions · {}", b.workspace_missing(), self.missing.entries.len()));
                     ui.label("Restore files at their original paths and Refresh, or select records to maintain.");
                     self.missing.show(ui, b, None, height, false);
                     ui.horizontal(|ui| {
@@ -425,7 +425,7 @@ impl super::Editor {
                 self.message = match b.apply_repair(repair) {
                     Ok(()) => format!(
                         "{message} · {} missing · {}",
-                        b.missing.len(),
+                        b.workspace_missing(),
                         super::help::shortcut("Ctrl+Z to undo")
                     ),
                     Err(e) => e.to_string(),

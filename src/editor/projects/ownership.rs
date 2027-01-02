@@ -203,6 +203,9 @@ impl Manage {
                 ui.heading("Reset order?");
                 ui.add(egui::Label::new(board.name()).truncate());
                 ui.label("Dissolve all groups and return Ordered and Pending images to Pending in Import order. Settings and album sources stay unchanged. You can undo this in one step.");
+                if !board.project.archived().is_empty() {
+                    ui.label("Archived images will stay archived.");
+                }
                 ui.add_enabled(
                     !board.project.excluded().is_empty(),
                     egui::Checkbox::new(

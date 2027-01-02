@@ -11,6 +11,7 @@ pub(in crate::editor) enum ReferenceFilter {
     Member,
     Repeated,
     Excluded,
+    Archived,
 }
 
 impl ReferenceFilter {
@@ -21,6 +22,7 @@ impl ReferenceFilter {
             Self::Member => "In album",
             Self::Repeated => "Repeated",
             Self::Excluded => "Excluded",
+            Self::Archived => "Archived",
         }
     }
 
@@ -31,6 +33,7 @@ impl ReferenceFilter {
                 Self::Absent => positions.is_empty(),
                 Self::Member => !positions.is_empty(),
                 Self::Repeated => positions.len() > 1,
+                Self::Archived => positions.first().is_some_and(|p| p.lane == Lane::Archived),
                 Self::Excluded => positions.first().is_some_and(|p| p.lane == Lane::Excluded),
             },
             Mark::Group(c) => match self {
@@ -39,6 +42,7 @@ impl ReferenceFilter {
                 Self::Member => c.members > 0,
                 Self::Repeated => c.positions > c.members,
                 Self::Excluded => c.excluded > 0,
+                Self::Archived => c.archived > 0,
             },
             _ => self == Self::All,
         }
@@ -54,6 +58,7 @@ impl ReferenceFilter {
                     Self::Member,
                     Self::Repeated,
                     Self::Excluded,
+                    Self::Archived,
                 ] {
                     if ui.selectable_value(self, value, value.label()).clicked() {
                         ui.close();
@@ -61,7 +66,7 @@ impl ReferenceFilter {
                 }
             })
             .response;
-        response.on_hover_text("Filter by album membership. In album includes excluded members.\nGroups with any match are shown. Selecting a group includes the whole group.");
+        response.on_hover_text("Filter by album membership. In album includes excluded and archived members.\nGroups with any match are shown. Selecting a group includes the whole group.");
         *self != before
     }
 }

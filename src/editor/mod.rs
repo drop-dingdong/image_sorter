@@ -183,7 +183,10 @@ impl Editor {
                     actions.clicked = None;
                 }
                 if let Some((source, edit)) = actions.reference {
-                    if edit == ReferenceEdit::Duplicate && !b.project.has_repeated_references() {
+                    if edit == ReferenceEdit::Duplicate
+                        && b.project.archived().is_empty()
+                        && !b.project.has_repeated_references()
+                    {
                         self.projects = Some(projects::Dialog::duplicate(b, source));
                     } else {
                         self.message = match b.edit_references(source, edit) {
@@ -194,6 +197,9 @@ impl Editor {
                             Err(e) => e.to_string(),
                         };
                     }
+                    ui.ctx().request_repaint();
+                } else if let Some(indices) = actions.archive {
+                    self.projects = Some(projects::Dialog::archive(b, indices));
                     ui.ctx().request_repaint();
                 } else if let Some(source) = actions.remove_members {
                     self.projects = Some(projects::Dialog::remove_members(b, source));

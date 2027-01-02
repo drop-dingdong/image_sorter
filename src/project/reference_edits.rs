@@ -51,7 +51,7 @@ impl Project {
     }
 
     /// 按原顺序复制选中的卡片和完整子树，插在最后一个选中项之后，返回新卡片范围。
-    /// 操作成功后保存将使用版本 5。调用方需在首次升级前提示用户。
+    /// 操作成功后保存将使用版本 5，含归档时维持版本 6。调用方需在首次升级前提示用户。
     pub fn duplicate_references(
         &mut self,
         panel: Panel<'_>,
@@ -70,8 +70,7 @@ impl Project {
         let copies: Vec<Item> = indices.iter().map(|&i| items[i].clone()).collect();
         let start = last + 1;
         items.splice(start..start, copies);
-        next.version = 5;
-        next.files()?;
+        next.version = next.inspect_paths(true)?.1;
         *self = next;
         Ok(start..start + indices.len())
     }

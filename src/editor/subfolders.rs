@@ -97,7 +97,17 @@ impl Dialog {
                     } else {
                         missing.len()
                     };
-                    self.missing_label = super::status::missing_label(missing.len(), positions);
+                    // 扫描按路径排序。归档项仍检查磁盘，但单独在归档窗口报告。
+                    let archived = board
+                        .project
+                        .archived()
+                        .iter()
+                        .filter(|file| missing.binary_search(file).is_ok())
+                        .count();
+                    self.missing_label = super::status::missing_label(
+                        missing.len() - archived,
+                        positions - archived,
+                    );
                     self.plan = Some((plan, checked));
                     if automatic {
                         return true;
