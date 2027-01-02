@@ -230,7 +230,7 @@ fn contents(ui: &mut Ui) {
             ),
             (
                 Button("Add to album"),
-                "Add each image once. Choose Add references for images already in the album.",
+                "Add each image once. Review existing references and choose whether to switch tabs after adding.",
             ),
             (
                 Button("Copy arrangement"),
@@ -238,7 +238,7 @@ fn contents(ui: &mut Ui) {
             ),
             (
                 Button("Show album references"),
-                "Choose one album in the Album menu or Directory images. Hover for positions or group counts.",
+                "Choose an album to compare. Filter with All images. In a root, use the status bar to switch albums or submit cards.",
             ),
             (
                 Mouse("Right-click in an album"),

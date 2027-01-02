@@ -798,6 +798,7 @@ impl Board {
 
     // 查找和维护都使用从面板根部出发的真实下标，避免同名组或同名文件混淆。
     pub(super) fn locate(&mut self, lane: Lane, parent: &[usize], index: usize) {
+        self.reveal_unfiltered();
         let card = match lane {
             Lane::Ordered => {
                 self.path = parent.to_vec();

@@ -96,12 +96,15 @@ impl Review {
                 }
             }
         }
-        ui.label("The album will become active. Undo there to restore the previous order.");
+        if let Some(switch) = &mut self.switch {
+            ui.checkbox(switch, "Switch to album after adding")
+                .on_hover_text("Remember this choice for this window. Undo in the album tab.");
+        }
         ui.horizontal(|ui| {
             if ui.add_enabled(enabled, Button::new(label)).clicked() {
                 return Some(Action::AddToAlbum);
             }
-            if ui.button("Choose another album").clicked() {
+            if !self.picker.targets.is_empty() && ui.button("Choose another album").clicked() {
                 return Some(Action::Manage(Manage::Albums(self.picker.clone())));
             }
             None

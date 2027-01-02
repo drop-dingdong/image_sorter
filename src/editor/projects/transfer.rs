@@ -45,6 +45,22 @@ pub(super) struct Picker {
 }
 
 impl Picker {
+    pub(super) fn direct(
+        editor: &Editor,
+        board: &Board,
+        mode: Mode,
+        target: ProjectInfo,
+    ) -> Manage {
+        Self {
+            source: AlbumSource::Root(board.id()),
+            mode,
+            items: board.album_items(None).into(),
+            targets: Arc::default(),
+            recoverable: 0,
+        }
+        .preview(editor, target)
+    }
+
     pub(super) fn from_root(board: &Board, mode: Mode) -> Manage {
         Self::discover(
             board.dir.clone(),
@@ -127,6 +143,8 @@ impl Picker {
 
     fn preview(&self, editor: &Editor, info: ProjectInfo) -> Manage {
         let picker = self.clone();
+        let switch =
+            (editor.active_project() != Some(info.id)).then_some(!editor.stay_after_transfer);
         let dir = editor.board.as_ref().unwrap().dir.clone();
         let order = editor.prefs.initial;
         let open = editor
@@ -160,6 +178,7 @@ impl Picker {
                 batch,
                 plan,
                 preview: false,
+                switch,
             };
             Ok(Action::Manage(Manage::Review(Box::new(review))))
         })
@@ -175,6 +194,7 @@ pub(super) struct Review {
     batch: Batch,
     plan: Result<Plan, String>,
     preview: bool,
+    switch: Option<bool>,
 }
 
 impl Review {
@@ -197,12 +217,18 @@ impl Review {
                 .map_err(|e| e.to_string())
         };
         // 先完成所有可能失败的检查。成功后只移动已有会话或接管预览时加载的工作区。
+        let stay = self.switch == Some(false);
         if let Some(target) = self.staged.as_mut() {
             if editor.open_projects().any(|id| id == self.info.id) {
                 return Err("Album opened during preview. Review the selection again.".into());
             }
             apply(target)?;
-            editor.activate(*self.staged.take().unwrap());
+            let target = *self.staged.take().unwrap();
+            if stay {
+                editor.background.push(target);
+            } else {
+                editor.activate(target);
+            }
         } else if current.id() == self.info.id {
             apply(editor.board.as_mut().unwrap())?;
         } else {
@@ -212,8 +238,25 @@ impl Review {
                 .position(|b| b.id() == self.info.id)
                 .ok_or("Album was closed. Review the selection again.")?;
             apply(&mut editor.background[index])?;
-            let target = editor.background.remove(index);
-            editor.activate(target);
+            if !stay {
+                let target = editor.background.remove(index);
+                editor.activate(target);
+            }
+        }
+        if self.switch.is_some() {
+            editor.stay_after_transfer = stay;
+        }
+        if stay {
+            if let Some(view) = editor.board.as_mut().and_then(|b| b.album_view.as_mut())
+                && view.matches(self.info.id)
+            {
+                view.reload();
+            }
+            editor.message = format!(
+                "+{} · {} · Added to Pending. Undo in the album tab.",
+                plan.positions, self.info.name
+            );
+            return Ok(());
         }
         editor.message = format!(
             "Pending positions added · {}    Images · {}    Restored · {}",

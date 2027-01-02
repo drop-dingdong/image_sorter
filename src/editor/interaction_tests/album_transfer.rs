@@ -519,3 +519,36 @@ fn copy_excluded_source_and_missing_staged_group_undo_redo_and_reopen() {
         copied
     );
 }
+
+#[test]
+fn directory_can_add_in_background_and_cancel_does_not_change_switch_preference() {
+    let mut w = Window::new();
+    w.load();
+    let id = create(&w, "Free", AlbumSource::Directory, Project::default());
+    directory_preview(&mut w, "f.jpg");
+    w.press("Switch to album after adding");
+    w.press("Cancel");
+    assert!(!w.editor.stay_after_transfer && w.editor.open_projects().count() == 1);
+    directory_preview(&mut w, "f.jpg");
+    w.press("Switch to album after adding");
+    w.press("Add to Pending");
+    assert_eq!(w.board().id(), ProjectId::Default);
+    assert!(!w.board().has_changes());
+    assert!(w.editor.stay_after_transfer);
+    w.editor.open_project(id).unwrap();
+    w.idle();
+    assert_eq!(w.board().project.pending(), &[image("f.jpg")]);
+    directory_preview(&mut w, "e.jpg");
+    assert!(
+        !w.labels
+            .iter()
+            .any(|(t, _)| t == "Switch to album after adding")
+    );
+    w.press("Add to Pending");
+    assert_eq!(
+        w.board().project.pending(),
+        &[image("f.jpg"), image("e.jpg")]
+    );
+    w.press("Undo");
+    assert_eq!(w.board().project.pending(), &[image("f.jpg")]);
+}

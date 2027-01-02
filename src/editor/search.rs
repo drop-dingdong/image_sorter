@@ -1,5 +1,6 @@
 //! 查找期间只读工程。结果和预览共享页面序列，定位时才修改工作区导航。
 mod formats;
+use super::projects::album_view::ReferenceFilter;
 use super::{
     Board, Editor, Lane,
     cache::Cache,
@@ -32,6 +33,7 @@ struct Filter {
     query: String,
     scope: Scope,
     status: Status,
+    references: ReferenceFilter,
     format: Format,
     by_header: bool,
 }
@@ -49,6 +51,14 @@ impl Filter {
             return false;
         }
         let file = page.file(b);
+        if self.references != ReferenceFilter::All
+            && !b
+                .album_view
+                .as_ref()
+                .is_some_and(|view| self.references.matches(view.file(file)))
+        {
+            return false;
+        }
         let missing = b.missing.contains(file);
         let status = match self.status {
             Status::All => true,
@@ -96,7 +106,7 @@ enum Action {
 impl Search {
     pub fn new(b: &Board) -> Self {
         let all = Page::all(b);
-        Self {
+        let mut search = Self {
             results: all.clone(),
             all,
             filter: Filter::default(),
@@ -105,13 +115,19 @@ impl Search {
             viewed: None,
             reveal: Some(0),
             viewer: None,
+        };
+        search.filter.references = b.reference_filter();
+        if search.filter.references != ReferenceFilter::All {
+            search.filter(b);
         }
+        search
     }
 
     fn filter(&mut self, b: &Board) {
         let query = self.filter.query.trim().to_lowercase();
         self.results = if self.filter.scope == Scope::All
             && self.filter.status == Status::All
+            && self.filter.references == ReferenceFilter::All
             && self.filter.format == Format::All
             && query.is_empty()
         {
@@ -190,6 +206,12 @@ impl Search {
                     }
                 });
             self.filter.format.controls(ui, &mut self.filter.by_header);
+            if let Some(view) = b.album_view.as_ref().filter(|v| v.ready()) {
+                ui.separator();
+                ui.label(super::cards::short_name(ui, view.album_name(), 120.))
+                    .on_hover_text(view.album_name());
+                self.filter.references.menu(ui);
+            }
         });
         let was_busy = self.headers.busy();
         self.headers

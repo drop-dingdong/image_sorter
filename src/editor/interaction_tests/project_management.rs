@@ -182,7 +182,7 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                     }
                     editor.header(ui, &mut view::Actions::default());
                     editor.project_bar(ui);
-                    editor.album_references_bar(ui);
+                    editor.status_bar(ui);
                 },
             );
             out.shapes
@@ -196,9 +196,9 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                             | "Album ▼"
                             | "Projects"
                             | "Reset order"
-                            | "Change album"
-                            | "Reload"
-                            | "Hide"
+                            | "Child ▼"
+                            | "↻"
+                            | "All images ▼"
                             | "Save all"
                             | "Default"
                             | "Child"
@@ -229,7 +229,10 @@ fn locking_workspace_during_refresh_keeps_project_bar_colors_and_positions() {
                 .collect::<Vec<_>>()
         };
         let before = bar(idle);
-        assert_eq!(before.len(), if multi || overlay { 8 } else { 5 });
+        assert_eq!(
+            before.len(),
+            5 + 3 * usize::from(multi) + 4 * usize::from(overlay)
+        );
         for keyboard in [false, true] {
             for pressed in [true, false] {
                 let events = if keyboard {

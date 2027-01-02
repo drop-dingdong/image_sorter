@@ -1,4 +1,6 @@
 //! 一个来源会话只查看一个相册。读取与索引都在后台进行，不打开标签或写入记录。
+mod controls;
+mod filter;
 use super::{
     AlbumSource, Board, Button, Editor, NamedProject, ProjectInfo, ProjectKind, ProjectList,
     ScanJob, ScrollArea, SessionId, Ui, identity,
@@ -6,6 +8,7 @@ use super::{
 use crate::editor::{Lane, Source, Tile, board::position, cards};
 use crate::project::{Group, ImagePosition, Item};
 use egui::{Color32, Rect, vec2};
+pub(in crate::editor) use filter::ReferenceFilter;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -125,6 +128,10 @@ pub(in crate::editor) struct AlbumView {
     session: Option<SessionId>,
     state: State,
     groups: RefCell<HashMap<ImagePosition, Coverage>>,
+    filtered: RefCell<HashMap<Lane, filter::Visible>>,
+    filter: ReferenceFilter,
+    check_selection: bool,
+    chooser: Option<Chooser>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -176,6 +183,10 @@ impl AlbumView {
             session: None,
             state: State::Reload,
             groups: Default::default(),
+            filtered: Default::default(),
+            filter: ReferenceFilter::All,
+            check_selection: false,
+            chooser: None,
         })
     }
 
@@ -186,10 +197,16 @@ impl AlbumView {
 
     pub(in crate::editor) fn clear_groups(&mut self) {
         self.groups.get_mut().clear();
+        self.filtered.get_mut().clear();
+        self.check_selection = true;
     }
 
-    pub(super) fn matches(&self, b: &Board) -> bool {
-        self.target.id == b.id()
+    pub(in crate::editor) fn album_name(&self) -> &str {
+        &self.target.name
+    }
+
+    pub(super) fn matches(&self, id: crate::project::ProjectId) -> bool {
+        self.target.id == id
     }
 
     // 切换目标、重读、关闭标签都会丢弃旧通道。打开的相册只读当前内存快照。
@@ -228,7 +245,7 @@ impl AlbumView {
         };
     }
 
-    pub(super) fn bar(&mut self, ui: &mut Ui, dir: &Path, open: Option<&Board>) -> Option<Control> {
+    fn update(&mut self, ui: &Ui, dir: &Path, open: Option<&Board>) {
         if matches!(self.state, State::Reload) || self.session != open.map(|b| b.session) {
             self.load(dir, open);
         }
@@ -242,6 +259,13 @@ impl AlbumView {
                 None => ui.ctx().request_repaint_after(Duration::from_millis(25)),
             }
         }
+        if matches!(self.state, State::Unknown(_)) {
+            self.filter = ReferenceFilter::All;
+        }
+    }
+
+    pub(super) fn bar(&mut self, ui: &mut Ui, dir: &Path, open: Option<&Board>) -> Option<Control> {
+        self.update(ui, dir, open);
         ui.horizontal(|ui| {
             let width = (ui.available_width() - 355.).clamp(90., 235.);
             let name = cards::short_name(ui, &self.target.name, width);
@@ -317,7 +341,7 @@ impl AlbumView {
         }
     }
 
-    pub(super) fn file(&self, file: &str) -> Mark<'_> {
+    pub(in crate::editor) fn file(&self, file: &str) -> Mark<'_> {
         match &self.state {
             State::Ready(locations) => Mark::File(locations.get(file).map_or(&[], Vec::as_slice)),
             State::Unknown(error) => Mark::Unknown(error),
@@ -423,32 +447,6 @@ impl super::Dialog {
             board.session,
             super::Page::ChooseReferences(Chooser::new(editor, AlbumSource::Root(board.id()))),
         )
-    }
-}
-
-impl Editor {
-    pub(in crate::editor) fn album_references_bar(&mut self, ui: &mut Ui) {
-        let locked = self.dialog_open() || self.search.is_some();
-        let Some(board) = self.board.as_mut() else {
-            return;
-        };
-        let Some(view) = &mut board.album_view else {
-            return;
-        };
-        let open = self.background.iter().find(|b| view.matches(b));
-        match ui
-            .add_enabled_ui(self.drag.is_none(), |ui| {
-                if ui.is_enabled() && locked {
-                    super::super::lock_workspace(ui);
-                }
-                view.bar(ui, &board.dir, open)
-            })
-            .inner
-        {
-            Some(Control::Change) => self.projects = Some(super::Dialog::choose_references(self)),
-            Some(Control::Hide) => board.album_view = None,
-            None => (),
-        }
     }
 }
 

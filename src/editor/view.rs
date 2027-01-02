@@ -154,6 +154,11 @@ fn card_click(ui: &Ui, b: &mut Board, source: Source, actions: &mut Actions, spl
     let additive = modifiers.command || modifiers.ctrl;
     if modifiers.shift || additive {
         b.selection.click(source, modifiers.shift, additive);
+        if modifiers.shift
+            && let Some(visible) = b.visible_cards(source.0)
+        {
+            b.selection.retain_visible(&visible);
+        }
         ui.ctx().request_repaint();
     } else if split {
         actions.split_pending = Some(source.1);
@@ -182,7 +187,11 @@ fn panel(
     cache: &mut Cache,
 ) {
     let mut child = ui.new_child(UiBuilder::new().id_salt(lane).max_rect(area.shrink(10.)));
-    let n = b.len(lane);
+    let visible = b.visible_cards(lane);
+    let n = visible
+        .as_ref()
+        .map_or_else(|| b.len(lane), |cards| cards.len());
+    let original = |i: usize| visible.as_ref().map_or(i, |cards| cards[i]);
     let pointer = primary_release(ui)
         .map(|p| p.0)
         .or_else(|| ui.input(|i| i.pointer.interact_pos()));
@@ -208,7 +217,7 @@ fn panel(
         return;
     }
     if active {
-        actions.target = Some(Target::Gap(lane, n));
+        actions.target = Some(Target::Gap(lane, b.len(lane)));
     }
     // 背景先注册，卡片及滚动条优先响应操作。
     let bar = child.spacing().scroll;
@@ -219,7 +228,7 @@ fn panel(
     } else {
         &[]
     };
-    let id = child.make_persistent_id((b.session, path));
+    let id = child.make_persistent_id((b.session, path, b.reference_filter()));
     let viewport = child.available_rect_before_wrap();
     let background = child.interact(
         viewport
@@ -233,7 +242,11 @@ fn panel(
         ui.ctx().request_repaint();
     }
     if n == 0 {
-        child.label("Drop images here");
+        child.label(if visible.is_some() {
+            "No matches"
+        } else {
+            "Drop images here"
+        });
         return;
     }
     let (cols, gap) = grid(child.available_width() - gutter, n);
@@ -242,7 +255,11 @@ fn panel(
         (_, _, Some(Source(l, i))) if b.reveal && l == lane => Some(i),
         _ => None,
     };
-    let inserted = if lane == Lane::Pending {
+    let reveal = match &visible {
+        Some(indices) => reveal.and_then(|i| indices.binary_search(&i).ok()),
+        None => reveal,
+    };
+    let inserted = if lane == Lane::Pending && visible.is_none() {
         b.pending_insertions.take()
     } else {
         None
@@ -253,7 +270,7 @@ fn panel(
         let band = marquee(ui, &background, origin, b.session);
         if let Some(rect) = band {
             b.selection
-                .replace(lane, enclosed_cards(rect, pitch, cols, n));
+                .replace(lane, enclosed_cards(rect, pitch, cols, n).map(original));
             ui.ctx().request_repaint();
         }
         if (active || background.dragged_by(egui::PointerButton::Primary))
@@ -278,6 +295,7 @@ fn panel(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for i in row * cols..((row + 1) * cols).min(n) {
+                    let i = original(i);
                     let source = Source(lane, i);
                     let (rect, response) = ui.allocate_exact_size(
                         vec2(CARD_WIDTH, CARD_HEIGHT),
@@ -672,7 +690,10 @@ fn panel_header(
         if lane == Lane::Excluded && ui.button(if prefs.collapsed { "+" } else { "−" }).clicked() {
             prefs.collapsed = !prefs.collapsed;
         }
-        let title = format!("{name}  {}", b.len(lane));
+        let title = match b.visible_cards(lane) {
+            Some(indices) => format!("{name}  {}/{}", indices.len(), b.len(lane)),
+            None => format!("{name}  {}", b.len(lane)),
+        };
         if ui.available_width() < 220. {
             ui.strong(title);
         } else {
@@ -821,7 +842,11 @@ pub(super) fn workspace(
             } else {
                 Lane::Pending
             });
-        b.selection.replace(lane, 0..b.len(lane));
+        if let Some(visible) = b.visible_cards(lane) {
+            b.selection.replace(lane, visible.iter().copied());
+        } else {
+            b.selection.replace(lane, 0..b.len(lane));
+        }
     }
     if keys
         && actions.group.is_none()

@@ -20,8 +20,8 @@
 | 工程身份与来源 | [身份模型](../src/project/identity.rs)、[多工程设计](multi-project-design.md) | 图片根目录与工程 ID 定位记录，类型和来源决定成员规则。默认格式不写入身份元数据 |
 | 资源和出现位置 | [引用索引](../src/project/references.rs)、[公开接口测试](../tests/references.rs) | 资源身份按目录和相对路径判断。位置按面板、组路径和末级下标判断。查找、缺失定位和相册预览保留全部位置 |
 | 相册成员 | [成员模型](../src/project/album.rs)、[成员操作](../src/editor/board/commands.rs)、[工程窗口](../src/editor/projects.rs) | 来源选择按显示顺序进入 Pending。移出和清理缺失记录共用路径重写，显式移出在文件恢复后仍可重做 |
-| 相册引用显示 | [只读视图](../src/editor/projects/album_view.rs)、[公共入口](../src/editor/projects/directory.rs)、[交互回归](../src/editor/interaction_tests/album_view.rs) | 来源会话只对照一个同归属相册。后台按相对路径收集位置，优先使用已打开的快照。组覆盖按来源位置缓存，编辑和历史切换时清空。重读丢弃旧任务结果，失败显示未知 |
-| 向相册追加 | [目标选择](../src/editor/projects/transfer.rs)、[批次](../src/editor/projects/transfer/batch.rs)、[预览](../src/editor/projects/transfer/review.rs)、[成员编辑](../src/editor/board/commands.rs)、[交互回归](../src/editor/interaction_tests/album_transfer.rs) | 按资源收集选择与目标位置，保留来源顺序构造候选排列。确认前复核会话、归属、排列和磁盘基线。目标激活后只记一步历史 |
+| 相册引用显示 | [只读视图](../src/editor/projects/album_view.rs)、[状态栏](../src/editor/projects/album_view/controls.rs)、[引用筛选](../src/editor/projects/album_view/filter.rs)、[公共入口](../src/editor/projects/directory.rs)、[交互回归](../src/editor/interaction_tests/album_view.rs) | 来源会话只对照一个同归属相册。后台按相对路径收集位置，优先使用已打开的快照。组覆盖按来源位置缓存，筛选保留原面板下标，编辑和历史切换时清空缓存。重读丢弃旧任务结果，失败显示未知 |
+| 向相册追加 | [目标选择](../src/editor/projects/transfer.rs)、[批次](../src/editor/projects/transfer/batch.rs)、[预览](../src/editor/projects/transfer/review.rs)、[成员编辑](../src/editor/board/commands.rs)、[交互回归](../src/editor/interaction_tests/album_transfer.rs) | 按资源收集选择与目标位置，保留来源顺序构造候选排列。确认前复核会话、归属、排列和磁盘基线。目标可留在后台，整批只在目标中记录一步历史 |
 | 归属与重置 | [来源预览](../src/editor/projects/ownership.rs)、[公共入口](../src/editor/projects/directory.rs)、[排序](../src/project/sort.rs) | 来源预览与重置在后台使用快照，公共入口只读目录。换来源独立保存，重置进入本标签的排列历史 |
 | 工程文件与恢复 | [记录读写](../src/project/storage.rs)、[保存与切换确认](../src/editor/confirmation.rs) | 区分损坏记录和不支持的版本，避免覆盖外部修改 |
 | 导出副本 | [导出计划](../src/project/export.rs)、[导出窗口](../src/editor/export.rs) | 预览和执行使用同一份计划，导出只复制 Ordered 中的文件 |

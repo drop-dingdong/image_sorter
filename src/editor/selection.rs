@@ -74,6 +74,18 @@ impl Selection {
         }
     }
 
+    pub fn retain_visible(&mut self, visible: &[usize]) {
+        let keep = |index: &usize| visible.binary_search(index).is_ok();
+        if self.indices.iter().all(keep) {
+            return;
+        }
+        Arc::make_mut(&mut self.indices).retain(keep);
+        self.anchor = self
+            .anchor
+            .filter(keep)
+            .or_else(|| self.indices.first().copied());
+    }
+
     pub fn remap(&mut self, lane: Lane, map: &[Option<usize>]) {
         if self.lane == Some(lane) {
             let anchor = self.anchor.and_then(|i| map[i]);

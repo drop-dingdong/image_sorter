@@ -184,6 +184,16 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(b: &Board, Source(lane, i): Source) -> Self {
         let mut viewer = Self::from_indices(b, lane, 0..b.len(lane), Scope::Panel);
+        if let Some(view) = &b.album_view
+            && b.reference_filter() != Default::default()
+        {
+            viewer.pages = viewer
+                .pages
+                .iter()
+                .filter(|page| view.matches_file(page.file(b)))
+                .cloned()
+                .collect();
+        }
         viewer.at = viewer.pages.partition_point(|p| p.owner(b) < i);
         viewer
     }

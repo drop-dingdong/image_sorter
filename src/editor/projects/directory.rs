@@ -1,5 +1,5 @@
-//! 公共入口用扫描结果列出图片。可额外对照一个未分配相册，不改变列表或选择。
-use super::album_view::{AlbumView, Chooser, Control};
+//! 公共入口用扫描结果列出图片。可额外对照一个未分配相册，筛选不改变勾选。
+use super::album_view::{AlbumView, Chooser, Control, ReferenceFilter};
 use super::{Action, Button, Editor, ScrollArea, Ui};
 use crate::editor::cards;
 use crate::project::AlbumSource;
@@ -29,6 +29,7 @@ pub(super) struct Browser {
     visible: Vec<usize>,
     selected: BTreeSet<usize>,
     filter: String,
+    applied: ReferenceFilter,
     notices: String,
     chooser: Option<Box<Chooser>>,
     album_view: Option<Box<AlbumView>>,
@@ -42,6 +43,7 @@ impl Browser {
             selected: BTreeSet::new(),
             paths,
             filter: String::new(),
+            applied: ReferenceFilter::All,
             notices: plan.notices.join("\n"),
             chooser: None,
             album_view: None,
@@ -78,7 +80,7 @@ impl Browser {
             }
         });
         if let Some(view) = &mut self.album_view {
-            let open = editor.boards().find(|b| view.matches(b));
+            let open = editor.boards().find(|b| view.matches(b.id()));
             match view.bar(ui, dir, open) {
                 Some(Control::Hide) => self.album_view = None,
                 Some(Control::Change) => {
@@ -93,20 +95,38 @@ impl Browser {
                 .on_hover_text(&self.notices);
         }
         ui.horizontal(|ui| {
-            if ui
+            let changed = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .hint_text("Filter paths")
-                        .desired_width(235.),
+                        .desired_width(if self.album_view.is_some() {
+                            175.
+                        } else {
+                            235.
+                        }),
                 )
-                .changed()
-            {
+                .changed();
+            let current = if let Some(view) = &mut self.album_view {
+                view.filter_menu(ui);
+                view.filter()
+            } else {
+                ReferenceFilter::All
+            };
+            if changed || current != self.applied {
+                self.applied = current;
                 let query = self.filter.to_lowercase();
                 self.visible = self
                     .paths
                     .iter()
                     .enumerate()
-                    .filter_map(|(i, p)| p.to_lowercase().contains(&query).then_some(i))
+                    .filter_map(|(i, p)| {
+                        ((query.is_empty() || p.to_lowercase().contains(&query))
+                            && self
+                                .album_view
+                                .as_ref()
+                                .is_none_or(|view| view.matches_file(p)))
+                        .then_some(i)
+                    })
                     .collect();
             }
             if ui.button("Select filtered").clicked() {

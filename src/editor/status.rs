@@ -191,6 +191,7 @@ impl Board {
     }
 
     pub(super) fn locate_new(&mut self) {
+        self.reveal_unfiltered();
         let cards = &self.statistics().new_cards;
         if let Some(&index) = cards.get(self.status.next) {
             self.status.next = (self.status.next + 1) % cards.len();
@@ -299,6 +300,7 @@ impl Editor {
                 .on_hover_ui(|ui| b.statistics().tooltip(ui, b));
             ui.separator();
         }
+        self.album_references_bar(ui);
         // 编辑新地址期间保留实际工程路径。长消息只能占用统计区剩余空间。
         let current = self.board.as_ref().map(|b| b.dir.display().to_string());
         let message = match current.as_deref() {

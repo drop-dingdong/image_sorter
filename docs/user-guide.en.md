@@ -96,7 +96,7 @@ In an album, choose **Projects → Change source** to select Default, another av
 
 ## Show album references
 
-In a root, choose **Album → Show album references** and pick one linked album. For an unassigned album, use **Show album references** in **Projects → Directory images**. No selection is required. Switching albums keeps the directory filter and checked paths.
+In a root, choose **Album → Show album references** and pick one linked album. For an unassigned album, use **Show album references** in **Projects → Directory images**. No selection is required. Switching albums keeps the directory path filter and checked paths.
 
 | Badge | Meaning |
 | --- | --- |
@@ -108,7 +108,13 @@ In a root, choose **Album → Show album references** and pick one linked album.
 
 Hover over a card or directory badge to see up to six positions. Group details give exact coverage, total album positions and the number of excluded pictures. Repeated occurrences of the same path share the same badge. Missing files still count at their recorded positions.
 
-Open albums reflect the current tab contents, including unsaved edits, undo and redo. Closed albums use a **Disk snapshot** without opening a tab. Use **Reload** to check for external changes. Returning to the root tab or refreshing the root also updates the badges. **Change album** switches targets and **Hide** turns off the display. Viewing leaves projects and undo history intact. Closing the root tab or directory browser clears its view.
+Open albums reflect the current tab contents, including unsaved edits, undo and redo. Closed albums use a **Disk snapshot** without opening a tab. Returning to the root tab or refreshing the root updates the badges. Reload manually to check for external changes.
+
+- In a root, look to the left of **Images / Selected** in the status bar. Click the album name to switch targets, **↻** to reload or **×** to hide references. Hover over the name for the full name and status. Select cards and click **Add to album** (**Add** in a narrow window) or the adjacent **▼ → Copy arrangement** to review them for this album. The **Album** menu still lets you pick a different target.
+- In **Directory images**, use **Change album**, **Reload** and **Hide**. Both the path and reference filters apply. **Select filtered** adds the visible results to your checks. Hidden checks stay selected and are included when submitting.
+- Open **All images ▼** to choose **Not in album**, **In album** (including excluded members), **Repeated** (multiple positions in the album) or **Excluded** (excluded in the album). Switching targets, hiding references or a read failure clears the reference filter. Viewing and filtering leave projects and undo history intact.
+
+In a root, panel headings show matching and total cards at the current level. Cards keep their original numbers. Hidden cards lose their selection. Marquee, Shift and Ctrl+A select only visible cards. **A group appears if any image matches. Selecting the group acts on the entire group.** Uncheck individual images during review. Enter a group or use **Find images** to see individual matches. Search starts with the current reference filter. Changing or resetting it in search affects only the results. Locating an image clears the workspace reference filter to reveal it.
 
 ## Add pictures to an existing album
 
@@ -119,11 +125,12 @@ In Default or another root, select cards in one panel, including staged groups i
 | **Add to album** | One position per checked path, in first appearance order, without groups | Unchecked by default. Check to add one more reference |
 | **Copy arrangement** | Selected cards in order, preserving group names, nesting and repeated positions | Checked by default. Copy the selected positions while keeping the existing ones |
 
-1. Choose one linked album. Open tabs include unsaved edits. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
-2. In **Images**, check individual paths or use **New images**, **Add references** and **Restore excluded** for bulk choices. Hover for the path, positions in the flattened selection and all locations in the target. Repeats count occurrences after the first. Missing files can still be included by path.
+1. When starting from the menu, choose one linked album. Open tabs include unsaved edits. Closed albums are read for review and stay closed if you cancel. Recover damaged records in Projects first.
+2. In **Images**, check individual paths or use **New images**, **Add references** and **Restore excluded** for bulk choices. **Restore excluded** appears only if this batch includes pictures excluded in the target. Hover for the path, positions in the flattened selection and all locations in the target. Repeats count occurrences after the first. Missing files can still be included by path.
 3. Excluded members stay excluded by default. Checking one removes it from Excluded and restores it to Pending on confirmation. Unchecking a path skips all its occurrences in this batch. Groups left empty are omitted. Existing Ordered and Pending positions stay intact.
-4. Check **Pending preview** for the resulting positions and groups. For example, `Pending #2.1` is the first item in the second card’s group. Return to **Images** to adjust choices. Review skipped images, restorations, missing paths and any format upgrade. An empty batch cannot be submitted. **Choose another album** starts a fresh review.
-5. Confirm with **Add to Pending**, **Add new only** or **Copy to Pending**. The target becomes active with new cards selected at the end of Pending. Ctrl+Z undoes the entire batch, including restorations. Ctrl+Shift+Z redoes it. Save with Ctrl+S or your usual Auto-save setting. The source keeps its order, selection and history.
+4. Check **Pending preview** for the resulting positions and groups. For example, `Pending #2.1` is the first item in the second card’s group. Return to **Images** to adjust choices. Review skipped images, restorations, missing paths and any format upgrade. An empty batch cannot be submitted. When starting from the menu, **Choose another album** starts a fresh review.
+5. **Switch to album after adding** starts checked. Uncheck it to stay on the current tab and open or update the target in the background. After a successful submission, this window remembers the choice for both actions. The option is hidden if the target is already active. Submitting from Directory images closes the directory list.
+6. Confirm with **Add to Pending**, **Add new only** or **Copy to Pending**. The new cards are selected at the end of Pending. In the **target album tab**, Ctrl+Z undoes the entire batch, including restorations. Ctrl+Shift+Z redoes it. Save with Ctrl+S or your usual Auto-save setting. The source keeps its order and history. With **Not in album** active, newly added images disappear from the results and selection.
 
 For a group containing `[a, b, b, c]` where a is already in the album and c is excluded, **Add new only** appends b once. **Copy to Pending** adds a group containing `[a, b, b]` by default. Check **Restore excluded** to include c in the group and remove it from Excluded.
 
